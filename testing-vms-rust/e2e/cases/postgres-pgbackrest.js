@@ -103,6 +103,7 @@ const createPostgres = async (page, {name, restore = false}) => {
     env: postgresEnv(restore),
     dataMountPath: '/var/lib/postgresql',
     networkingMode: NETWORKING_VIRTUAL,
+    connectsTo: [names.minio],
     assetMount: {
       asset: names.configAsset,
       path: '/etc/postgres-supervisor/config.yaml',
@@ -148,6 +149,8 @@ export const pgBackRestCases = [
         machine: 'worker-1',
         flake: 'testexamples/postgresclient/flake.nix',
         networkingMode: NETWORKING_VIRTUAL,
+        // The client switches to a new deployment after the original is deleted.
+        connectsTo: ['own_space'],
         env: clientEnv({host: names.postgres, write: 'before-backup', expected: ['before-backup']}),
         expectedEnv: {},
       });

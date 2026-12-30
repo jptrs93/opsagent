@@ -3,6 +3,8 @@ import {FULL_GIT_COMMIT_RE, validateLocalFlakePath} from "./deploymentSource.js"
 import {deploymentDeleted, deploymentId, deploymentOf, placementNodeId, rolloverOf} from "../lib/deployment.js";
 import {formatIpPrefix, parseIpPrefix} from "../lib/ipaddr.js";
 import {imageReference, imageRepositoryFromReference, imageVersionFromReference} from "./deploymentSource.js";
+import {accountKey, serviceAccountRef} from "../lib/serviceAccounts.js";
+import {hex, readHex} from "../lib/sources.js";
 import {MAX_U32, gpuCount, resourceProblems, resourcesOf} from "../lib/containerResources.js";
 const NETWORK_VIRTUAL = 1;
 const NETWORK_HOST = 2;
@@ -28,6 +30,8 @@ export const deploymentHclCompletionOptions = [
     {label: "upgrade", type: "keyword", info: "Container upgrade policy"},
     {label: "network", type: "keyword", info: "Deployment networking"},
     {label: "scheduling", type: "keyword", info: "Where and whether the deployment runs"},
+    {label: "dynamic", type: "keyword", info: "Place a stateless workload on an eligible worker"},
+    {label: "connects_to", type: "property", info: 'Outbound destinations, e.g. ["own_space", deployment("test", "db")]'},
     {label: "dedicated_nodes", type: "keyword", info: "Hand-picked placement: one instance per listed node"},
     {label: "nodes", type: "keyword", info: "Nodes the deployment runs on, e.g. [node(\"name\")]"},
     {label: "running", type: "keyword", info: "Desired running state for every scheduling variant"},
@@ -35,7 +39,8 @@ export const deploymentHclCompletionOptions = [
     {label: "port_forward", type: "keyword", info: "Publish a TCP or UDP port"},
     {label: "space", type: "function", info: "Resolve a space by name"},
     {label: "node", type: "function", info: "Resolve a node by name"},
-    {label: "service_account", type: "function", info: "Resolve the service account the deployment runs as by name"},
+    {label: "service_account", type: "function", info: "Resolve a service account in the deployment space by name"},
+    {label: "cluster_service_account", type: "function", info: "Resolve a cluster service account by name"},
     {label: "secret", type: "function", info: 'Resolve a secret: secret("space", "folder/name"[, version])'},
     {label: "plain_value", type: "function", info: 'Resolve a plain value: plain_value("space", "folder/name"[, version])'},
     {label: "asset", type: "function", info: 'Resolve an asset: asset("space", "folder/key"[, version])'},
@@ -349,6 +354,8 @@ function scopedItems(items, type, spaceId) {
     return items.filter(item => {
         if (item?.deleted || deploymentDeleted(recordOf(item))) return false;
         const candidateSpace = itemSpace(item, type);
+        if (type === "cluster_service_account") return !candidateSpace;
+        if (type === "service_account" && !candidateSpace) return false;
         return candidateSpace === undefined || candidateSpace === null || spaceId === undefined || spaceId === null
             || Number(candidateSpace) === Number(spaceId);
     });
@@ -379,12 +386,12 @@ function quote(value) {
 function nameForID(catalogs, type, id, spaceId) {
     const collection = type === "space" ? catalogs.spaces
         : type === "node" ? catalogs.nodes
-            : type === "service_account" ? catalogs.serviceAccounts
+            : type === "service_account" || type === "cluster_service_account" ? catalogs.serviceAccounts
             : type === "asset" ? catalogs.assets
                 : type === "secret" ? catalogs.secretRefs
                     : type === "plainValue" ? catalogs.plainValueRefs
                         : catalogs.deployments;
-    const item = findByID(collection, type, id, type === "deployment" ? spaceId : undefined);
+    const item = findByID(collection, type, id, type === "deployment" || type === "service_account" ? spaceId : undefined);
     return itemName(item, type) || placeholder(type, id);
 }
 
@@ -466,10 +473,21 @@ export function deploymentDocumentToHcl(document, catalogs = {}, options = {}) {
     add(0, "deployment {");
     add(1, `name = ${quote(identity.name)}`);
     add(1, `space = space(${quote(nameForID(refs, "space", spaceId))})`);
-    if (spec.serviceAccount) add(1, `service_account = service_account(${quote(nameForID(refs, "service_account", spec.serviceAccount))})`);
+    if (spec.serviceAccount) {
+        const {spaceServiceAccountId, clusterServiceAccountId} = spec.serviceAccount.account.value;
+        const kind = clusterServiceAccountId ? "cluster_service_account" : "service_account";
+        const name = nameForID(refs, kind, clusterServiceAccountId || spaceServiceAccountId, spaceId);
+        add(1, `service_account = ${kind}(${quote(name)})`);
+    }
     add(0);
     add(1, "container {");
     add(2, "source {");
+    if (spec.sourceRef) {
+        add(3, `source_id = ${spec.sourceRef.sourceId}`);
+        add(3, `source_version = ${spec.sourceRef.version}`);
+    }
+    if (spec.artifactSha256) add(3, `artifact_sha256 = ${quote(hex(spec.artifactSha256))}`);
+    if (spec.inputSignature) add(3, `input_signature = ${quote(hex(spec.inputSignature))}`);
     if (source.nixImageBuild) {
         const nixSource = source.nixImageBuild;
         add(3, "nix_image_build {");
@@ -561,6 +579,11 @@ export function deploymentDocumentToHcl(document, catalogs = {}, options = {}) {
     } else if (networking.mode && networking.mode !== NETWORK_VIRTUAL) {
         addNetwork(2, `mode = ${quote(placeholder("network_mode", networking.mode))}`);
     }
+    if (networking.connectsTo?.length) {
+        const entries = networking.connectsTo.map(({value}) => value.ownSpace
+            ? quote("own_space") : deploymentReferenceForID(refs, "deployment", value.deploymentTarget.deploymentId));
+        addNetwork(2, `connects_to = [${entries.join(", ")}]`);
+    }
     const routeBlocks = [];
     for (const route of networking.portForwarding || []) {
         const protocol = route?.protocol === PROTOCOL_UDP ? "udp" : "tcp";
@@ -594,15 +617,19 @@ export function deploymentDocumentToHcl(document, catalogs = {}, options = {}) {
     add(0);
     add(1, "scheduling {");
     add(2, `running = ${doc.scheduling?.running ? "true" : "false"}`);
-    add(2, "dedicated_nodes {");
-    // No placement yet reads as a placeholder the person is meant to replace,
-    // not as an unresolved id.
-    const nodeIds = (doc.scheduling?.placement?.value?.dedicatedNodes?.nodes || []).map(Number).filter(Boolean);
-    const nodeRefs = nodeIds.length
-        ? nodeIds.map(id => `node(${quote(nameForID(refs, "node", id))})`)
-        : ['node("select-a-node")'];
-    add(3, `nodes = [${nodeRefs.join(", ")}]`);
-    add(2, "}");
+    if (doc.scheduling?.placement?.value?.dynamicScheduling) {
+        add(2, "dynamic {}");
+    } else {
+        add(2, "dedicated_nodes {");
+        // No placement yet reads as a placeholder the person is meant to replace,
+        // not as an unresolved id.
+        const nodeIds = (doc.scheduling?.placement?.value?.dedicatedNodes?.nodes || []).map(Number).filter(Boolean);
+        const nodeRefs = nodeIds.length
+            ? nodeIds.map(id => `node(${quote(nameForID(refs, "node", id))})`)
+            : ['node("select-a-node")'];
+        add(3, `nodes = [${nodeRefs.join(", ")}]`);
+        add(2, "}");
+    }
     add(1, "}");
     add(0, "}");
     return `${lines.join("\n")}\n`;
@@ -688,15 +715,15 @@ function integerValue(text, diagnostics, attr, description, minimum = 0, maximum
 function resolveNamed(text, diagnostics, expression, type, name, catalogs, spaceId) {
     const collection = type === "space" ? catalogs.spaces
         : type === "node" ? catalogs.nodes
-            : type === "service_account" ? catalogs.serviceAccounts
+            : type === "service_account" || type === "cluster_service_account" ? catalogs.serviceAccounts
                 : catalogs.deployments;
-    const matches = uniqueByID(scopedItems(collection, type, type === "deployment" ? spaceId : undefined)
+    const matches = uniqueByID(scopedItems(collection, type, spaceId)
         .filter(item => itemName(item, type) === name), type);
     if (matches.length === 0) {
         const scope = type === "node" ? " in the cluster"
             : type === "deployment" ? " in the selected space"
                 : "";
-        diagnostics.push(diagnostic(text, expression, `No ${type.replace("_", " ")} named ${quote(name)} exists${scope}.`));
+        diagnostics.push(diagnostic(text, expression, `No ${type.replaceAll("_", " ")} named ${quote(name)} exists${scope}.`));
         return null;
     }
     if (matches.length > 1) {
@@ -1037,20 +1064,29 @@ function parseValidatedDocument(text, ast, catalogs, constraints, diagnostics) {
     const name = stringValue(text, diagnostics, nameAttr, "Deployment name", {nonempty: true});
     const space = typedReference(text, diagnostics, spaceAttr, "space", "space", catalogs);
     const spaceId = space ? Number(space.id) : null;
-    const account = typedReference(text, diagnostics, firstAttribute(deployment, "service_account"), "service_account", "service_account", catalogs);
+    const accountAttribute = firstAttribute(deployment, "service_account");
+    const accountKind = accountAttribute?.value.name === "cluster_service_account" ? "cluster_service_account" : "service_account";
+    const account = typedReference(text, diagnostics, accountAttribute, accountKind, accountKind, catalogs, spaceId);
 
     const scheduling = exactlyOneBlock(text, diagnostics, deployment, "scheduling");
     let nodesAttr = null;
     let nodeId = null;
+    let dynamic = null;
     let running = null;
     if (scheduling) {
         for (const moved of ["node", "desired_running"]) {
             const attr = firstAttribute(scheduling, moved);
             if (attr) diagnostics.push(diagnostic(text, attr.nameToken, SCHEDULING_BLOCK_HINT));
         }
-        validateMembers(text, diagnostics, scheduling, new Set(["running", "node", "desired_running"]), new Set(["dedicated_nodes"]));
+        validateMembers(text, diagnostics, scheduling, new Set(["running", "node", "desired_running"]), new Set(["dedicated_nodes", "dynamic"]));
         running = booleanValue(text, diagnostics, requireAttribute(text, diagnostics, scheduling, "running"), "running");
-        const dedicated = exactlyOneBlock(text, diagnostics, scheduling, "dedicated_nodes");
+        dynamic = atMostOneBlock(text, diagnostics, scheduling, "dynamic");
+        if (dynamic) {
+            validateMembers(text, diagnostics, dynamic, new Set(), new Set());
+            if (firstBlock(scheduling, "dedicated_nodes")) diagnostics.push(diagnostic(text, dynamic, "Choose one placement."));
+            nodeId = 0;
+        }
+        const dedicated = dynamic ? null : exactlyOneBlock(text, diagnostics, scheduling, "dedicated_nodes");
         if (dedicated) {
             validateMembers(text, diagnostics, dedicated, new Set(["nodes"]), new Set());
             nodesAttr = requireAttribute(text, diagnostics, dedicated, "nodes");
@@ -1062,6 +1098,7 @@ function parseValidatedDocument(text, ast, catalogs, constraints, diagnostics) {
     if (containers.length !== 1) diagnostics.push(diagnostic(text, containers[1] || deployment, "Deployment requires exactly one container block."));
     const containerBlock = containers[0];
     const sourceValue = {};
+    const evidence = {};
     const runtime = {defaultVolume: {disabled: true}};
     const container = {source: {value: sourceValue}, runtime, upgradeStrategy: {value: {recreate: {}}}};
     let rollover = false;
@@ -1075,7 +1112,19 @@ function parseValidatedDocument(text, ast, catalogs, constraints, diagnostics) {
         if (source) {
             // The previous block names are accepted by validateMembers so the
             // rename hint is their only diagnostic.
-            validateMembers(text, diagnostics, source, new Set(), new Set(["remote_image", "nix_image_build", "container_image", "nix_docker_build"]));
+            validateMembers(text, diagnostics, source, new Set(["source_id", "source_version", "artifact_sha256", "input_signature"]), new Set(["remote_image", "nix_image_build", "container_image", "nix_docker_build"]));
+            if (firstAttribute(source, "source_id") || firstAttribute(source, "source_version")) {
+                const sourceId = integerValue(text, diagnostics, requireAttribute(text, diagnostics, source, "source_id"), "Source ID", 1);
+                const version = integerValue(text, diagnostics, requireAttribute(text, diagnostics, source, "source_version"), "Source version", 1, MAX_U32);
+                evidence.sourceRef = {sourceId, version};
+            }
+            for (const [key, field, size] of [["artifact_sha256", "artifactSha256", 32], ["input_signature", "inputSignature", 64]]) {
+                const attr = firstAttribute(source, key);
+                if (!attr) continue;
+                const value = readHex(stringValue(text, diagnostics, attr, key), size);
+                if (value) evidence[field] = value;
+                else diagnostics.push(diagnostic(text, attr.value, `${key} requires ${size * 2} hexadecimal digits.`));
+            }
             const variants = source.body.filter(item => item.kind === "block");
             if (variants.length !== 1) {
                 diagnostics.push(diagnostic(text, variants[1] || source, "Source requires exactly one remote_image or nix_image_build block."));
@@ -1199,7 +1248,7 @@ function parseValidatedDocument(text, ast, catalogs, constraints, diagnostics) {
     if (network) {
         const ingressAttr = firstAttribute(network, "ingress");
         if (ingressAttr) diagnostics.push(diagnostic(text, ingressAttr.nameToken, INGRESS_BLOCK_HINT));
-        validateMembers(text, diagnostics, network, new Set(["mode", "ingress"]), new Set(["ingress"]));
+        validateMembers(text, diagnostics, network, new Set(["mode", "ingress", "connects_to"]), new Set(["ingress"]));
         const modeAttr = firstAttribute(network, "mode");
         const mode = stringValue(text, diagnostics, modeAttr, "Network mode");
         if (mode !== null && mode !== "virtual" && mode !== "host") {
@@ -1207,8 +1256,34 @@ function parseValidatedDocument(text, ast, catalogs, constraints, diagnostics) {
         } else if (mode === "host") {
             networking.mode = NETWORK_HOST;
         }
+        const destinations = firstAttribute(network, "connects_to")?.value;
+        if (destinations) {
+            if (destinations.kind !== "list") diagnostics.push(diagnostic(text, destinations, "connects_to must be a list."));
+            const targets = new Set();
+            for (const item of destinations.items || []) {
+                const own = item.kind === "string" && item.value === "own_space";
+                const deployment = !own && deploymentReference(text, diagnostics, item, catalogs);
+                if (!own && !deployment) continue;
+                const id = own ? 0 : deploymentId(recordOf(deployment));
+                if (targets.has(id)) diagnostics.push(diagnostic(text, item, "Duplicate destination."));
+                targets.add(id);
+            }
+            if (mode === "host" && targets.size) diagnostics.push(diagnostic(text, destinations, "Host networking cannot declare destinations."));
+            networking.connectsTo = Array.from(targets, deploymentId => ({value: deploymentId ? {deploymentTarget: {deploymentId}} : {ownSpace: {}}}));
+        }
         const routeCount = parseIngressBlock(text, diagnostics, firstBlock(network, "ingress"), networking);
         if (mode === "host" && routeCount) diagnostics.push(diagnostic(text, network, "Host networking cannot contain port forwards."));
+    }
+
+    if (dynamic && (!runtime.defaultVolume.disabled || runtime.crossDeploymentMounts?.length || runtime.hostMounts?.length)) {
+        diagnostics.push(diagnostic(text, dynamic, "Dynamic placement requires a stateless workload without host or deployment volumes."));
+    }
+    for (const entry of Object.values(runtime.envVars || {})) {
+        const address = entry.value.address;
+        if (address && !(networking.connectsTo || []).some(({value}) => value.deploymentTarget?.deploymentId === address.deploymentId
+            || value.ownSpace && spaceId === address.spaceId)) {
+            diagnostics.push(diagnostic(text, network || deployment, "Address references need a matching connects_to declaration."));
+        }
     }
 
     if (running && version !== null && !version) {
@@ -1231,15 +1306,15 @@ function parseValidatedDocument(text, ast, catalogs, constraints, diagnostics) {
     }
     const immutableNodeId = unwrap(constraints?.immutableNodeId);
     if (immutableNodeId !== undefined && immutableNodeId !== null && nodeId !== null && Number(nodeId) !== Number(immutableNodeId)) {
-        diagnostics.push(diagnostic(text, nodesAttr?.value || nodesAttr, "Deployment node placement is immutable."));
+        diagnostics.push(diagnostic(text, nodesAttr?.value || dynamic || nodesAttr, "Deployment node placement is immutable."));
     }
 
     if (diagnostics.some(item => item.severity === "error")) return null;
     if (version) (sourceValue.nixImageBuild || sourceValue.remoteImage).version = version;
     return {
         identity: {name, spaceId},
-        scheduling: {running, placement: {value: {dedicatedNodes: {nodes: nodeId ? [nodeId] : []}}}},
-        spec: {workload: {value: {container}}, ...(account ? {serviceAccount: Number(account.id)} : {}), networking},
+        scheduling: {running, placement: {value: dynamic ? {dynamicScheduling: {}} : {dedicatedNodes: {nodes: nodeId ? [nodeId] : []}}}},
+        spec: {...evidence, workload: {value: {container}}, ...(account ? {serviceAccount: serviceAccountRef(accountKey(account))} : {}), networking},
     };
 }
 

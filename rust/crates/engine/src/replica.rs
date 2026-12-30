@@ -4,8 +4,9 @@ use crate::{Engine, Error, Result, control};
 use blocklog::{Appender, Notices, TenantId};
 use datamodel::{
     block::Block,
-    entities::core::*,
-    protocols::{ControlProposal, NodeHello, messages::Connect},
+    control::EntityVersion,
+    entities::core::{ControlWrite, NonEmptyBytes},
+    protocols::{ControlProposal, SubscriptionRequest, messages::ClusterSubscribe},
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -47,13 +48,24 @@ impl Standby {
     pub fn engine(&self) -> &Engine {
         &self.engine
     }
-    pub fn hello(&self, software_version: String) -> NodeHello {
-        NodeHello {
+    /// The same change set the committer constructs before publishing.
+    pub fn changes(&self, block: &Block) -> crate::EntityChanges {
+        crate::commit::changes(&self.engine, block)
+    }
+
+    pub fn core_frame(&self, sequence: u64) -> Result<datamodel::wire::CoreStreamFrame> {
+        let block = crate::commit::read_block(&self.log.reader, self.tenant, sequence)?;
+        Ok(datamodel::wire::CoreStreamFrame::from_block(&block))
+    }
+
+    pub fn hello(&self, software_version: String) -> SubscriptionRequest {
+        SubscriptionRequest {
+            delegated: false,
             software_version,
-            cluster_protocol_version: datamodel::CLUSTER_PROTOCOL_VERSION,
-            redacted_through: None,
+            core_through: None,
             full_through: self.engine.block_reference(),
             entities: false,
+            checkpoint: None,
         }
     }
     pub fn begin(&mut self, block: Arc<Block>) -> Result<()> {
@@ -86,16 +98,18 @@ impl Standby {
         Ok(true)
     }
     /// Blocking adapter for a dedicated replica or a blocking pool task.
-    pub fn receive(&mut self, message: Connect) -> Result<()> {
+    pub fn receive(&mut self, message: ClusterSubscribe) -> Result<()> {
         match message {
-            Connect::Replay(batch) => {
+            ClusterSubscribe::Replay(batch) => {
                 for block in batch.full_blocks(self.durable)? {
                     self.persist(Arc::new(block))?;
                 }
                 Ok(())
             }
-            Connect::Full(block) => self.persist(block),
-            Connect::CaughtUp(seq) if seq == self.durable && self.pending.is_none() => Ok(()),
+            ClusterSubscribe::Full(block) => self.persist(block),
+            ClusterSubscribe::CaughtUp(seq) if seq == self.durable && self.pending.is_none() => {
+                self.engine.sync()
+            }
             _ => Err(Error::Chain("unexpected full-stream message")),
         }
     }
@@ -104,54 +118,72 @@ impl Standby {
         let notice = self.notices.recv();
         self.apply(notice)
     }
+    /// The promotion of this standby from the block it has.
     pub fn proposal(&self) -> Result<ControlProposal> {
-        if self.pending.is_some() {
-            return Err(Error::Busy);
-        }
-        let mut statement = self.engine.control()?.ok_or(Error::Unavailable)?.statement;
-        let parent = ControlSuccessor {
-            previous_hash: statement.digest(),
-            resume_from: self.engine.block_reference().unwrap(),
-        };
-        let member = statement
-            .standbys
-            .iter_mut()
-            .find(|m| m.node_id == self.node)
+        let seq = self.next_control_seq()?;
+        let current = self.engine.verified();
+        let own = ::control::standbys(&current.state)
+            .find(|p| self.engine.participant_route(p.id) == self.node)
             .ok_or(Error::Denied)?;
-        std::mem::swap(&mut statement.leader, member);
-        statement.standbys.sort_by_key(|m| m.node_id);
-        statement.parent = ControlStatementParent::ControlSuccessor(parent);
-        statement.sequence.0 += 1;
+        let mut decision = ::control::Decision::new(&current.state);
+        decision.promote(own.id, self.engine.block_reference().unwrap());
         Ok(ControlProposal {
-            statement,
+            control_seq: EntityVersion(seq),
+            changes: decision.finish(),
             resume_signature: self.engine.head().unwrap().seal.signature.clone(),
         })
     }
-    /// Persist the signed successor as a standalone block before admitting
+    /// Validate this machine and all effects against the exact local head
+    /// before asking the old writer to retire. Promotion repeats the check.
+    pub fn check_promotion(&mut self, write: &ControlWrite, now: i64) -> Result<()> {
+        let seq = self.next_control_seq()?;
+        drop(
+            self.engine
+                .stage_promotion(now, seq, write.clone(), Some(self.node))?,
+        );
+        Ok(())
+    }
+
+    fn next_control_seq(&self) -> Result<u32> {
+        if self.pending.is_some() {
+            return Err(Error::Busy);
+        }
+        self.engine
+            .control()
+            .ok_or(Error::Unavailable)?
+            .control_seq
+            .checked_add(1)
+            .ok_or(Error::Stale)
+    }
+
+    /// Persist the accepted decision as a standalone block before admitting
     /// writes, serving the tenant, or allowing leader operators to run.
     pub fn promote(
         self,
-        record: ControlRecord,
+        write: ControlWrite,
         now: i64,
         sign: impl FnOnce(&[u8; 32]) -> NonEmptyBytes,
     ) -> Result<Engine> {
-        if self.proposal()?.statement != record.statement {
-            return Err(Error::Chain("promotion does not match local history"));
-        }
+        let seq = self.next_control_seq()?;
         let id = self.tenant;
         let mut writer = crate::Committer::new(self.log);
-        let previous = self.engine.control()?.unwrap().statement;
-        writer.attach(id, self.engine, |id, b| {
+        let previous = self.engine.verified().clone();
+        writer.attach(id, self.engine, |_, b| {
             control::verify_seal(
                 &previous,
-                id,
-                &control::reference(b.epoch, b.block_seq, &b.seal),
+                b.epoch,
+                &control::reference(b.block_seq.0, &b.seal),
+                control::replaces_leader(b),
                 &b.seal.signature,
             )
         })?;
         writer.run(
             id,
-            |e| e.apply_control(now, &id, record, vec![]),
+            |e| {
+                e.stage_promotion(now, seq, write, Some(self.node))?
+                    .retain();
+                Ok(())
+            },
             |p| Ok(sign(&p.seal_digest(&id))),
         )?;
         writer.wait()?.unwrap();
@@ -165,25 +197,25 @@ impl Standby {
 /// is held back. The engine thread continues accepting other local syncs.
 #[derive(Debug, Clone)]
 pub struct Replication {
-    pub node: u64,
+    pub principal_id: u32,
     pub sender: mpsc::Sender<Replicate>,
 }
 
 #[derive(Debug)]
 pub struct Replicate {
     pub tenant: TenantId,
-    pub node: u64,
+    pub principal_id: u32,
     pub block: Arc<Block>,
     pub(crate) reply: Option<mpsc::Sender<(TenantId, Result<NonEmptyBytes>)>>,
     pub(crate) owner: thread::Thread,
 }
 
-pub fn receipt_digest(id: &TenantId, node: u64, block: &Block) -> [u8; 32] {
-    let parent = control::reference(block.epoch, block.block_seq, &block.seal);
+pub fn receipt_digest(id: &TenantId, principal_id: u32, block: &Block) -> [u8; 32] {
+    let parent = control::reference(block.block_seq.0, &block.seal);
     Sha256::new()
         .chain_update(b"OpenDeploy/replica-durable/v1")
-        .chain_update(node.to_be_bytes())
-        .chain_update(control::seal_digest(id, &parent))
+        .chain_update(principal_id.to_be_bytes())
+        .chain_update(control::seal_digest(id, block.epoch, &parent))
         .finalize()
         .into()
 }
@@ -193,12 +225,20 @@ impl Replicate {
         self.owner.unpark();
     }
     pub fn persist(self, standby: &mut Standby, sign: impl FnOnce(&[u8; 32]) -> NonEmptyBytes) {
-        let result = if standby.tenant != self.tenant || standby.node != self.node {
+        let result = if standby.tenant != self.tenant
+            || standby.engine().member_principal(standby.node) != Some(self.principal_id)
+        {
             Err(Error::Denied)
         } else {
             standby
-                .receive(Connect::Full(self.block.clone()))
-                .map(|()| sign(&receipt_digest(&self.tenant, self.node, &self.block)))
+                .receive(ClusterSubscribe::Full(self.block.clone()))
+                .map(|()| {
+                    sign(&receipt_digest(
+                        &self.tenant,
+                        self.principal_id,
+                        &self.block,
+                    ))
+                })
         };
         self.finish(result);
     }

@@ -56,6 +56,37 @@ func SweepForeignContainers(ctx context.Context, store storage.OperatorStore) {
 	slog.InfoContext(ctx, fmt.Sprintf("foreign container sweep finished containers=%d known_placements=%d removed=%d running_foreign=%d", len(containers), len(known), removed, running))
 }
 
+// DiscardPlacements also handles a rebase immediately after a restart,
+// when no in-memory operator knows about the previous placements.
+func DiscardPlacements(ctx context.Context, client interface {
+	ListContainerIDs(context.Context, string) ([]string, error)
+	Remove(context.Context, string) error
+}) error {
+	ids, err := client.ListContainerIDs(ctx, "opendeploy-")
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if _, _, _, _, ok := parseContainerID(id); ok {
+			if err := client.Remove(ctx, id); err != nil {
+				return err
+			}
+		}
+	}
+	// Removal in the container client is best effort. Never adopt a
+	// remaining placement on the replacement history.
+	ids, err = client.ListContainerIDs(ctx, "opendeploy-")
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if _, _, _, _, ok := parseContainerID(id); ok {
+			return fmt.Errorf("placement %s still present after rebase", id)
+		}
+	}
+	return nil
+}
+
 type placement struct {
 	deploymentID uint64
 	instanceID   uint64

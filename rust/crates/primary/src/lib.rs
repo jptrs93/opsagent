@@ -1,12 +1,14 @@
 //! Self-hosted, single-tenant primary.
 mod archive;
 mod genesis;
+mod replacement;
 mod storage;
 
 use anyhow::{Context, Result, ensure};
 use blocklog::TenantId;
 use datamodel::{
     block::Block,
+    control::{BlockReference, WriteTrust},
     entities::core::{CustodySuite, NonEmptyBytes, PublicListenerTls},
 };
 use edge::{certificates, cluster, listeners::Watch, names::Names, web};
@@ -29,25 +31,15 @@ fn custody_suite(name: &str) -> Result<CustodySuite, String> {
     }
 }
 
-fn parse_trust(name: &str) -> Result<datamodel::entities::core::WriteTrust, String> {
-    use datamodel::entities::core::WriteTrust::*;
+pub fn parse_trust(name: &str) -> Result<WriteTrust, String> {
     match name {
-        "trusted-primary" => Ok(TrustedPrimary),
-        "verified-writes" => Ok(VerifiedWrites),
-        _ => Err("expected trusted-primary or verified-writes".into()),
+        "trusted-leader" => Ok(WriteTrust::TrustedLeader),
+        "verified-writes" => Ok(WriteTrust::VerifiedWrites),
+        _ => Err("expected trusted-leader or verified-writes".into()),
     }
 }
 
-pub use engine::control::ControlVerification;
-pub fn parse_verification(name: &str) -> Result<ControlVerification, String> {
-    use engine::control::ControlVerification::*;
-    match name {
-        "required" => Ok(Required),
-        "warn" => Ok(Warn),
-        "disabled" => Ok(Disabled),
-        _ => Err("expected required, warn or disabled".into()),
-    }
-}
+pub use replacement::{Outcome, Replaced, Replacement, replace_leader_identity, unlock_leader};
 
 fn enabled() -> bool {
     true
@@ -62,14 +54,11 @@ pub struct Options {
     #[arg(long,value_parser=custody_suite)]
     #[serde(skip)]
     pub custody: Option<CustodySuite>,
-    /// Initial policy only. Subsequent changes require a control decision.
+    /// The write trust of a new cluster (trusted-leader or verified-writes).
+    /// A later change takes a control decision.
     #[arg(long, value_parser = parse_trust)]
     #[serde(skip)]
-    pub write_trust: Option<datamodel::entities::core::WriteTrust>,
-    /// Check control signatures in local history. Live decisions always require proof.
-    #[arg(long, value_parser = parse_verification, default_value = "required")]
-    #[serde(skip)]
-    pub control_verification: ControlVerification,
+    pub write_trust: Option<WriteTrust>,
     #[arg(long)]
     pub web: Option<PathBuf>,
     #[arg(long)]
@@ -91,20 +80,20 @@ pub struct Options {
     /// Optional public CA for workloads using a privately issued HTTPS certificate.
     #[arg(long)]
     pub web_ca: Option<PathBuf>,
-    /// Public WebAuthn origin, including the port when nonstandard.
+    /// Initial public WebAuthn origin, including the port when nonstandard.
+    /// Subsequent starts use the origin recorded in cluster settings.
     #[arg(long)]
     pub origin: Option<String>,
     #[arg(long, default_value = "127.0.0.1")]
     pub underlay_address: IpAddr,
-    /// Recover the local master from the current root key after a restore.
-    #[arg(long)]
-    #[serde(skip)]
-    pub root_key_file: Option<PathBuf>,
     #[arg(long)]
     pub backup_directory: Option<PathBuf>,
-    /// Found the cluster with a node that has no containers capability.
-    /// The capabilities of a node are fixed, so later starts read them from
-    /// the node.
+    /// The public keys of the root of a new cluster, as `root create` wrote
+    /// them. Without it the installer generates a phrase and shows it once.
+    #[arg(long)]
+    #[serde(skip)]
+    pub root_bundle: Option<PathBuf>,
+    /// Found the cluster without enrolling a local worker.
     #[arg(long = "no-local-worker", action = clap::ArgAction::SetFalse)]
     #[serde(skip, default = "enabled")]
     pub local_worker: bool,
@@ -112,7 +101,7 @@ pub struct Options {
 
 #[derive(Default)]
 struct LocalHost {
-    trusted_anchor: Option<datamodel::entities::core::BlockReference>,
+    trusted_anchor: Option<BlockReference>,
     signing_origin: Option<(String, String)>,
     vault: Vault,
     archive: Arc<archive::Archive>,
@@ -154,17 +143,71 @@ impl Host for LocalHost {
         ))
     }
     fn verify(&self, id: &TenantId, block: &Block) -> engine::Result<()> {
-        let master = self.vault.current().unwrap();
-        let reference = engine::control::reference(block.epoch, block.block_seq, &block.seal);
+        let node_keys = self.vault.current().unwrap();
+        let reference = engine::control::reference(block.block_seq.0, &block.seal);
         if block.seal.signature.is_empty() && self.trusted_anchor.as_ref() == Some(&reference) {
             return Ok(());
         }
         engine::control::verify(
-            &master.signing_public_key(),
-            &engine::control::seal_digest(id, &reference),
+            &node_keys.signing_key().public_key,
+            &engine::control::seal_digest(id, block.epoch, &reference),
             &NonEmptyBytes(block.seal.signature.clone()),
         )
     }
+}
+
+/// Check the local inputs that the committed listener settings require
+/// before the retiring machine gives up its epoch.
+pub fn check_host(
+    options: &Options,
+    engine: &Engine,
+    machine_keys: Arc<runtime::vault::MachineKeys>,
+) -> Result<()> {
+    let addresses = engine.listeners()?.context("missing primary settings")?;
+    let id = engine
+        .control()
+        .context("missing control history")?
+        .cluster_id;
+    let keys = runtime::vault::NodeKeys::new(machine_keys, engine.custody_suite()?);
+    keys.attach_store(&options.data.join("custody"))?;
+    let host = LocalHost::default();
+    host.vault.unlock(keys);
+    listener_tls(addresses.tls, options, engine, id, &host)?;
+    if let Some(path) = &options.web_ca {
+        fs::read_to_string(path)?;
+    }
+    Ok(())
+}
+
+fn listener_tls(
+    kind: PublicListenerTls,
+    options: &Options,
+    engine: &Engine,
+    id: TenantId,
+    host: &LocalHost,
+) -> Result<Option<TlsAcceptor>> {
+    Ok(match kind {
+        PublicListenerTls::PlainHttp(_) => None,
+        PublicListenerTls::CertificateSecret(cert) => {
+            let secret = engine.setting_secret(&cert.bundle)?;
+            match runtime::leader::open(engine, id, host, cert.bundle.secret_id, &secret) {
+                Ok(pem) => Some(tls(&pem)?),
+                Err(engine::Error::Unavailable)
+                    if options.cert.is_some() && options.key.is_some() =>
+                {
+                    log::warn!(target: "opendeploy", "The web certificate is locked. Using the supplied HTTPS certificate and key");
+                    Some(configured_tls(options)?)
+                }
+                Err(error) => {
+                    return Err(error)
+                        .context("unlock the web certificate or supply --cert and --key");
+                }
+            }
+        }
+        PublicListenerTls::LocalCa(_) | PublicListenerTls::Acme(_) => {
+            Some(configured_tls(options)?)
+        }
+    })
 }
 
 fn configured_tls(options: &Options) -> Result<TlsAcceptor> {
@@ -209,14 +252,18 @@ async fn bind(address: &str) -> Result<TcpListener> {
         .with_context(|| format!("bind {address}"))
 }
 
-/// Prepare a new cluster or verify a restored log before starting the service.
-pub fn initialize(options: &Options) -> Result<()> {
+/// Prepare a new cluster or verify a restored log before starting the
+/// service. Only a new cluster asks for the public keys of its root.
+pub fn initialize(
+    options: &Options,
+    root: impl FnOnce() -> Result<datamodel::entities::core::RootBundle>,
+) -> Result<()> {
     if options.https.is_some() {
         configured_tls(options)?;
     }
-    let (log, writer) = storage::open_log(options)?;
-    let result = storage::attach(options, &log, &mut LocalHost::default(), true)
-        .and_then(|(tenant, _)| Ok(tenant.engine.close()?));
+    let (log, writer) = storage::open_log(&options.data)?;
+    let result = storage::attach(options, &log, &mut LocalHost::default(), Some(root))
+        .and_then(|tenant| Ok(tenant.engine.close()?));
     drop(log);
     writer
         .join()
@@ -230,7 +277,7 @@ pub async fn run<F: Future<Output = Result<()>>>(
     options: Options,
     companion: impl FnOnce(SocketAddr, runtime::NodeSigner) -> F,
 ) -> Result<()> {
-    let (log, writer) = storage::open_log(&options)?;
+    let (log, writer) = storage::open_log(&options.data)?;
     let result = serve(options, log, companion).await;
     writer
         .join()
@@ -244,8 +291,14 @@ async fn serve<F: Future<Output = Result<()>>>(
     companion: impl FnOnce(SocketAddr, runtime::NodeSigner) -> F,
 ) -> Result<()> {
     let mut host = LocalHost::default();
-    let (tenant, renew_in) = storage::attach(&options, &log, &mut host, false)?;
+    let tenant = storage::attach(
+        &options,
+        &log,
+        &mut host,
+        None::<fn() -> Result<datamodel::entities::core::RootBundle>>,
+    )?;
     let id = tenant.id;
+    let run_worker = !engine::hosting::standalone(tenant.engine.leader_route());
     host.directory.refresh(id, &tenant.engine, None, &host)?;
     let directory = host.directory.clone();
     let watch = Watch::new(&tenant.engine)?;
@@ -254,19 +307,9 @@ async fn serve<F: Future<Output = Result<()>>>(
     host.watch = Some(watch);
     let names = Arc::new(Names::default());
     names.set_default(Some(id));
+    let tls = listener_tls(addresses.tls, &options, &tenant.engine, id, &host)?;
     let cluster = bind(&addresses.cluster).await?;
     let listener = bind(&addresses.public).await?;
-    let tls = match addresses.tls {
-        PublicListenerTls::PlainHttp(_) => None,
-        PublicListenerTls::CertificateSecret(cert) => {
-            let secret = tenant.engine.setting_secret(&cert.bundle)?;
-            let pem = host.unseal(id, cert.bundle.secret_id, &secret)?;
-            Some(tls(&pem)?)
-        }
-        PublicListenerTls::LocalCa(_) | PublicListenerTls::Acme(_) => {
-            Some(configured_tls(&options)?)
-        }
-    };
     let mut services = Services {
         releases: options.releases.clone(),
         assets: Arc::new(assets::Directory(options.data.join("assets"))),
@@ -286,7 +329,8 @@ async fn serve<F: Future<Output = Result<()>>>(
     let address = listener.local_addr()?;
     let scheme = if tls.is_some() { "https" } else { "http" };
     let inferred = format!("{scheme}://{address}");
-    let url = passkey::Url::parse(options.origin.as_deref().unwrap_or(&inferred))?;
+    let origin = addresses.public_origin.as_deref();
+    let url = passkey::Url::parse(origin.or(options.origin.as_deref()).unwrap_or(&inferred))?;
     let rp = url.host_str().context("origin must include a hostname")?;
     ensure!(
         matches!(url.scheme(), "http" | "https"),
@@ -302,13 +346,13 @@ async fn serve<F: Future<Output = Result<()>>>(
             .transpose()?
             .unwrap_or_default(),
     });
-    if url.domain().is_some() && (url.scheme() == "https" || rp == "localhost") {
+    if let Some(origin) = origin {
+        let rp = engine::public_origin(origin)?;
         let party = passkey::WebauthnBuilder::new(rp, &url)?.build()?;
         host.signing_origin = Some((rp.to_owned(), url.origin().ascii_serialization()));
         services.passkeys.insert(id, Arc::new(party));
     }
-    // The local worker has the leader's node identity. Keep the signing
-    // key in process and avoid writing a second secret to the member directory.
+    // A local worker shares the leader’s signing key. Keep it in process.
     let signer =
         runtime::NodeSigner::local(id, host.vault.current().context("locked primary")?.as_ref());
     let mut host = Some(host);
@@ -321,6 +365,7 @@ async fn serve<F: Future<Output = Result<()>>>(
         || host.take().unwrap(),
     )?;
     let site = Arc::new(web::Site {
+        public_origin: addresses.public_origin,
         web: options.web.or_else(|| {
             web::EMBEDDED
                 .is_empty()
@@ -343,13 +388,9 @@ async fn serve<F: Future<Output = Result<()>>>(
     log::info!(target: "opendeploy", "Listening on {scheme}://{address}");
     tasks.spawn(web::serve(listener, tls, runtime.gateway(), id, site));
     let result = tokio::select! {
-        result = companion(endpoint,signer) => result,
+        result = companion(endpoint,signer), if run_worker => result,
         _ = changed.notified() => {
-            log::info!(target: "opendeploy", "Listener addresses changed, restarting");
-            Ok(())
-        }
-        _ = tokio::time::sleep(renew_in) => {
-            log::info!(target: "opendeploy", "Cluster certificate renewal due, restarting");
+            log::info!(target: "opendeploy", "Public origin or listener configuration changed, restarting");
             Ok(())
         }
         done = tasks.join_next() => done.unwrap().map_err(anyhow::Error::from).and_then(|r| Ok(r?)),

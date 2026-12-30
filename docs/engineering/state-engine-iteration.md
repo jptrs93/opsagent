@@ -31,15 +31,24 @@ IDs and versions in a private [delta](../../rust/crates/engine/src/delta.rs).
 [Validation](../../rust/crates/engine/src/validation.rs) has two phases.
 
 1. `validate_change` checks each proposed value and its transition from
-   the previous version. Rust currently checks its configured primary
-   here. The planned [control membership](../../datamodel/entities/core/control_record.dm)
-   makes `Node.primary_not_drained` a check against the current leader
-   and standbys.
+   the previous version.
 2. `validate_proposal` checks uniqueness and relationships after all
    releases and claims have been staged. It selects shared checks by
    the series in the delta. A node access policy change rechecks existing
    placements once for the whole operation. A file deletion also checks
-   versions pinned by running instances.
+   versions pinned by running instances. A write of a node or of
+   `ControlWrite` is checked against the control state. The
+   [node laws](../../datamodel/entities/core/node.dm) `node_identity`,
+   `control_member_active` and `membership` read the principals, the
+   leader and the standbys of that state.
+
+A `System.ApplyControl` write stages the control state it results in
+with the pending block before the write is validated. The rest of the
+block reads the staged state. Publication installs it with the head, and
+a discarded block drops it. [Control replay](../../rust/crates/control/README.md)
+verifies the decision, and the engine derives its
+[effects](../../rust/crates/engine/src/control/effects.rs) for the same
+write.
 
 Both phases match the generated entity union exhaustively. The
 [deployment checks](../../rust/crates/engine/src/validation/deployment.rs)
@@ -135,11 +144,14 @@ The [runtime](../../rust/crates/runtime/README.md#exchanges-and-engine-requests)
 a connection to an authenticated session. The [engine](../../rust/crates/engine/README.md#authorization)
 resolves its owner and checks the request against the grants in effect
 before that operation, including earlier accepted changes in the block.
-For accounts with admitted credentials, a read bearer alone cannot
-author a core change. The [signed write path](signed-core.md) checks
-the proof against the staged state. Independent replay uses the
-[core signing records](../../datamodel/README.md#sessions-and-signing-authority)
-without the reported read session.
+In both trust modes users, agents, nodes and workloads submitting
+core proposals need [signatures](signed-core.md) as well as
+authenticated connections. Nodes also sign reports.
+The engine checks the proof against the staged state. In `VerifiedWrites`,
+independent replay uses [core signing records](../../datamodel/README.md#sessions-and-signing-authority)
+without the reported read session. `TrustedLeader` also accepts historical
+unsigned writes during replay. Control decisions and writes of the root
+are authenticated in both modes.
 
 ## Possible optimisations
 

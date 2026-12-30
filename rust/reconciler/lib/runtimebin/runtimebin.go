@@ -22,6 +22,7 @@ import (
 	containerd "github.com/containerd/containerd/v2/client"
 	"github.com/jptrs93/goutil/logu"
 	"github.com/jptrs93/opsagent/rust/reconciler/ainit"
+	"github.com/jptrs93/opsagent/rust/reconciler/apigen"
 )
 
 var (
@@ -79,6 +80,35 @@ func (c Component) Checksum(arch string) (string, bool) {
 	return sum, ok
 }
 
+// The values are those of DependenciesFailure in the specification.
+type Cause uint8
+
+const (
+	Unknown Cause = iota + 1
+	DownloadFailed
+	HashMismatch
+	InstallFailed
+	StartFailed
+)
+
+type Error struct {
+	Cause Cause
+	Err   error
+}
+
+func (e *Error) Error() string { return e.Err.Error() }
+func (e *Error) Unwrap() error { return e.Err }
+
+func Failed(cause Cause, err error) error { return &Error{Cause: cause, Err: err} }
+
+func CauseOf(err error) Cause {
+	var failed *Error
+	if errors.As(err, &failed) {
+		return failed.Cause
+	}
+	return Unknown
+}
+
 type Staged struct {
 	Component Component
 	Files     map[string]string
@@ -128,10 +158,10 @@ func Stage(c Component, arch, dir, dl string, report Reporter) (Staged, error) {
 	}
 	stageDir := filepath.Join(dir, "stage-"+c.Name)
 	if err := os.MkdirAll(stageDir, 0o755); err != nil {
-		return st, err
+		return st, Failed(InstallFailed, err)
 	}
 	if err := extractTarGzMembers(dl, stageDir, c.Binaries); err != nil {
-		return st, err
+		return st, Failed(InstallFailed, err)
 	}
 	for _, b := range c.Binaries {
 		st.Files[b] = filepath.Join(stageDir, b)
@@ -142,25 +172,27 @@ func Stage(c Component, arch, dir, dl string, report Reporter) (Staged, error) {
 func Download(ctx context.Context, url, dest string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return err
+		return Failed(DownloadFailed, err)
 	}
 	req.Header.Set("User-Agent", "opendeploy")
 	client := &http.Client{Timeout: 5 * time.Minute}
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		return Failed(DownloadFailed, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("GET %s: %s", url, resp.Status)
+		return Failed(DownloadFailed, fmt.Errorf("GET %s: %s", url, resp.Status))
 	}
 	f, err := os.Create(dest)
 	if err != nil {
-		return err
+		return Failed(InstallFailed, err)
 	}
 	defer f.Close()
-	_, err = io.Copy(f, resp.Body)
-	return err
+	if _, err = io.Copy(f, resp.Body); err != nil {
+		return Failed(DownloadFailed, err)
+	}
+	return nil
 }
 
 func SHA256OfFile(path string) (string, error) {
@@ -182,7 +214,7 @@ func VerifySHA256(path, want string) error {
 		return err
 	}
 	if !strings.EqualFold(got, want) {
-		return fmt.Errorf("checksum mismatch for %s:\n  want %s\n  got  %s", filepath.Base(path), want, got)
+		return Failed(HashMismatch, fmt.Errorf("checksum mismatch for %s:\n  want %s\n  got  %s", filepath.Base(path), want, got))
 	}
 	return nil
 }
@@ -245,10 +277,18 @@ func InstalledVersion(c Component) string {
 	return version
 }
 
+func StatedVersion(c Component) string {
+	return apigen.NormalSoftwareVersion(InstalledVersion(c))
+}
+
+func Stated() apigen.RuntimeVersions {
+	return apigen.RuntimeVersions{Containerd: StatedVersion(Containerd), Runc: StatedVersion(Runc)}
+}
+
 func InstalledSummary() string {
 	var parts []string
 	for _, c := range Components() {
-		if v := InstalledVersion(c); v != "" {
+		if v := StatedVersion(c); v != "" {
 			parts = append(parts, c.Name+" "+v)
 		}
 	}
@@ -261,12 +301,12 @@ func Install(st Staged) (bool, Links, error) {
 	versionDir := st.Component.VersionDir()
 	for _, d := range []string{Dir, BinDir, VersionsDir, versionDir} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
-			return false, nil, err
+			return false, nil, Failed(InstallFailed, err)
 		}
 	}
 	for _, b := range st.Component.Binaries {
 		if err := installFile(st.Files[b], filepath.Join(versionDir, b)); err != nil {
-			return false, nil, err
+			return false, nil, Failed(InstallFailed, err)
 		}
 	}
 	changed := false
@@ -280,7 +320,7 @@ func Install(st Staged) (bool, Links, error) {
 			continue
 		}
 		if err := atomicSymlink(target, link); err != nil {
-			return changed, previous, err
+			return changed, previous, Failed(InstallFailed, err)
 		}
 		changed = true
 	}
@@ -379,11 +419,11 @@ func Reconcile(ctx context.Context, opts Options) (Result, error) {
 		return res, nil
 	}
 	if err := os.MkdirAll(VersionsDir, 0o755); err != nil {
-		return res, err
+		return res, Failed(InstallFailed, err)
 	}
 	tmp, err := os.MkdirTemp(VersionsDir, ".staging-")
 	if err != nil {
-		return res, err
+		return res, Failed(InstallFailed, err)
 	}
 	defer os.RemoveAll(tmp)
 	var staged []Staged
@@ -414,7 +454,7 @@ func Reconcile(ctx context.Context, opts Options) (Result, error) {
 	}
 	opts.Report.printf("restarting %s", ContainerdUnit)
 	if err := opts.Restart(ctx); err != nil {
-		return Result{Skipped: res.Skipped}, errors.Join(err, RestoreLinks(previous))
+		return Result{Skipped: res.Skipped}, errors.Join(Failed(StartFailed, err), RestoreLinks(previous))
 	}
 	expected := InstalledVersion(Containerd)
 	wait := opts.DaemonWait
@@ -424,7 +464,7 @@ func Reconcile(ctx context.Context, opts Options) (Result, error) {
 	if err := waitForDaemon(ctx, opts.DaemonVersion, expected, wait); err != nil {
 		rollback := RestoreLinks(previous)
 		restart := opts.Restart(ctx)
-		return Result{Skipped: res.Skipped}, errors.Join(fmt.Errorf("containerd did not report %s after restart; rolled back: %w", expected, err), rollback, restart)
+		return Result{Skipped: res.Skipped}, errors.Join(Failed(StartFailed, fmt.Errorf("containerd did not report %s after restart; rolled back: %w", expected, err)), rollback, restart)
 	}
 	return res, nil
 }

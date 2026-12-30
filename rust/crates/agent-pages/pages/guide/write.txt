@@ -23,17 +23,30 @@ Several entities in one write:
         c.mutation("Update", "Deployment", b.value, b.id, b.version + 1),
     ])
 
+For a write changing authority, pass heads={scope: history} to c.write
+for exactly the sets you reviewed and will change. Use 0 for cluster
+authority and the space ID for each local set. Each history is the
+32-byte preceding history hash. If a head has moved, review the new
+state before submitting again. Omit heads for ordinary edits.
+
 Rules of a write
 
 - Change only the fields you mean to. Send every other field as you read
   it, including dependencies of a deployment.
+- Only the user in person can rename their own account. This is a
+  signed EntityWrites update of UserProfile that preserves the email.
 - An update states the version after the one you read. If someone wrote
   in between, the write is refused as Stale: read again and redo the
   change.
 - Read the entity in the same session that writes it. A value you cannot
   view in full cannot be written back. The state shows a Secret without
-  its value, so a secret is never written this way and the module refuses
-  to. Secrets have their own operations, which no page covers.
+  its value. To rename it, update the key of its SecretPlacement.
+  The module does not encrypt secret values.
+- Create a PlainValue or Asset together with its placement. The second
+  mutation creates PlainValuePlacement or AssetPlacement with the same
+  space and a zero resource ID. The leader assigns one ID to both.
+  Delete a file by deleting its placement first, then its resource,
+  in the same write. Each deletion uses its own next version.
 - A create states id 0 and version 1, and the primary gives the id. A
   delete states the version after the latest and no value:
   c.mutation("Delete", "Deployment", None, id, version + 1).
@@ -42,33 +55,50 @@ Rules of a write
 
 Refusals
 
-Refused holds an OperationError with one case:
+Refused holds one applicable OperationError case. Nothing was applied.
+If several checks fail, the leader may report any of them. The response
+can omit diagnostic details, including mutation positions and field paths.
 
-    LawViolations    a law of the data model. e.laws names each one, such as
-                     Deployment.Scheduling.restart_needs_running. The law is
-                     listed under its type on the page of the entity.
-    AccessRejection  the user lacks a permission, which the item names
-    Stale            a stated version is not the next one
+    LawViolations    e.laws names the reported laws, if any
+    AccessRejection  insufficient access or a missing reference
+    Stale            refresh the state and prepare a new request
     RuleRejection    a rule of the operation, named by rule
     Malformed        the bytes or the shape of the write
-    Busy             the primary is over a limit; the same write can be sent later
+    Busy             retry the same write later if it is still valid
+
+An accepted request cannot be submitted twice. If a reply is lost,
+check the state before building another write. A fresh call to Client.write
+creates a new nonce and can apply the same change a second time.
 
 After a write, the state you follow shows it in a later update. A new
 snapshot shows it at once.
 
 On the wire
 
-One EntityWrites request holds an AuthoredWrite. Client.write fills it in
-this way:
+One EntityWrites request holds a ProposedWrite. Client.write fills in
+the header, the ordered mutations and the signature.
 
-    author_kind    User, for an agent session
-    author         principal_id of the session
-    session        {"AgentSessionId": session_id}
-    author_time    now, Unix milliseconds
-    signature      absent without a signing key
-    mutations      one for each entity
+    header.author_kind   Agent (9)
+    header.author        principal_id of the session
+    header.session       absent
+    header.author_time   now, Unix milliseconds
+    header.operation_id  65564 (0x0001001c) for EntityWrites
+    header.nonce         8 fresh random bytes, retained for retries
+    mutations            one for each entity
+    signature            Ed25519 proof in both trust modes
+    signing_context_hint optional digest to diagnose stale submissions
 
-and Client.mutation each mutation:
+For a permitted change to authorisation state, pass heads to Client.write
+as a map from each changed scope to its reviewed 32-byte history hash.
+Use 0 for cluster authorisation and the space ID for a space. The signature
+binds these histories in scope order. Omit heads for ordinary operational
+changes. The leader derives the context independently. After a conflict,
+refresh and review the change before signing again.
+
+Use the full operation ID from schema.json, including the client protocol
+number. The operation ID is part of the proposal that the author signs.
+
+Client.mutation builds each mutation from the following fields.
 
     header.entity_type   the entity type number, at the top of its page
     header.kind          Create, Update, Delete or Clone

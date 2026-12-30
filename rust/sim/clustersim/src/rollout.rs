@@ -1,10 +1,13 @@
 use std::collections::BTreeMap;
 
-use datamodel::block::{AuthorKind, EventHeaderSession};
+use datamodel::{
+    block::{AuthorKind, EventHeaderSession},
+    entities::core::ServiceAccountRef,
+};
 
 use crate::bodies::{
     self, Deployment, EnvValue, Instance, InstanceSession, InstanceStatus, Port, Preparer, Put,
-    Runner, ServiceAccount, Source,
+    Runner, Source, SpaceServiceAccount,
 };
 use crate::names;
 use crate::rng::Rng;
@@ -138,11 +141,11 @@ impl Sim<'_> {
             .collect();
         let service_account = if with_account {
             let accounts = &self.world.spaces[&space].service_accounts;
-            Some(match accounts.first() {
+            Some(ServiceAccountRef::space(match accounts.first() {
                 Some(id) => *id,
                 None => {
-                    let account = ServiceAccount {
-                        id: self.world.id(EntityType::ServiceAccount),
+                    let account = SpaceServiceAccount {
+                        id: self.world.id(EntityType::SpaceServiceAccount),
                         name: format!("{name}-account"),
                         space_id: space,
                         description: "writes the assets of its deployment".into(),
@@ -153,7 +156,7 @@ impl Sim<'_> {
                     held.service_accounts.push(account.id);
                     account.id
                 }
-            })
+            }))
         } else {
             None
         };
@@ -240,7 +243,10 @@ impl Sim<'_> {
                 .people
                 .iter()
                 .enumerate()
-                .filter(|(_, person)| person.approved && person.spaces.contains(&space))
+                .filter(|(_, person)| {
+                    person.user.status == datamodel::entities::core::UserStatus::Active
+                        && person.spaces.contains(&space)
+                })
                 .map(|(at, _)| at)
                 .collect();
             let person = *self.rngs.people.pick(&members);
@@ -269,13 +275,17 @@ impl Sim<'_> {
         ) else {
             return;
         };
-        let account = held.body.service_account.expect("a service account");
+        let account = held
+            .body
+            .service_account
+            .as_ref()
+            .expect("a service account");
         let session = held
             .serving
             .iter()
             .find_map(|id| self.world.instances[id].session);
         if let Some(session) = session {
-            let write = Write::by(AuthorKind::ServiceAccount, account)
+            let write = Write::by(account.author_kind(), account.id())
                 .session(EventHeaderSession::InstanceSessionId(session))
                 .operation(datamodel::operation_id::client::ENTITY_WRITES);
             let value = names::hex(&mut self.rngs.bodies, 12);
@@ -464,7 +474,7 @@ impl Sim<'_> {
         let placement = deployment.body.placement.clone();
         let artifact = deployment.body.version.clone().expect("a built deployment");
         let flaky = deployment.flaky;
-        let service_account = deployment.body.service_account;
+        let service_account = deployment.body.service_account.clone();
         let mut starting = Vec::new();
         for ordinal in 0..deployment.replicas as usize {
             let instance = self.world.id(EntityType::Instance);
@@ -488,7 +498,7 @@ impl Sim<'_> {
                     life: 0,
                     artifact: artifact.clone(),
                     flaky,
-                    service_account,
+                    service_account: service_account.clone(),
                     session: None,
                 },
             );
@@ -749,12 +759,12 @@ impl Sim<'_> {
             Step::Run => {
                 self.running(id, false);
                 let instance = self.world.instances.get_mut(&id).expect("an instance");
-                if let Some(account) = instance.service_account {
+                if let Some(account) = instance.service_account.clone() {
                     let node = instance.body.node_id;
                     let session = InstanceSession {
                         id: self.world.id(EntityType::InstanceSession),
                         instance_id: id,
-                        service_account_id: account,
+                        service_account: account,
                         node_id: node,
                         created_at: self.now,
                         key_hash: self.rngs.bodies.bytes(32),
@@ -836,14 +846,18 @@ impl Sim<'_> {
         let Some(held) = self.world.deployments.get(&deployment) else {
             return;
         };
-        let account = held.body.service_account.expect("a service account");
+        let account = held
+            .body
+            .service_account
+            .as_ref()
+            .expect("a service account");
         let space = held.body.space_id;
         let session = held
             .serving
             .iter()
             .find_map(|id| self.world.instances[id].session);
         if let Some(session) = session {
-            let write = Write::by(AuthorKind::ServiceAccount, account)
+            let write = Write::by(account.author_kind(), account.id())
                 .session(EventHeaderSession::InstanceSessionId(session))
                 .operation(datamodel::operation_id::client::ENTITY_WRITES);
             let assets = self.world.spaces[&space].assets.clone();

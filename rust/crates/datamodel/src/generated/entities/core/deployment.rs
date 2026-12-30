@@ -3,7 +3,7 @@
 use super::{
     AssetRef, ContainerPath, DeploymentName, DeviceKind, EnvKey, FilePermission, HostPath,
     IPv4Prefix, IPv6Prefix, NixCommit, NixTarget, NonEmptyString, PlainValueRef, Port, PositiveU32,
-    PositiveU64, SecretRef, SpaceNumber,
+    PositiveU64, SecretRef, ServiceAccountRef, SourceRef, SpaceNumber,
 };
 
 use std::collections::BTreeMap;
@@ -69,13 +69,13 @@ pub struct AddressEnv {
     pub address_index: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct OwnAddressEnv {}
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct NoVolume {}
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DefaultPath {}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -162,7 +162,7 @@ pub enum ContainerSource {
     RemoteImage(RemoteImage),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Recreate {}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -217,9 +217,24 @@ pub struct PortForward {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct DeploymentTarget {
+    pub deployment_id: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct OwnSpace {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct NetworkingConfig {
     pub mode: NetworkingMode,
     pub port_forwarding: Vec<PortForward>,
+    pub connects_to: Vec<NetworkingConfigConnectsTo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum NetworkingConfigConnectsTo {
+    DeploymentTarget(DeploymentTarget),
+    OwnSpace(OwnSpace),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -227,8 +242,12 @@ pub struct ContainerSpec {
     pub container: Container,
     pub upgrade_strategy: ContainerSpecUpgradeStrategy,
     pub networking: NetworkingConfig,
-    pub service_account: Option<u64>,
+    pub service_account: Option<ServiceAccountRef>,
     pub uses_host_mounts: bool,
+    pub source_ref: SourceRef,
+    pub artifact_sha256: Option<[u8; 32]>,
+    pub input_signature: Option<[u8; 64]>,
+    pub input_digest: [u8; 32],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -242,6 +261,9 @@ pub struct DedicatedNodesScheduling {
     pub nodes: Vec<u64>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DynamicScheduling {}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Scheduling {
     pub running: bool,
@@ -252,6 +274,7 @@ pub struct Scheduling {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum SchedulingPlacement {
     DedicatedNodesScheduling(DedicatedNodesScheduling),
+    DynamicScheduling(DynamicScheduling),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

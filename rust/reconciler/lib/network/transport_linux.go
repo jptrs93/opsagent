@@ -125,10 +125,7 @@ func reconcileWGDevice(privateKey wgtypes.Key, listenPort uint16, peers map[int3
 	audit := &WGAuditState{PublicKey: privateKey.PublicKey().String(), ListenPort: listenPort}
 	for _, nodeID := range nodeIDs {
 		peer := peers[nodeID]
-		publicKey, err := wgtypes.ParseKey(peer.WGKey)
-		if err != nil {
-			return 0, nil, nil, fmt.Errorf("parsing WireGuard key for node %d: %w", nodeID, err)
-		}
+		publicKey := peer.WGKey
 		prefixes := allowedByNode[nodeID]
 		slices.SortFunc(prefixes, func(a, b netip.Prefix) int { return strings.Compare(a.String(), b.String()) })
 		endpoint := netip.AddrPortFrom(peer.Endpoint.Unmap(), peer.WGPort)
@@ -180,8 +177,8 @@ func validateTopology(topology Topology) error {
 		if peer.NodeID <= 0 || peer.NodeID == topology.LocalNodeID || !peer.Endpoint.IsValid() || peer.Endpoint.Zone() != "" {
 			return fmt.Errorf("invalid peer for node %d", peer.NodeID)
 		}
-		if peer.WGKey == "" || peer.WGPort == 0 {
-			return fmt.Errorf("node %d is missing WireGuard key or listen port", peer.NodeID)
+		if peer.WGPort == 0 {
+			return fmt.Errorf("node %d is missing WireGuard listen port", peer.NodeID)
 		}
 		if _, exists := peers[peer.NodeID]; exists {
 			return fmt.Errorf("duplicate peer for node %d", peer.NodeID)

@@ -132,5 +132,6 @@ a fresh physical ID so a new branch cannot write into the old history.
 
 Use a trusted copy. The standalone tool has no host signing keys. Hosts
 can supply signature verification with `backup::restore_with` and
-`Engine::recover_log`. Unlocking the restored primary requires separately
-held recovery material.
+`Engine::recover_log`. Follow the [lost leader procedure](../future-work/leader-identity-and-root-recovery.md#restore-of-a-lost-leader)
+to verify the restored history and authorise a replacement. Earlier keys
+can be unlocked separately.

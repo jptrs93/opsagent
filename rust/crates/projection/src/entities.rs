@@ -1,5 +1,6 @@
 //! Per-member supplements to the common core history. A version can enter
 //! scope long after its write, and stay pinned through a deployment deletion.
+//! A member is sent every version of its own node, oldest first.
 use super::*;
 use datamodel::{
     Record,
@@ -11,6 +12,8 @@ type Key = (u32, u64, u32);
 #[derive(Default, Debug)]
 pub struct EntityScope {
     sent: BTreeSet<Key>,
+    versions: BTreeMap<(u64, u32), Vec<u8>>,
+    pub distributor: bool,
 }
 
 fn assignment(branch: &Branch) -> Option<&Instance> {
@@ -89,34 +92,72 @@ impl Forest {
 }
 
 impl EntityScope {
+    pub fn record(&mut self, node: u64, version: u32, body: Vec<u8>) {
+        self.versions.insert((node, version), body);
+    }
+
+    pub fn includes(&self, node: u64) -> bool {
+        self.sent
+            .range((NODE, node, 0)..=(NODE, node, u32::MAX))
+            .next()
+            .is_some()
+            || self
+                .versions
+                .range((node, 0)..=(node, u32::MAX))
+                .next()
+                .is_some()
+    }
+
     pub fn snapshot(&mut self, forest: &Forest, node: u64, seq: u64) -> EntityFrame {
         self.sent.clear();
         self.update(forest, node, seq)
     }
 
     pub fn update(&mut self, forest: &Forest, node: u64, seq: u64) -> EntityFrame {
-        let selected = forest.selected(node);
+        let selected = if self.distributor {
+            forest
+                .branches
+                .range((NODE, 0)..=(NODE, u64::MAX))
+                .flat_map(|(&(_, id), _)| forest.selected(id))
+                .collect()
+        } else {
+            forest.selected(node)
+        };
         let next: BTreeSet<_> = selected.keys().copied().collect();
-        let entries = self
-            .sent
-            .symmetric_difference(&next)
-            .map(|&(entity_type, entity_id, version)| {
-                let payload = selected
-                    .get(&(entity_type, entity_id, version))
-                    .map(|v| match v {
-                        C::NodeWrapper(w) => w.value.encoded(),
-                        C::NodeProfileWrapper(w) => w.value.encoded(),
-                        C::OptionalDeploymentWrapper(w) => w.value.as_ref().unwrap().encoded(),
-                        _ => unreachable!(),
-                    });
-                EntityEntry {
-                    entity_type,
-                    entity_id,
-                    version,
-                    payload,
-                }
+        let versions = std::mem::take(&mut self.versions)
+            .into_iter()
+            .filter(|&((id, version), _)| {
+                forest.is_member(id) && !next.contains(&(NODE, id, version))
             })
-            .collect();
+            .map(|((node, version), body)| EntityEntry {
+                entity_type: NODE,
+                entity_id: node,
+                version,
+                payload: Some(body),
+            });
+        let changed =
+            self.sent
+                .symmetric_difference(&next)
+                .map(|&(entity_type, entity_id, version)| {
+                    let payload =
+                        selected
+                            .get(&(entity_type, entity_id, version))
+                            .map(|v| match v {
+                                C::NodeWrapper(w) => w.value.encoded(),
+                                C::NodeProfileWrapper(w) => w.value.encoded(),
+                                C::OptionalDeploymentWrapper(w) => {
+                                    w.value.as_ref().unwrap().encoded()
+                                }
+                                _ => unreachable!(),
+                            });
+                    EntityEntry {
+                        entity_type,
+                        entity_id,
+                        version,
+                        payload,
+                    }
+                });
+        let entries = versions.chain(changed).collect();
         self.sent = next;
         EntityFrame {
             block_seq: seq,

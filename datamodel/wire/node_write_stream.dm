@@ -8,8 +8,11 @@ import "entities/reported"
 /// writes to the primary: its statuses, its applied reports and its ACME
 /// reports. Nothing on the write connection tells a node what to run.
 /// The first message of a write connection. The node reports its statuses
-/// above each version. A new leader states what it holds, so a node sends
-/// again what a lost tail took.
+/// above each version. On an ordinary reconnect it can retry pending
+/// reports. After a handover supersedes its view it discards those reports,
+/// reconciles the current assignments and reports fresh observations.
+/// The next version follows the leader's watermark, even when the former
+/// leader committed a higher version. An absent watermark means zero.
 type WriteStreamOpening@M {
     /// the version of the latest status the primary holds for each instance
     /// of the node that has one

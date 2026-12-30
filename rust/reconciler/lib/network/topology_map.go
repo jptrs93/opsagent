@@ -2,9 +2,11 @@ package network
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/jptrs93/opsagent/rust/reconciler/apigen"
 	"golang.org/x/sys/unix"
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
 
 // Remote is the kernel intent a node reads from its projection: the remote
@@ -31,7 +33,40 @@ func (r Remote) Apply(reconcile func(Topology) error, setPolicyRules func([]Poli
 }
 
 func (m *Manager) ApplyRemote(r Remote) error {
+	// The first rebuild after a start renders the chains of the attachments
+	// it adopts from the kernel, and it runs before SetPolicyRules.
+	m.mu.Lock()
+	if !m.nftAdopted {
+		m.policyRules = r.Rules
+	}
+	previous := m.policyRules
+	m.mu.Unlock()
+
+	// Withdraw before changing routes. Even if peer synchronisation fails,
+	// the old rules must no longer admit new connections on a shared host.
+	if retained := retainedRules(previous, r.Rules); len(retained) != len(previous) {
+		if err := m.SetPolicyRules(retained); err != nil {
+			return err
+		}
+	}
 	return r.Apply(m.ReconcileTopology, m.SetPolicyRules, m.SetNetproxyPublish)
+}
+
+// Each placement has one resolved port set per destination. Suspend changed
+// paths until the replacement routes are ready. Leave unrelated paths alone.
+func retainedRules(previous, desired []PolicyRule) []PolicyRule {
+	type path struct{ source, destination PolicyPeer }
+	ports := make(map[path][]PortMatch, len(desired))
+	for _, rule := range desired {
+		ports[path{rule.Source, rule.Destination}] = rule.Ports
+	}
+	var retained []PolicyRule
+	for _, rule := range previous {
+		if wanted, ok := ports[path{rule.Source, rule.Destination}]; ok && slices.Equal(rule.Ports, wanted) {
+			retained = append(retained, rule)
+		}
+	}
+	return retained
 }
 
 // RemoteOf is the kernel intent of the network the core of node local
@@ -48,7 +83,7 @@ func RemoteOf(n *apigen.NodeNet, local int32) (Remote, error) {
 		Publish:  make([]IngressPublish, 0, len(n.Publish)),
 	}
 	for _, p := range n.Peers {
-		r.Topology.Peers = append(r.Topology.Peers, Peer{NodeID: int32(p.NodeID), Endpoint: p.UnderlayAddress.Addr(), WGKey: p.WgPublicKey, WGPort: uint16(p.WgListenPort)})
+		r.Topology.Peers = append(r.Topology.Peers, Peer{NodeID: int32(p.NodeID), Endpoint: p.UnderlayAddress.Addr(), WGKey: wgtypes.Key(p.WgPublicKey), WGPort: uint16(p.WgListenPort)})
 	}
 	for _, route := range n.Routes {
 		r.Topology.Routes = append(r.Topology.Routes, RemoteRoute{Prefix: route.Prefix.Prefix(), NodeID: int32(route.NodeID)})
@@ -82,6 +117,9 @@ func PolicyRuleFromWire(rule *apigen.NetPolicyRule) (PolicyRule, error) {
 	if err != nil {
 		return PolicyRule{}, fmt.Errorf("policy rule destination: %w", err)
 	}
+	if source.InstanceID == 0 || destination.InstanceID != 0 || destination.Ordinal != 0 {
+		return PolicyRule{}, fmt.Errorf("expected an instance source and a deployment destination")
+	}
 	converted := PolicyRule{Source: source, Destination: destination}
 	for i := range rule.Ports {
 		match, err := portMatchFromWire(&rule.Ports[i])
@@ -97,13 +135,16 @@ func policyPeerFromWire(peer *apigen.NetPolicyPeer) (PolicyPeer, error) {
 	if peer == nil {
 		return PolicyPeer{}, fmt.Errorf("peer is nil")
 	}
-	if peer.SpaceID > uint64(MaxSpaceID) {
-		return PolicyPeer{}, fmt.Errorf("space id %d is outside 0..%d", peer.SpaceID, MaxSpaceID)
+	if peer.SpaceID == 0 || peer.SpaceID > uint64(MaxSpaceID) {
+		return PolicyPeer{}, fmt.Errorf("space id %d is outside 1..%d", peer.SpaceID, MaxSpaceID)
 	}
-	if peer.DeploymentID > uint64(MaxDeploymentID) {
-		return PolicyPeer{}, fmt.Errorf("deployment id %d is outside 0..%d", peer.DeploymentID, MaxDeploymentID)
+	if peer.DeploymentID == 0 || peer.DeploymentID > uint64(MaxDeploymentID) {
+		return PolicyPeer{}, fmt.Errorf("deployment id %d is outside 1..%d", peer.DeploymentID, MaxDeploymentID)
 	}
-	return PolicyPeer{SpaceID: int32(peer.SpaceID), DeploymentID: int32(peer.DeploymentID)}, nil
+	if peer.InstanceID > 1<<31-1 || peer.Ordinal > uint32(MaxOrdinal) {
+		return PolicyPeer{}, fmt.Errorf("invalid placement %d/%d", peer.InstanceID, peer.Ordinal)
+	}
+	return PolicyPeer{SpaceID: int32(peer.SpaceID), DeploymentID: int32(peer.DeploymentID), InstanceID: int32(peer.InstanceID), Ordinal: int32(peer.Ordinal)}, nil
 }
 
 func portMatchFromWire(port *apigen.NetPortMatch) (PortMatch, error) {

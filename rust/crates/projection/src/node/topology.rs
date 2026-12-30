@@ -3,10 +3,10 @@
 use super::*;
 use std::net::IpAddr;
 mod local;
-pub use local::EntityReplay;
+mod network;
+pub use local::{EntityReplay, ProjectionCursor};
 
 type Groups = BTreeMap<u64, BTreeSet<u64>>;
-type Edges = BTreeSet<(u64, u64, u64)>;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Topology {
@@ -17,10 +17,7 @@ pub(super) struct Topology {
     // Index both directions, including placements on absent or evicted nodes.
     nodes_by_deployment: Groups,
     parts: BTreeMap<(u64, u64), Part>,
-    hosts: BTreeMap<u64, BTreeSet<(u64, u64)>>,
-    policy_edges: BTreeMap<u64, (u64, u64)>,
-    outgoing: Edges,
-    incoming: Edges,
+    network: network::Network,
 }
 
 /// One deployment's contribution to the node's shared leaves and scope.
@@ -38,7 +35,6 @@ struct Dirty {
     deployments: BTreeSet<u64>,
     members: BTreeSet<u64>,
     policies: BTreeSet<u64>,
-    spaces: BTreeSet<u64>,
 }
 
 fn unlink<T: Ord>(index: &mut BTreeMap<u64, BTreeSet<T>>, key: u64, value: T) {
@@ -86,12 +82,14 @@ impl NodeForest {
                 }
                 NODE => {
                     if let Some(C::NodeWrapper(w)) = sole(old)
-                        && let Some(profile) = w.value.unredacted.profile_reference().map(|r| r.profile_id)
+                        && let Some(profile) =
+                            w.value.unredacted.profile_reference().map(|r| r.profile_id)
                     {
                         unlink(&mut self.topology.profiles, profile, id);
                     }
                     if let Some(C::NodeWrapper(w)) = new.and_then(sole)
-                        && let Some(profile) = w.value.unredacted.profile_reference().map(|r| r.profile_id)
+                        && let Some(profile) =
+                            w.value.unredacted.profile_reference().map(|r| r.profile_id)
                     {
                         self.topology
                             .profiles
@@ -118,6 +116,15 @@ impl NodeForest {
                         self.topology.link(v, true, &mut dirty);
                     }
                 }
+                SOURCE => {
+                    for (&(_, d), branch) in
+                        f.branches.range((DEPLOYMENT, 0)..=(DEPLOYMENT, u64::MAX))
+                    {
+                        if branch.pins.iter().any(|&(s, p, _)| s == SOURCE && p == id) {
+                            dirty.deployments.insert(d);
+                        }
+                    }
+                }
                 DEPLOYMENT => {
                     dirty.deployments.insert(id);
                     dirty
@@ -134,18 +141,16 @@ impl NodeForest {
                 _ => {}
             }
         }
+        if !dirty.deployments.is_empty() || !dirty.policies.is_empty() {
+            self.topology.refresh_network(f, &mut dirty, &mut changes);
+        }
         for d in std::mem::take(&mut dirty.deployments) {
             let leaves = self.topology.deployment(f, d, &mut dirty);
             self.replace((DEPLOYMENT, d), leaves, &mut changes);
         }
         for p in std::mem::take(&mut dirty.policies) {
-            let leaves = self.topology.policy(f, p, &mut dirty.spaces);
+            let leaves = self.topology.policy(f, p);
             self.replace((NETWORK_POLICY, p), leaves, &mut changes);
-        }
-        for space in dirty.spaces {
-            if let Some(hosts) = self.topology.hosts.get(&space) {
-                dirty.members.extend(hosts.iter().map(|&(node, _)| node));
-            }
         }
         for n in dirty.members {
             let mut leaves = Leaves::new();
@@ -165,6 +170,20 @@ impl NodeForest {
                 self.topology
                     .member(&w.value, w.metadata.authorship.version.0, &mut leaves)
             });
+            // A remote source can keep the same declaration while one of
+            // several destinations moves onto or off this worker.
+            if changes.local.contains_key(&n)
+                && let Some(prior) = self.scopes.get(&n)
+            {
+                for path in prior.iter().chain(next.iter().flatten()) {
+                    if matches!(path.as_slice(), [4, _, _, 2, _]) {
+                        changes
+                            .paths
+                            .entry(path.clone())
+                            .or_insert_with(|| self.leaves.get(path).cloned());
+                    }
+                }
+            }
             if next.as_ref() != self.scopes.get(&n) {
                 if let Some(old) = self.scopes.remove(&n) {
                     changes.scopes.insert(n, old);
@@ -221,15 +240,7 @@ impl Topology {
         let mut parts = BTreeMap::new();
         let mut leaves = Leaves::new();
         if let Some(branch) = f.branches.get(&(DEPLOYMENT, d)) {
-            render_deployment(
-                f,
-                d,
-                branch,
-                self.instances.get(&d).into_iter().flatten().copied(),
-                self.ingresses.get(&d).into_iter().flatten().copied(),
-                &mut parts,
-                &mut leaves,
-            );
+            render_deployment(self, f, d, branch, &mut parts, &mut leaves);
         }
         let previous = self.nodes_by_deployment.remove(&d).unwrap_or_default();
         let next: BTreeSet<_> = parts.keys().copied().collect();
@@ -238,19 +249,6 @@ impl Topology {
             let new = parts.remove(&node).unwrap_or_default();
             if old != new {
                 dirty.members.insert(node);
-                for &space in old.spaces.difference(&new.spaces) {
-                    unlink(&mut self.hosts, space, (node, d));
-                    if !self.hosts.contains_key(&space) {
-                        dirty.spaces.insert(1);
-                    }
-                }
-                for &space in new.spaces.difference(&old.spaces) {
-                    let hosts = self.hosts.entry(space).or_default();
-                    if hosts.is_empty() {
-                        dirty.spaces.insert(1);
-                    }
-                    hosts.insert((node, d));
-                }
             }
             if next.contains(&node) {
                 self.parts.insert((node, d), new);
@@ -262,29 +260,13 @@ impl Topology {
         leaves
     }
 
-    fn policy(&mut self, f: &Forest, id: u64, spaces: &mut BTreeSet<u64>) -> Leaves {
+    fn policy(&mut self, f: &Forest, id: u64) -> Leaves {
         let mut leaves = Leaves::new();
         let rule = f
             .branches
             .get(&(NETWORK_POLICY, id))
             .and_then(sole)
             .and_then(|v| resolve(f, v));
-        let next = rule
-            .as_ref()
-            .map(|r| (r.source.space_id.0, r.destination.space_id.0));
-        if self.policy_edges.get(&id).copied() != next {
-            if let Some((s, d)) = self.policy_edges.remove(&id) {
-                self.outgoing.remove(&(s, d, id));
-                self.incoming.remove(&(d, s, id));
-                spaces.extend([s, d]);
-            }
-            if let Some((s, d)) = next {
-                self.policy_edges.insert(id, (s, d));
-                self.outgoing.insert((s, d, id));
-                self.incoming.insert((d, s, id));
-                spaces.extend([s, d]);
-            }
-        }
         if let Some(rule) = rule {
             add_rule(&mut leaves, id, rule);
         }
@@ -330,7 +312,8 @@ impl Topology {
                 port,
             })
             .collect();
-        let endpoint = peer(&node.unredacted);
+        let reported = &node.unredacted.reported;
+        let endpoint = peer(reported.underlay_address.clone(), reported.wg_public_key);
         for &s in &hosted {
             if s != 0 {
                 leaves.insert(
@@ -357,40 +340,8 @@ impl Topology {
                 version,
             })),
         );
-        if !hosted.is_empty() {
-            self.network_scope(&hosted, &mut scope);
-        }
+        self.network.extend(n, &mut scope);
         scope
-    }
-
-    // Both ends need routes and peers. Only the source needs destination DNS.
-    fn network_scope(&self, hosted: &BTreeSet<u64>, scope: &mut BTreeSet<Path>) {
-        let mut forward = hosted.clone();
-        forward.insert(1);
-        let mut spaces = forward.clone();
-        for &space in hosted {
-            let range = (space, 0, 0)..=(space, u64::MAX, u64::MAX);
-            forward.extend(self.outgoing.range(range.clone()).map(|&(_, d, _)| d));
-            spaces.extend(self.incoming.range(range).map(|&(_, s, _)| s));
-        }
-        for s in forward {
-            spaces.insert(s);
-            if s != 0 {
-                scope.insert(vec![5, s]);
-            }
-        }
-        for s in spaces {
-            if s != 0 {
-                scope.extend([vec![3, 1, s], vec![4, s], vec![6, 1, s], vec![6, 2, s]]);
-            }
-        }
-        if hosted.contains(&1) {
-            for &s in self.hosts.keys() {
-                if s != 0 {
-                    scope.extend([vec![3, 1, s], vec![4, s]]);
-                }
-            }
-        }
     }
 }
 
@@ -424,37 +375,52 @@ fn resolve_rule(p: &NetworkPolicy, space: impl Fn(u64) -> Option<SpaceNumber>) -
 }
 
 fn render_deployment(
+    topology: &Topology,
     f: &Forest,
     d: u64,
     branch: &Branch,
-    instances: impl Iterator<Item = u64>,
-    ingresses: impl Iterator<Item = u64>,
     parts: &mut BTreeMap<u64, Part>,
     leaves: &mut Leaves,
 ) {
+    let instances = topology.instances.get(&d).into_iter().flatten().copied();
+    let ingresses = topology.ingresses.get(&d).into_iter().flatten().copied();
     // The current placement publishes the current ingress even while the
     // workload is stopped. Only assignments consult pinned versions below.
     let mut publishers = BTreeSet::new();
     if let Some(config) = f.live_deployment(d) {
-        let n = engine::placement_node(config);
-        let part = parts.entry(n).or_default();
-        part.volume = Some(config.unredacted.volume_id.unwrap_or(d));
-        if let Some(host) = member(f, n) {
-            for id in ingresses {
-                let Some(C::IngressWrapper(w)) = sole(&f.branches[&(INGRESS, id)]) else {
-                    unreachable!()
+        let nodes = publishers_for(
+            &config.unredacted,
+            instances.clone().filter_map(|id| {
+                let C::InstanceWrapper(w) = sole(&f.branches[&(INSTANCE, id)])? else {
+                    return None;
                 };
-                publish_ingress(
-                    part,
-                    &w.value,
-                    w.metadata.authorship.version.0,
-                    &host.value.unredacted,
-                    d,
-                    config.unredacted.space_id.0,
-                );
+                Some(&w.value)
+            }),
+        );
+        for n in nodes {
+            let part = parts.entry(n).or_default();
+            if placed(&config.unredacted).is_some() {
+                part.volume = Some(config.unredacted.volume_id.unwrap_or(d));
             }
-            if !part.ingresses.is_empty() {
-                publishers.insert(n);
+            if let Some(host) = member(f, n) {
+                let host = datamodel::views::of(&host.value.unredacted);
+                for id in ingresses.clone() {
+                    let Some(C::IngressWrapper(w)) = sole(&f.branches[&(INGRESS, id)]) else {
+                        unreachable!()
+                    };
+                    let ingress = datamodel::views::of(&w.value);
+                    publish_ingress(
+                        part,
+                        &w.value,
+                        w.metadata.authorship.version.0,
+                        engine::publish_addresses(&ingress.as_ref(), &host.as_ref()),
+                        d,
+                        config.unredacted.space_id.0,
+                    );
+                }
+                if !part.ingresses.is_empty() {
+                    publishers.insert(n);
+                }
             }
         }
     }
@@ -481,6 +447,27 @@ fn render_deployment(
             continue;
         }
         let config = configs[&i.deployment.version];
+        let pin = &config.unredacted.spec.as_container().source_ref;
+        if let Some(source) = f.branches.get(&(SOURCE, pin.source_id)) {
+            let mut definitions = source.core.values().filter_map(|v| match v.as_ref() {
+                C::SourceWrapper(w) => Some(w),
+                _ => None,
+            });
+            if let Some(held) = definitions
+                .clone()
+                .find(|w| w.metadata.authorship.version == pin.version)
+                && let Some(current) = definitions.next_back()
+            {
+                add_input(
+                    leaves,
+                    i,
+                    config.unredacted.space_id,
+                    pin.version,
+                    &held.value,
+                    &current.value,
+                );
+            }
+        }
         leaves.insert(
             vec![2, n, 2, id],
             NodeLeaf::Assignment(Box::new(Assignment {
@@ -509,11 +496,7 @@ fn render_deployment(
         part.spaces.insert(s);
         leaves.insert(
             vec![4, s, d, 2, id],
-            NodeLeaf::Placement(Placement {
-                instance_id: id,
-                hosting_node_id: n,
-                ordinal,
-            }),
+            NodeLeaf::Placement(topology.network.placement(i)),
         );
         if !publishers.is_empty() {
             publishers.insert(n);
@@ -521,11 +504,12 @@ fn render_deployment(
         }
     }
     for n in publishers {
+        let reported = &member(f, n).unwrap().value.unredacted.reported;
         leaves.insert(
             vec![3, 2, d, n],
             NodeLeaf::Peer(Peer {
                 node_id: n,
-                peer_node: peer(&member(f, n).unwrap().value.unredacted),
+                peer_node: peer(reported.underlay_address.clone(), reported.wg_public_key),
             }),
         );
     }
@@ -551,15 +535,59 @@ fn render_deployment(
     }
 }
 
+fn placed(d: &datamodel::partitions::unredacted::Deployment) -> Option<u64> {
+    match &d.scheduling.placement {
+        SchedulingPlacement::DedicatedNodesScheduling(p) => p.nodes.first().copied(),
+        SchedulingPlacement::DynamicScheduling(_) => None,
+    }
+}
+
+fn publishers_for<'a>(
+    d: &datamodel::partitions::unredacted::Deployment,
+    instances: impl Iterator<Item = &'a Instance>,
+) -> BTreeSet<u64> {
+    match placed(d) {
+        Some(node) => BTreeSet::from([node]),
+        None => instances
+            .filter(|i| i.deployment.deployment_id == d.id && i.state == InstanceTarget::RunServing)
+            .map(|i| i.node_id)
+            .collect(),
+    }
+}
+
+fn add_input(
+    leaves: &mut Leaves,
+    i: &Instance,
+    space: SpaceNumber,
+    version: PositiveU32,
+    source: &datamodel::entities::core::Source,
+    current: &datamodel::entities::core::Source,
+) {
+    let available = engine::sources::available(current, space);
+    leaves.insert(
+        vec![2, i.node_id, 8, i.id],
+        NodeLeaf::Input(Box::new(AssignedSource {
+            instance_id: i.id,
+            definition: source.clone(),
+            version,
+            available,
+            current_credential: if available {
+                current.credential.clone()
+            } else {
+                None
+            },
+        })),
+    );
+}
+
 fn publish_ingress(
     part: &mut Part,
     ingress: &Ingress,
     version: u32,
-    host: &datamodel::partitions::unredacted::Node,
+    addresses: Vec<Option<IpAddr>>,
     d: u64,
     space: u64,
 ) {
-    let addresses = engine::publish_addresses(ingress, host);
     if addresses.is_empty() {
         return;
     }

@@ -1,12 +1,16 @@
-use super::{State, Subject, grants::expand};
-use crate::{Result, View};
-use AuthzRuleKind as Kind;
-use datamodel::entities::core::*;
+use super::{State, Subject, grants::expand, index::GrantId};
+use crate::Result;
+use ClusterRuleKind as C;
+use SpaceRuleKind as S;
+use datamodel::{
+    custody::Scope,
+    entities::core::*,
+    views::{Items, core::*},
+};
 use std::collections::BTreeMap;
 
-/// The spaces that a rule or a policy states.
 pub(crate) enum Spaces<'a> {
-    Listed(&'a [SpaceNumber]),
+    Listed(Items<'a, SpaceNumber>),
     All,
 }
 
@@ -19,79 +23,27 @@ impl Spaces<'_> {
     }
 }
 
-macro_rules! spaces {
-    ($($ty:ident),+) => {
-        $(impl<'a> From<&'a $ty> for Spaces<'a> {
-            fn from(spaces: &'a $ty) -> Self {
-                match spaces {
-                    $ty::AuthzSpaceValues(v) => Self::Listed(&v.values),
-                    $ty::AuthzAllSpaces(_) => Self::All,
-                }
-            }
-        })+
-    };
-}
-
-spaces!(
-    AuthzSecretRuleSpaces,
-    AuthzPlainValueRuleSpaces,
-    AuthzAssetRuleSpaces,
-    NodeAccessSelectorSpaces,
-    SpaceDomainSelectorSpaces
-);
-
-fn spaces_include<'a, S>(spaces: &'a S, space: u64) -> bool
-where
-    Spaces<'a>: From<&'a S>,
-{
-    Spaces::from(spaces).include(SpaceNumber(space))
-}
-
-fn names(accounts: &AuthzServiceAccountRuleServiceAccounts, id: Option<u64>) -> bool {
-    match accounts {
-        AuthzServiceAccountRuleServiceAccounts::AuthzServiceAccountValues(v) => {
-            id.is_some_and(|id| v.values.contains(&id))
+impl<'a> From<NodeAccessSelectorSpacesView<'a>> for Spaces<'a> {
+    fn from(value: NodeAccessSelectorSpacesView<'a>) -> Self {
+        match value {
+            NodeAccessSelectorSpacesView::AuthzSpaceValues(v) => Self::Listed(v.values()),
+            NodeAccessSelectorSpacesView::AuthzAllSpaces(_) => Self::All,
         }
-        AuthzServiceAccountRuleServiceAccounts::AuthzAllServiceAccounts(_) => true,
     }
 }
 
-pub(crate) fn rule_spaces(kind: &Kind) -> Option<Spaces<'_>> {
-    match kind {
-        Kind::AuthzDeploymentRule(r) => match &r.scope {
-            AuthzDeploymentRuleScope::AuthzSpaceValues(v) => Some(Spaces::Listed(&v.values)),
-            AuthzDeploymentRuleScope::AuthzAllSpaces(_) => Some(Spaces::All),
-            AuthzDeploymentRuleScope::AuthzDeploymentValues(_) => None,
-        },
-        Kind::AuthzSecretRule(r) => Some((&r.spaces).into()),
-        Kind::AuthzPlainValueRule(r) => Some((&r.spaces).into()),
-        Kind::AuthzAssetRule(r) => Some((&r.spaces).into()),
-        Kind::AuthzNetworkPolicyRule(_)
-        | Kind::AuthzServiceAccountRule(_)
-        | Kind::AuthzNodeRule(_)
-        | Kind::AuthzSpaceRule(_)
-        | Kind::AuthzNodeAccessPolicyRule(_)
-        | Kind::AuthzSpaceDomainPolicyRule(_)
-        | Kind::AuthzClusterRule(_)
-        | Kind::AuthzUserRule(_)
-        | Kind::AuthzAccessRule(_) => None,
-    }
+pub(super) fn gives_admin(rule: &ClusterRule) -> bool {
+    matches!(rule.effect, ClusterRuleEffect::AuthzAllow(_))
+        && matches!(&rule.kind, C::AuthzClusterAccessRule(r) if r.permissions.contains(&AuthzClusterAccessPermission::Manage))
 }
 
-pub(super) fn gives_admin(rule: &AuthzRule) -> bool {
-    matches!(rule.effect, AuthzRuleEffect::AuthzAllow(_))
-        && matches!(&rule.kind, Kind::AuthzAccessRule(r)
-            if r.permissions.contains(&AuthzAccessPermission::Write))
-}
-
-/// Resolved for an operation or a viewer scope. Refresh after grant or template changes.
+/// A resolved view of enabled bindings at a single pre-write state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Permissions {
     subject: Subject,
     delegated: bool,
-    rules: Vec<AuthzRule>,
-    /// The space of each deployment that a rule names. A deployment never changes space.
-    named: BTreeMap<u64, u64>,
+    cluster: Vec<ClusterRule>,
+    spaces: BTreeMap<u64, Vec<SpaceRule>>,
 }
 
 impl Permissions {
@@ -101,110 +53,237 @@ impl Permissions {
             State::Writer(w) => (&*w.engine, true),
         };
         let index = &engine.indexes().laws.permissions;
-        let mut rules = Vec::new();
-        let mut templates = BTreeMap::new();
-        let mut add = |grant: AuthzGrant| -> Result<()> {
-            match grant.grant {
-                AuthzGrantGrant::AuthzRules(r) => rules.extend(r.rules),
-                AuthzGrantGrant::AuthzTemplateGrant(t) => {
-                    let template = match templates.entry(t.template_id) {
-                        std::collections::btree_map::Entry::Occupied(slot) => slot.into_mut(),
-                        std::collections::btree_map::Entry::Vacant(slot) => {
-                            slot.insert(state.require::<AuthzGrantTemplate>(t.template_id)?)
-                        }
-                    };
-                    rules.extend(expand(template, &t)?);
-                }
-            }
-            Ok(())
-        };
-        for id in index.ids(subject, staged) {
-            add(state.require(id)?)?;
-        }
-        if let Subject::User(user) = subject {
-            for id in index.ids(Subject::AllUsers, staged) {
-                let grant = state.require::<AuthzGrant>(id)?;
-                let AuthzGrantUsers::AuthzAllUsers(all) = &grant.users else {
-                    unreachable!()
-                };
-                if !all.excluding.contains(&user) {
-                    add(grant)?;
-                }
+        let all = matches!(subject, Subject::User(_)).then_some(Subject::AllUsers);
+        let ids = std::iter::once(subject)
+            .chain(all)
+            .flat_map(|s| index.ids(s, staged));
+        let mut cluster = vec![];
+        let mut spaces = vec![];
+        for id in ids {
+            match id {
+                GrantId::Cluster(id) => cluster.push(state.require_view::<ClusterGrant>(id)?),
+                GrantId::Space(id) => spaces.push(state.require_view::<SpaceGrant>(id)?),
             }
         }
-        Self::resolved(subject, delegated, rules, |id| {
-            Ok(state.require::<Deployment>(id)?.unredacted.space_id.0)
-        })
-    }
-
-    pub(crate) fn resolved(
-        subject: Subject,
-        delegated: bool,
-        rules: Vec<AuthzRule>,
-        space: impl Fn(u64) -> Result<u64>,
-    ) -> Result<Self> {
-        let mut named = BTreeMap::new();
-        for rule in &rules {
-            if let Kind::AuthzDeploymentRule(AuthzDeploymentRule {
-                scope: AuthzDeploymentRuleScope::AuthzDeploymentValues(d),
-                ..
-            }) = &rule.kind
-            {
-                for &id in &d.values {
-                    named.insert(id, space(id)?);
-                }
-            }
-        }
-        Ok(Self {
+        Self::from_grants(
             subject,
             delegated,
-            rules,
-            named,
-        })
+            cluster.into_iter().map(Ok),
+            spaces.into_iter().map(Ok),
+            |id| state.require_view::<ClusterGrantTemplate>(id),
+            |id| state.require_view::<SpaceGrantTemplate>(id),
+        )
     }
 
-    fn applies(&self, rule: &AuthzRule) -> bool {
-        match &rule.effect {
-            AuthzRuleEffect::AuthzAllow(a) => !self.delegated || a.delegation_allowed,
-            AuthzRuleEffect::AuthzDeny(d) => self.delegated || !d.delegated_only,
+    pub fn selects_cluster<B: AsRef<[u8]>>(&self, g: &ClusterGrantView<B>) -> bool {
+        use ClusterGrantSubjectsView::*;
+        match (self.subject, g.as_ref().subjects()) {
+            (Subject::User(id), AuthzExactUsers(v)) => v.users().contains(&id),
+            (Subject::User(id), AuthzAllUsers(v)) => !v.excluding().contains(&id),
+            (Subject::ClusterServiceAccount(id), AuthzExactClusterServiceAccounts(v)) => {
+                v.service_accounts().contains(&id)
+            }
+            _ => false,
         }
     }
 
-    fn holds(&self, mut allowed: bool, covers: impl Fn(&Kind) -> bool) -> bool {
-        for rule in &self.rules {
-            if !covers(&rule.kind) || !self.applies(rule) {
+    pub fn selects_space<B: AsRef<[u8]>>(&self, g: &SpaceGrantView<B>) -> bool {
+        use SpaceGrantSubjectsView::*;
+        match (self.subject, g.as_ref().subjects()) {
+            (Subject::User(id), AuthzExactUsers(v)) => v.users().contains(&id),
+            (Subject::User(id), AuthzAllUsers(v)) => !v.excluding().contains(&id),
+            (Subject::ClusterServiceAccount(id), AuthzExactClusterServiceAccounts(v)) => {
+                v.service_accounts().contains(&id)
+            }
+            (Subject::SpaceServiceAccount(id), AuthzExactServiceAccounts(v)) => {
+                v.service_accounts().contains(&id)
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn from_grants<B: AsRef<[u8]>>(
+        subject: Subject,
+        delegated: bool,
+        cluster: impl Iterator<Item = Result<ClusterGrantView<B>>>,
+        spaces: impl Iterator<Item = Result<SpaceGrantView<B>>>,
+        cluster_template: impl Fn(u64) -> Result<ClusterGrantTemplateView<B>>,
+        space_template: impl Fn(u64) -> Result<SpaceGrantTemplateView<B>>,
+    ) -> Result<Self> {
+        let mut p = Self {
+            subject,
+            delegated,
+            cluster: vec![],
+            spaces: BTreeMap::new(),
+        };
+        for g in cluster {
+            let g = g?;
+            let g = g.as_ref();
+            if g.disabled() || !p.selects_cluster(&g) {
                 continue;
             }
-            match rule.effect {
-                AuthzRuleEffect::AuthzDeny(_) => return false,
-                AuthzRuleEffect::AuthzAllow(_) => allowed = true,
+            let spec = match g.terms().grant() {
+                ClusterGrantTermsGrantView::ClusterRules(r) => r.to_owned_record()?,
+                ClusterGrantTermsGrantView::ClusterGrantTemplateId(id) => {
+                    cluster_template(id)?.as_ref().spec().to_owned_record()?
+                }
+            };
+            p.cluster.extend(spec.rules);
+        }
+        for g in spaces {
+            let g = g?;
+            let g = g.as_ref();
+            if g.disabled() || !p.selects_space(&g) {
+                continue;
+            }
+            let rules = match g.terms().grant() {
+                SpaceGrantTermsGrantView::SpaceRules(r) => r.to_owned_record()?.rules,
+                SpaceGrantTermsGrantView::SpaceTemplateBinding(b) => {
+                    let template = space_template(b.template_id())?;
+                    expand(
+                        template.as_ref().spec().to_owned_record()?,
+                        &b.to_owned_record()?,
+                    )
+                }
+            };
+            p.spaces.entry(g.space_id().0).or_default().extend(rules);
+        }
+        Ok(p)
+    }
+
+    fn cluster_holds(&self, mut allowed: bool, covers: impl Fn(&C) -> bool) -> bool {
+        for r in &self.cluster {
+            if covers(&r.kind) {
+                match &r.effect {
+                    ClusterRuleEffect::AuthzDeny(d) if self.delegated || !d.delegated_only => {
+                        return false;
+                    }
+                    ClusterRuleEffect::AuthzAllow(a) if !self.delegated || a.delegation_allowed => {
+                        allowed = true
+                    }
+                    _ => {}
+                }
             }
         }
         allowed
     }
 
-    /// A create states no deployment, and only a rule without exact deployments covers it.
-    pub fn deployment(
-        &self,
-        permission: AuthzDeploymentPermission,
-        space: u64,
-        id: Option<u64>,
-    ) -> bool {
-        self.holds(false, |kind| {
-            matches!(kind, Kind::AuthzDeploymentRule(r)
-            if r.permissions.contains(&permission)
-                && match &r.scope {
-                    AuthzDeploymentRuleScope::AuthzSpaceValues(v) => {
-                        v.values.contains(&SpaceNumber(space))
-                    }
-                    AuthzDeploymentRuleScope::AuthzAllSpaces(_) => true,
-                    AuthzDeploymentRuleScope::AuthzDeploymentValues(d) => {
-                        id.is_some_and(|id| d.values.contains(&id))
-                    }
-                })
-        })
+    fn rules(&self, space: u64) -> &[SpaceRule] {
+        self.spaces.get(&space).map_or(&[], Vec::as_slice)
     }
 
+    fn space_holds(&self, space: u64, mut allowed: bool, covers: impl Fn(&S) -> bool) -> bool {
+        for r in self.rules(space) {
+            if covers(&r.kind) {
+                match &r.effect {
+                    SpaceRuleEffect::AuthzDeny(d) if self.delegated || !d.delegated_only => {
+                        return false;
+                    }
+                    SpaceRuleEffect::AuthzAllow(a) if !self.delegated || a.delegation_allowed => {
+                        allowed = true
+                    }
+                    _ => {}
+                }
+            }
+        }
+        allowed
+    }
+
+    pub fn cluster(&self, p: AuthzClusterPermission) -> bool {
+        self.cluster_holds(
+            false,
+            |k| matches!(k, C::AuthzClusterRule(r) if r.permissions.contains(&p)),
+        )
+    }
+    pub fn cluster_access(&self, p: AuthzClusterAccessPermission) -> bool {
+        self.cluster_holds(
+            false,
+            |k| matches!(k, C::AuthzClusterAccessRule(r) if r.permissions.contains(&p)),
+        )
+    }
+    pub fn user(&self, p: AuthzUserPermission) -> bool {
+        self.cluster_holds(
+            false,
+            |k| matches!(k, C::AuthzUserRule(r) if r.permissions.contains(&p)),
+        )
+    }
+    pub fn node(&self, p: AuthzNodePermission) -> bool {
+        self.cluster_holds(
+            false,
+            |k| matches!(k, C::AuthzNodeRule(r) if r.permissions.contains(&p)),
+        )
+    }
+    pub fn node_access_policy(&self, p: AuthzNodeAccessPolicyPermission) -> bool {
+        self.cluster_holds(
+            false,
+            |k| matches!(k, C::AuthzNodeAccessPolicyRule(r) if r.permissions.contains(&p)),
+        )
+    }
+    pub fn space(&self, p: AuthzSpacePermission) -> bool {
+        self.cluster_holds(
+            false,
+            |k| matches!(k, C::AuthzSpaceRule(r) if r.permissions.contains(&p)),
+        )
+    }
+    pub fn domain_allocation(&self, p: AuthzDomainAllocationPermission) -> bool {
+        self.cluster_holds(
+            false,
+            |k| matches!(k, C::AuthzDomainAllocationRule(r) if r.permissions.contains(&p)),
+        )
+    }
+    pub fn cluster_source(&self, p: AuthzClusterSourcePermission) -> bool {
+        self.cluster_holds(
+            false,
+            |k| matches!(k, C::AuthzClusterSourceRule(r) if r.permissions.contains(&p)),
+        )
+    }
+    pub fn cluster_custody(&self, p: AuthzClusterCustodyPermission) -> bool {
+        self.cluster_holds(
+            false,
+            |k| matches!(k, C::AuthzClusterCustodyRule(r) if r.permissions.contains(&p)),
+        )
+    }
+    pub fn space_administration(&self, p: AuthzSpaceAdministrationPermission) -> bool {
+        self.cluster_holds(
+            false,
+            |k| matches!(k, C::AuthzSpaceAdministrationRule(r) if r.permissions.contains(&p)),
+        )
+    }
+    pub fn plain_value(&self, p: AuthzPlainValuePermission, space: u64) -> bool {
+        self.space_holds(
+            space,
+            false,
+            |k| matches!(k, S::AuthzPlainValueRule(r) if r.permissions.contains(&p)),
+        )
+    }
+    pub fn asset(&self, p: AuthzAssetPermission, space: u64) -> bool {
+        self.space_holds(
+            space,
+            false,
+            |k| matches!(k, S::AuthzAssetRule(r) if r.permissions.contains(&p)),
+        )
+    }
+    pub fn space_access(&self, p: AuthzSpaceAccessPermission, space: u64) -> bool {
+        self.space_holds(
+            space,
+            false,
+            |k| matches!(k, S::AuthzSpaceAccessRule(r) if r.permissions.contains(&p)),
+        )
+    }
+    pub fn network_policy(&self, p: AuthzNetworkPolicyPermission, space: u64) -> bool {
+        self.space_holds(
+            space,
+            false,
+            |k| matches!(k, S::AuthzNetworkPolicyRule(r) if r.permissions.contains(&p)),
+        )
+    }
+    pub fn space_source(&self, p: AuthzSpaceSourcePermission, space: u64) -> bool {
+        self.space_holds(
+            space,
+            false,
+            |k| matches!(k, S::AuthzSpaceSourceRule(r) if r.permissions.contains(&p)),
+        )
+    }
     /// No space: a system secret, under the permissions of the cluster.
     pub fn secret(&self, permission: AuthzSecretPermission, space: Option<u64>) -> bool {
         let Some(space) = space else {
@@ -214,159 +293,212 @@ impl Permissions {
                 Reveal | Write | Delete => self.cluster(AuthzClusterPermission::Configure),
             };
         };
-        self.holds(false, |kind| {
-            matches!(kind, Kind::AuthzSecretRule(r)
-                if r.permissions.contains(&permission) && spaces_include(&r.spaces, space))
+
+        self.space_holds(
+            space,
+            false,
+            |k| matches!(k, S::AuthzSecretRule(r) if r.permissions.contains(&permission)),
+        )
+    }
+
+    pub fn custody(&self, p: AuthzCustodyPermission, scope: Scope) -> bool {
+        match scope {
+            Scope::Space(id) => self.space_holds(
+                id.0,
+                false,
+                |k| matches!(k, S::AuthzCustodyRule(r) if r.permissions.contains(&p)),
+            ),
+            Scope::Leader | Scope::Ingress => {
+                self.cluster_custody(AuthzClusterCustodyPermission::Rotate)
+            }
+        }
+    }
+
+    pub fn cluster_service_account(
+        &self,
+        p: AuthzClusterServiceAccountPermission,
+        id: Option<u64>,
+    ) -> bool {
+        let own = p == AuthzClusterServiceAccountPermission::View
+            && id.is_some_and(|id| self.subject == Subject::ClusterServiceAccount(id));
+        self.cluster_holds(own, |kind| {
+            let C::AuthzClusterServiceAccountRule(r) = kind else {
+                return false;
+            };
+            r.permissions.contains(&p)
+                && r.targets
+                    .as_ref()
+                    .is_none_or(|v| id.is_some_and(|id| v.values.contains(&id)))
         })
     }
 
-    pub fn plain_value(&self, permission: AuthzPlainValuePermission, space: u64) -> bool {
-        self.holds(false, |kind| {
-            matches!(kind, Kind::AuthzPlainValueRule(r)
-                if r.permissions.contains(&permission) && spaces_include(&r.spaces, space))
-        })
-    }
-
-    pub fn asset(&self, permission: AuthzAssetPermission, space: u64) -> bool {
-        self.holds(false, |kind| {
-            matches!(kind, Kind::AuthzAssetRule(r)
-                if r.permissions.contains(&permission) && spaces_include(&r.spaces, space))
-        })
-    }
-
-    pub fn network_policy(&self, permission: AuthzNetworkPolicyPermission) -> bool {
-        self.holds(false, |kind| {
-            matches!(kind, Kind::AuthzNetworkPolicyRule(r)
-                if r.permissions.contains(&permission))
-        })
-    }
-
-    /// A create states no account, and only a rule without exact accounts covers it.
     pub fn service_account(
         &self,
-        permission: AuthzServiceAccountPermission,
+        p: AuthzServiceAccountPermission,
+        space: u64,
         id: Option<u64>,
     ) -> bool {
         use AuthzServiceAccountPermission::*;
-        let own = id.is_some_and(|id| self.subject == Subject::ServiceAccount(id))
-            && matches!(permission, View | RunAs);
-        self.holds(own, |kind| {
-            matches!(kind, Kind::AuthzServiceAccountRule(r)
-                if r.permissions.contains(&permission) && names(&r.service_accounts, id))
+        let own = id.is_some_and(|id| self.subject == Subject::SpaceServiceAccount(id))
+            && matches!(p, View | RunAs);
+        self.space_holds(space, own, |kind| {
+            let S::AuthzServiceAccountRule(r) = kind else {
+                return false;
+            };
+            r.permissions.contains(&p)
+                && r.targets
+                    .as_ref()
+                    .is_none_or(|v| id.is_some_and(|id| v.values.contains(&id)))
         })
     }
 
-    pub fn node(&self, permission: AuthzNodePermission) -> bool {
-        self.holds(
-            false,
-            |kind| matches!(kind, Kind::AuthzNodeRule(r) if r.permissions.contains(&permission)),
-        )
-    }
-
-    pub fn space(&self, permission: AuthzSpacePermission) -> bool {
-        self.holds(
-            false,
-            |kind| matches!(kind, Kind::AuthzSpaceRule(r) if r.permissions.contains(&permission)),
-        )
-    }
-
-    pub fn node_access_policy(&self, permission: AuthzNodeAccessPolicyPermission) -> bool {
-        self.holds(false, |kind| {
-            matches!(kind, Kind::AuthzNodeAccessPolicyRule(r)
-                if r.permissions.contains(&permission))
+    pub fn deployment(&self, p: AuthzDeploymentPermission, space: u64, id: Option<u64>) -> bool {
+        self.space_holds(space, false, |kind| {
+            let S::AuthzDeploymentRule(r) = kind else {
+                return false;
+            };
+            r.permissions.contains(&p)
+                && r.targets
+                    .as_ref()
+                    .is_none_or(|v| id.is_some_and(|id| v.values.contains(&id)))
         })
     }
 
-    pub fn space_domain_policy(&self, permission: AuthzSpaceDomainPolicyPermission) -> bool {
-        self.holds(false, |kind| {
-            matches!(kind, Kind::AuthzSpaceDomainPolicyRule(r)
-                if r.permissions.contains(&permission))
+    pub fn source(&self, p: AuthzSourcePermission, space: u64, id: u64) -> bool {
+        self.source_target(p, space, Some(id))
+    }
+
+    fn source_target(&self, p: AuthzSourcePermission, space: u64, id: Option<u64>) -> bool {
+        self.space_holds(space, false, |kind| {
+            let S::AuthzSourceRule(r) = kind else {
+                return false;
+            };
+            r.permissions.contains(&p)
+                && r.targets
+                    .as_ref()
+                    .is_none_or(|v| id.is_some_and(|id| v.values.contains(&id)))
         })
     }
 
-    pub fn cluster(&self, permission: AuthzClusterPermission) -> bool {
-        self.holds(
-            false,
-            |kind| matches!(kind, Kind::AuthzClusterRule(r) if r.permissions.contains(&permission)),
-        )
+    pub(super) fn manages_access(&self, space: Option<SpaceNumber>, existing: bool) -> bool {
+        if !matches!(self.subject, Subject::User(_)) {
+            return false;
+        }
+        match space {
+            Some(s) => {
+                self.space_access(AuthzSpaceAccessPermission::Manage, s.0)
+                    && (!existing || self.space_access(AuthzSpaceAccessPermission::View, s.0))
+            }
+            None => {
+                self.cluster_access(AuthzClusterAccessPermission::Manage)
+                    && (!existing || self.cluster_access(AuthzClusterAccessPermission::View))
+            }
+        }
     }
 
-    pub fn user(&self, permission: AuthzUserPermission) -> bool {
-        self.holds(
-            false,
-            |kind| matches!(kind, Kind::AuthzUserRule(r) if r.permissions.contains(&permission)),
-        )
+    pub fn can_recover_space(&self) -> bool {
+        !self.delegated
+            && matches!(self.subject, Subject::User(_))
+            && self.space_administration(AuthzSpaceAdministrationPermission::Recover)
     }
 
-    pub fn access(&self, permission: AuthzAccessPermission) -> bool {
-        self.holds(
-            false,
-            |kind| matches!(kind, Kind::AuthzAccessRule(r) if r.permissions.contains(&permission)),
-        )
+    pub(super) fn recovers_space(&self, g: &SpaceGrantView) -> bool {
+        let SpaceGrantTermsGrantView::SpaceTemplateBinding(binding) = g.terms().grant() else {
+            return false;
+        };
+        self.can_recover_space()
+            && !g.disabled()
+            && matches!(g.subjects(), SpaceGrantSubjectsView::AuthzExactUsers(u) if u.users().len() == 1)
+            && binding.template_id() == 1
+            && binding.deployments().is_none()
+            && binding.service_accounts().is_none()
+            && binding.sources().is_none()
     }
 
     pub fn is_cluster_admin(&self) -> bool {
-        matches!(self.subject, Subject::User(_)) && self.access(AuthzAccessPermission::Write)
+        matches!(self.subject, Subject::User(_))
+            && self.cluster_access(AuthzClusterAccessPermission::Manage)
     }
 
-    /// Any permission, after the denies, on anything in the space or on what is made there later.
     pub fn space_visible(&self, space: u64) -> bool {
-        if self.space(AuthzSpacePermission::Manage) {
-            return true;
-        }
-        self.rules.iter().any(|rule| {
-            matches!(rule.effect, AuthzRuleEffect::AuthzAllow(_))
-                && self.applies(rule)
-                && match &rule.kind {
-                    Kind::AuthzDeploymentRule(r) => match &r.scope {
-                        AuthzDeploymentRuleScope::AuthzSpaceValues(_)
-                        | AuthzDeploymentRuleScope::AuthzAllSpaces(_) => {
-                            rule_spaces(&rule.kind).unwrap().include(SpaceNumber(space))
-                                && r.permissions
-                                    .iter()
-                                    .any(|&p| self.deployment(p, space, None))
-                        }
-                        AuthzDeploymentRuleScope::AuthzDeploymentValues(d) => {
-                            d.values.iter().any(|&id| {
-                                self.named[&id] == space
-                                    && r.permissions
-                                        .iter()
-                                        .any(|&p| self.deployment(p, space, Some(id)))
-                            })
-                        }
-                    },
-                    Kind::AuthzSecretRule(r) => {
-                        spaces_include(&r.spaces, space)
-                            && r.permissions.iter().any(|&p| self.secret(p, Some(space)))
-                    }
-                    Kind::AuthzPlainValueRule(r) => {
-                        spaces_include(&r.spaces, space)
-                            && r.permissions.iter().any(|&p| self.plain_value(p, space))
-                    }
-                    Kind::AuthzAssetRule(r) => {
-                        spaces_include(&r.spaces, space)
-                            && r.permissions.iter().any(|&p| self.asset(p, space))
-                    }
-                    _ => false,
+        self.space(AuthzSpacePermission::Manage)
+            || self.can_recover_space()
+            || self.rules(space).iter().any(|r| {
+                if !matches!(r.effect, SpaceRuleEffect::AuthzAllow(_)) {
+                    return false;
                 }
-        })
+                match &r.kind {
+                    S::AuthzPlainValueRule(r) => {
+                        r.permissions.iter().any(|&p| self.plain_value(p, space))
+                    }
+                    S::AuthzAssetRule(r) => r.permissions.iter().any(|&p| self.asset(p, space)),
+                    S::AuthzSpaceAccessRule(r) => {
+                        r.permissions.iter().any(|&p| self.space_access(p, space))
+                    }
+                    S::AuthzNetworkPolicyRule(r) => {
+                        r.permissions.iter().any(|&p| self.network_policy(p, space))
+                    }
+                    S::AuthzSpaceSourceRule(r) => {
+                        r.permissions.iter().any(|&p| self.space_source(p, space))
+                    }
+                    S::AuthzSecretRule(r) => {
+                        r.permissions.iter().any(|&p| self.secret(p, Some(space)))
+                    }
+                    S::AuthzCustodyRule(r) => r
+                        .permissions
+                        .iter()
+                        .any(|&p| self.custody(p, Scope::Space(SpaceNumber(space)))),
+                    S::AuthzDeploymentRule(r) => r.permissions.iter().any(|&p| match &r.targets {
+                        None => self.deployment(p, space, None),
+                        Some(t) => t
+                            .values
+                            .iter()
+                            .any(|&id| self.deployment(p, space, Some(id))),
+                    }),
+                    S::AuthzServiceAccountRule(r) => {
+                        r.permissions.iter().any(|&p| match &r.targets {
+                            None => self.service_account(p, space, None),
+                            Some(t) => t
+                                .values
+                                .iter()
+                                .any(|&id| self.service_account(p, space, Some(id))),
+                        })
+                    }
+                    S::AuthzSourceRule(r) => r.permissions.iter().any(|&p| match &r.targets {
+                        None => self.source_target(p, space, None),
+                        Some(t) => t
+                            .values
+                            .iter()
+                            .any(|&id| self.source_target(p, space, Some(id))),
+                    }),
+                }
+            })
     }
 
     pub fn views_deployments_in(&self, space: u64) -> bool {
         use AuthzDeploymentPermission::View;
         self.deployment(View, space, None)
-            || self
-                .named
-                .iter()
-                .any(|(&id, &owner)| owner == space && self.deployment(View, space, Some(id)))
+            || self.rules(space).iter().any(|rule| {
+                let S::AuthzDeploymentRule(d) = &rule.kind else {
+                    return false;
+                };
+                d.targets.as_ref().is_some_and(|t| {
+                    t.values
+                        .iter()
+                        .any(|&id| self.deployment(View, space, Some(id)))
+                })
+            })
     }
-
-    pub(super) fn node_visible(&self, view: &View<'_>, node: u64) -> Result<bool> {
+    pub(crate) fn node_visible(
+        &self,
+        spaces: impl Iterator<Item = SpaceNumber>,
+        can_run: impl Fn(SpaceNumber) -> Result<bool>,
+    ) -> Result<bool> {
         if self.node(AuthzNodePermission::View) {
             return Ok(true);
         }
-        for id in view.open.space_ids() {
-            if self.views_deployments_in(id) && view.can_run(node, SpaceNumber(id))? {
+        for space in spaces {
+            if self.views_deployments_in(space.0) && can_run(space)? {
                 return Ok(true);
             }
         }

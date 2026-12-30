@@ -2,7 +2,10 @@
 //! its reconciler change as one release. An install an installer made on the
 //! machine is kept until the node states a release at a later time.
 use crate::{Result, VERSION, enrollment::binary_hash, state::SelfState};
-use datamodel::entities::core::{NodeRelease, NonEmptyString, RunningRelease};
+use datamodel::entities::{
+    core::{NodeRelease, RunningRelease},
+    reported::ReleaseFailure,
+};
 use installer::{BASE, EXTERNAL, Prepared, Source};
 use std::{
     fs,
@@ -22,7 +25,7 @@ const RETRY: Duration = Duration::from_secs(300);
 pub(crate) enum Outcome {
     Working,
     Settled,
-    Failed(String),
+    Failed(ReleaseFailure),
 }
 
 /// The outcome is of one version of the node, zero before the first.
@@ -43,7 +46,27 @@ pub(crate) struct Release {
     wanted: Option<NodeRelease>,
     deadline: Option<Instant>,
     running: Option<Pin<Box<dyn Future<Output = anyhow::Result<Prepared>> + Send>>>,
-    failure: Option<String>,
+    failure: Option<ReleaseFailure>,
+}
+
+/// A node with no release source has nowhere to find a release.
+pub(crate) fn no_source() -> installer::Error {
+    installer::Error {
+        cause: installer::Cause::NotFound,
+        detail: anyhow::anyhow!("no installed release source"),
+    }
+}
+
+// What is no failure of the installer is a step on the files of the node.
+fn failure(error: &anyhow::Error) -> ReleaseFailure {
+    use installer::Cause::*;
+    match error.downcast_ref::<installer::Error>().map(|e| e.cause) {
+        Some(NotFound) => ReleaseFailure::NotFound,
+        Some(Download) => ReleaseFailure::DownloadFailed,
+        Some(HashMismatch) => ReleaseFailure::HashMismatch,
+        Some(VersionMismatch) => ReleaseFailure::VersionMismatch,
+        Some(Install) | None => ReleaseFailure::InstallFailed,
+    }
 }
 
 impl Release {
@@ -96,7 +119,7 @@ impl Release {
 
     pub(crate) fn report(&self) -> Report {
         let outcome = match &self.failure {
-            Some(reason) => Outcome::Failed(reason.clone()),
+            Some(failure) => Outcome::Failed(*failure),
             None if self.version == 0 || self.deadline.is_some() => Outcome::Working,
             None => Outcome::Settled,
         };
@@ -104,7 +127,7 @@ impl Release {
             version: self.version,
             outcome,
             running: RunningRelease {
-                version: NonEmptyString(VERSION.into()),
+                version: crate::running_version(),
                 sha256: self.hashes[0],
                 external_time: self.external,
             },
@@ -123,10 +146,10 @@ impl Release {
             let wanted = self.wanted.clone().unwrap();
             self.running = Some(Box::pin(async move {
                 let digests = [wanted.agent_sha256, wanted.reconciler_sha256];
-                source
-                    .ok_or_else(|| anyhow::anyhow!("no installed release source"))?
+                Ok(source
+                    .ok_or_else(no_source)?
                     .prepare(Path::new(BASE), &wanted.version.0, Some(digests))
-                    .await
+                    .await?)
             }));
         }
         let done = self.running.as_mut().unwrap().await;
@@ -163,9 +186,8 @@ impl Release {
                     }
                     Err(error) => {
                         let version = &self.wanted.as_ref().unwrap().version.0;
-                        let reason = format!("Node upgrade to {version} failed: {error}");
-                        log::warn!(target: "opendeploy", "{reason}");
-                        self.failure = Some(reason);
+                        log::warn!(target: "opendeploy", "Node upgrade to {version} failed: {error:#}");
+                        self.failure = Some(failure(&error));
                         self.deadline = Some(Instant::now() + RETRY);
                     }
                 },
@@ -183,6 +205,7 @@ impl Release {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use datamodel::entities::core::NonEmptyString;
 
     fn release(dir: &Path, external: Option<i64>) -> Release {
         let record = dir.join(EXTERNAL);
@@ -257,9 +280,17 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let mut r = release(dir.path(), None);
         r.want(4, Some(stated(&r, "v-other", 1)))?;
-        assert!(r.install().await.is_err());
-        r.failure = Some("failed".into());
-        assert_eq!(r.report().outcome, Outcome::Failed("failed".into()));
+        let no_source = r.install().await.unwrap_err();
+        assert_eq!(failure(&no_source), ReleaseFailure::NotFound);
+        assert_eq!(
+            failure(&std::io::Error::other("the record stays").into()),
+            ReleaseFailure::InstallFailed
+        );
+        r.failure = Some(ReleaseFailure::NotFound);
+        assert_eq!(
+            r.report().outcome,
+            Outcome::Failed(ReleaseFailure::NotFound)
+        );
         assert_eq!(r.report().version, 4);
         r.want(5, Some(stated(&r, VERSION, 2)))?;
         assert_eq!(r.report().outcome, Outcome::Settled);

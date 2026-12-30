@@ -1,6 +1,8 @@
 import "entities/core"
 
 type SourceCheck {
+    space_id@2: core.Space.id
+    definition@3: core.SourceRef
     source@1: oneof {
         type Repository {
             url@1: string
@@ -37,8 +39,7 @@ type Release {
 }
 
 protocol Client@1 {
-    /// Check the supplied source and requested selections. A configured
-    /// repository token stays on the server.
+    /// Check selections against the named definition. No credential is returned.
     operation ValidateRepository@34 {
         messages {
             Request@1: SourceCheck
@@ -54,7 +55,7 @@ protocol Client@1 {
 
         laws access {
             may_deploy@1 {
-                prose "Validating a repository requires deployment.write in at least one live space."
+                prose "The author holds deployment.write and source.use in the specified space. The source is currently available there and its origin matches the request exactly. Never forward credentials to a caller-selected alternative origin."
             }
         }
     }

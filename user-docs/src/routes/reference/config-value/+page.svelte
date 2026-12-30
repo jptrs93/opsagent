@@ -4,9 +4,14 @@
 
   const typeDefinition = `type PlainValue root {
     id: u64
-    key: FileName
     space_id: Space.id
     value: string
+}
+
+type PlainValuePlacement root {
+    plain_value_id: PlainValue.id
+    space_id: Space.id
+    key: FileName
     directory_id: ?VaultDirectory.id
 }
 
@@ -30,9 +35,10 @@ type VaultDirectory root {
 
 <CodeBlock code={typeDefinition} language="typedef" title="Target model · PlainValue" />
 
-<p>A plain value shares the folder tree of its space with secrets: the key is a file name of up to 255 UTF-8 bytes without slashes, unique among the values and folders beside it, and an absent directory means the root of the space. Unlike a secret, the value is stored and shown in the clear to anyone who can view it, which makes it the right place for settings that are not sensitive. Every change appends a new version rather than editing in place, and a deployment reference pins one version, so a later change reaches a container only when the deployment is saved again. Plain values can also back <a href="{base}/reference/system-settings/">system settings</a>.</p>
+<p>A plain value shares its space’s folders with secrets. <code>PlainValuePlacement</code> gives the value its name and folder. The name can contain up to 255 UTF-8 bytes without slashes and must be unique among sibling files and folders. Omit the directory for the root of the space.</p>
+<p>Anyone who can view a plain value can read its contents. Use it for non-sensitive settings. Each edit to the contents creates a new version. Deployments keep using the version they pin until updated. Plain values can also back <a href="{base}/reference/system-settings/">system settings</a>.</p>
 
-<p>Renaming a plain value or moving it to another folder of its space keeps its id, so references keep working. Deleting a referenced plain value is refused. See <a href="{base}/guides/manage-secrets-and-config/">manage secrets and plain values</a> for the workflow.</p>
+<p>Renaming a plain value or moving it between folders updates only its placement. Its ID and content version stay unchanged. Deleting a referenced plain value is refused. See <a href="{base}/guides/manage-secrets-and-config/">manage secrets and plain values</a> for the workflow.</p>
 
 <h3 id="space-move">Move to another space</h3>
 

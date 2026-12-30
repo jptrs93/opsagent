@@ -1,4 +1,6 @@
 import van from "vanjs-core";
+import {accountKey, referenceKey, serviceAccountRef} from "../lib/serviceAccounts.js";
+import {availableTo, hex, readHex, sourceDefinition, sourceOrigin} from "../lib/sources.js";
 import {caretRightIcon, chevronDownIcon, editIcon, eyeOpenIcon, refreshIcon, xIcon} from "../lib/icons.js";
 import {groupEnvRows, isBooleanRow, isTruthyEnvValue} from "../lib/envVarGrouping.js";
 import {nodeAllowsSpace} from "../lib/nodeSpaces.js";
@@ -6,7 +8,7 @@ import {containerWorkload, deploymentDnsLabel, deploymentDeleted, deploymentId, 
 import {formatIpPrefix, parseIpPrefix} from "../lib/ipaddr.js";
 import {assetEditorOverlay} from "./assetEditor.js";
 import {referencePicker} from "./referencePicker.js";
-import {imageRepositoryFromReference} from "./deploymentSource.js";
+import {imageRepositoryFromReference, imageVersionFromReference} from "./deploymentSource.js";
 import {
     SOURCE_CONTAINER_IMAGE,
     SOURCE_NIX_IMAGE_BUILD,
@@ -72,6 +74,8 @@ export function emptyDeploymentForm() {
         name: '',
         spaceId: 1,
         nodeId: 0,
+        dynamic: false,
+        connectsTo: [],
         sourceType: SOURCE_CONTAINER_IMAGE,
         nixRepo: '',
         nixFlake: '',
@@ -103,7 +107,7 @@ export function emptyDeploymentForm() {
         containerReadinessTimeoutSeconds: DEFAULT_READINESS_TIMEOUT_SECONDS,
         assetMounts: [],
         volumeMounts: [],
-        serviceAccountId: 0,
+        serviceAccountKey: "",
     });
 }
 
@@ -128,6 +132,12 @@ export function deploymentToForm(record) {
         name: deployment.name || '',
         spaceId: deployment.spaceId ?? DEFAULT_SPACE_ID,
         nodeId: placementNodeId(record),
+        dynamic: Boolean(deployment.scheduling?.placement?.value?.dynamicScheduling),
+        connectsTo: structuredClone(networking.connectsTo || []),
+        sourceId: spec.sourceRef?.sourceId,
+        sourceVersion: spec.sourceRef?.version,
+        artifactSha256: hex(spec.artifactSha256),
+        inputSignature: hex(spec.inputSignature),
         sourceType: source.remoteImage ? SOURCE_CONTAINER_IMAGE : SOURCE_NIX_IMAGE_BUILD,
         nixRepo: nixBuild.repo || '',
         nixFlake: nixBuild.flake || '',
@@ -166,7 +176,7 @@ export function deploymentToForm(record) {
             ...(runtime.crossDeploymentMounts || []).map(m => crossDeploymentMountToFormRow(m)),
             ...(runtime.hostMounts || []).map(m => mountToFormRow(m)),
         ],
-        serviceAccountId: Number(spec.serviceAccount || 0),
+        serviceAccountKey: referenceKey(spec.serviceAccount),
     });
 }
 
@@ -223,10 +233,13 @@ export function deploymentForm(form, opts = {}) {
                             "data-testid": "deployment-space-select",
                             value: String(form.spaceId.val ?? DEFAULT_SPACE_ID),
                             class: textInputClass(false, false),
-                            onchange: e => { form.spaceId.val = Number(e.target.value || 0); },
+                            onchange: e => {
+                                form.spaceId.val = Number(e.target.value || 0);
+                                if (form.serviceAccountKey.val.startsWith("space/")) form.serviceAccountKey.val = "";
+                            },
                         }, ...spaceOptions.map(space => option({value: String(space.id), selected: Number(space.id) === Number(form.spaceId.val)}, space.name || `space ${space.id}`)));
                     }, identityLocked, () => showIdentityLockedNotice("A deployment keeps its space. To move it to another space, stop it and use Move in its inspector on the Overview tab.")),
-                    identityField("Node", () => nodeSelect(form, {
+                    identityField("Placement", () => nodeSelect(form, {
                         identityLocked,
                         nodeOptionsLoaded: stateValue(opts.nodeOptionsLoaded) !== false,
                         nodeOptions: stateValue(opts.nodeOptions) || [],
@@ -244,6 +257,7 @@ export function deploymentForm(form, opts = {}) {
                 {class: "flex flex-col gap-2"},
                 div(
                     {class: "flex items-start gap-4"},
+                    () => sourcePicker(form, stateValue(opts.sources) || []),
                     selectField("Source type", form.sourceType, [
                         {value: SOURCE_NIX_IMAGE_BUILD, label: "Build NIX Docker image"},
                         {value: SOURCE_CONTAINER_IMAGE, label: "Docker image"},
@@ -255,6 +269,16 @@ export function deploymentForm(form, opts = {}) {
                         : repoField(form, sourceController),
                 ),
                 () => nixSourceFields(form, sourceController),
+                () => sourceController && !sourceController.explicitImageVersion()
+                    ? field(sourceController.isImage() ? "Image tag" : "Git commit", input({
+                        class: "editor-input", value: () => sourceController.selectedTargetVersion(),
+                        onchange: event => sourceController.selectVersion(event.target.value),
+                    }))
+                    : "",
+                () => form.sourceType.val === SOURCE_CONTAINER_IMAGE
+                    ? field("Image digest", textInput(form.artifactSha256, "64 hexadecimal digits of the SHA-256 manifest digest"))
+                    : "",
+                field("Input signature", textInput(form.inputSignature, "For signed sources, 128 hexadecimal digits of the Ed25519 signature")),
             ),
         ),
         collapsibleSection(
@@ -290,7 +314,9 @@ const DEPLOYMENT_FORM_DOCUMENT_FIELDS = [
     'name',
     'spaceId',
     'nodeId',
-    'sourceType',
+    'dynamic',
+    'connectsTo',
+    'sourceType', 'sourceId', 'sourceVersion', 'artifactSha256', 'inputSignature',
     'nixRepo',
     'nixFlake',
     'nixTarget',
@@ -322,7 +348,7 @@ const DEPLOYMENT_FORM_DOCUMENT_FIELDS = [
     'envVars',
     'assetMounts',
     'volumeMounts',
-    'serviceAccountId',
+    'serviceAccountKey',
 ];
 
 export function replaceDeploymentFormFromConfig(form, config) {
@@ -362,11 +388,19 @@ export function formToSpec(form, workloadState = {}) {
         upgradeStrategy: {value: {recreate: {}}},
     };
     const spec = {workload: {value: {container}}};
-    const serviceAccount = Number(form.serviceAccountId.val || 0);
-    if (serviceAccount) spec.serviceAccount = serviceAccount;
+    const pin = sourceDefinition(form);
+    if (pin) spec.sourceRef = pin;
+    const artifact = readHex(form.artifactSha256.val, 32);
+    if (artifact) spec.artifactSha256 = artifact;
+    const signature = readHex(form.inputSignature.val, 64);
+    if (signature) spec.inputSignature = signature;
+    if (form.serviceAccountKey.val) spec.serviceAccount = serviceAccountRef(form.serviceAccountKey.val);
     spec.networking = {
         mode: Number(form.networkingMode.val || NETWORKING_MODE_VIRTUAL),
     };
+    if (spec.networking.mode === NETWORKING_MODE_VIRTUAL && form.connectsTo.val.length) {
+        spec.networking.connectsTo = structuredClone(form.connectsTo.val);
+    }
     const portForwarding = formPortForwarding(form);
     if (portForwarding.length) spec.networking.portForwarding = portForwarding;
     if (Number(form.containerUpgradeStrategy.val) === CONTAINER_UPGRADE_ROLLOVER) {
@@ -406,10 +440,15 @@ export function formInvalidReason(form, opts = {}) {
     if (!nameValid(form)) return 'Use 1–63 letters, digits, hyphens or underscores. Start and end with a letter or digit.';
     if (deploymentNameTaken(form, opts.deployments || [])) return 'A deployment with this name already exists in this space.';
     const nodeId = Number(form.nodeId.val || 0);
-    if (!nodeId) return 'Node is required.';
+    if (form.dynamic.val) {
+        const {mounts, crossDeploymentMounts} = formVolumeMounts(form);
+        if (!form.containerDisableDataVolume.val || mounts.length || crossDeploymentMounts.length) {
+            return "Dynamic placement requires a stateless workload without host or deployment volumes.";
+        }
+    } else if (!nodeId) return 'Node is required.';
     const nodeOptions = opts.nodeOptions || [];
     const nodeOptionValues = nodeOptions.map(node => Number(node.id || 0)).filter(Boolean);
-    if (nodeOptionValues.length > 0 && !nodeOptionValues.includes(nodeId)) return 'Select a registered node.';
+    if (!form.dynamic.val && nodeOptionValues.length > 0 && !nodeOptionValues.includes(nodeId)) return 'Select a registered node.';
     // Caught here as well as on the server, because the space can be changed
     // after a node was picked and the select alone would not re-validate it.
     const selectedNode = nodeOptions.find(node => Number(node.id || 0) === nodeId);
@@ -443,7 +482,13 @@ function makeFormState(values) {
         deploymentId: van.state(values.deploymentId || 0),
         spaceId: van.state(values.spaceId ?? DEFAULT_SPACE_ID),
         nodeId: van.state(Number(values.nodeId || 0)),
+        dynamic: van.state(Boolean(values.dynamic)),
+        connectsTo: van.state(values.connectsTo || []),
         sourceType: van.state(values.sourceType),
+        sourceId: van.state(values.sourceId || 0),
+        sourceVersion: van.state(values.sourceVersion || 0),
+        artifactSha256: van.state(values.artifactSha256 || ''),
+        inputSignature: van.state(values.inputSignature || ''),
         nixRepo: van.state(values.nixRepo),
         nixFlake: van.state(values.nixFlake),
         nixTarget: van.state(values.nixTarget || ''),
@@ -475,7 +520,7 @@ function makeFormState(values) {
         envVars: van.state(values.envVars || []),
         assetMounts: van.state(values.assetMounts || []),
         volumeMounts: van.state(values.volumeMounts || []),
-        serviceAccountId: van.state(Number(values.serviceAccountId || 0)),
+        serviceAccountKey: van.state(values.serviceAccountKey || ""),
         identityLockNotice: van.state(''),
         identityLockNoticeTimer: null,
         envPaneOpen: van.state(false),
@@ -704,8 +749,10 @@ function upgradeStrategySummary(form) {
 // account the viewer does not see stays selected by its id, so a save by a
 // user who may not view it keeps it.
 function serviceAccountRow(form, accounts) {
-    const current = Number(form.serviceAccountId.val || 0);
-    const known = accounts.some(account => Number(account.id) === current);
+    accounts = accounts.filter(a => !a.spaceId || Number(a.spaceId) === Number(form.spaceId.val));
+    const current = form.serviceAccountKey.val;
+    const known = accounts.some(account => accountKey(account) === current);
+    const [scope, id] = current.split("/");
     return div(
         {class: "flex items-center justify-between gap-3"},
         span({class: "text-xs text-gray-400"}, "Runs as"),
@@ -713,11 +760,13 @@ function serviceAccountRow(form, accounts) {
             "data-testid": "deployment-service-account-select",
             class: "editor-input w-56 text-xs",
             title: "The service account whose grants the containers of this deployment act with. Saving needs run_as on the account.",
-            onchange: e => { form.serviceAccountId.val = Number(e.target.value || 0); },
+            onchange: e => { form.serviceAccountKey.val = e.target.value; },
         },
-            option({value: "0", selected: !current}, "no service account"),
-            ...accounts.map(account => option({value: String(account.id), selected: Number(account.id) === current}, account.name)),
-            ...(current && !known ? [option({value: String(current), selected: true}, `service account ${current}`)] : []),
+            option({value: "", selected: !current}, "no service account"),
+            ...accounts.map(account => option({value: accountKey(account), selected: accountKey(account) === current},
+                account.spaceId ? account.name : `${account.name} (cluster)`)),
+            ...(current && !known ? [option({value: current, selected: true},
+                scope === "space" ? `service account ${id}` : `cluster service account ${id}`)] : []),
         ),
     );
 }
@@ -746,7 +795,27 @@ function networkingSummaryText(form) {
     return parts.length === 0 ? "Virtual" : `Virtual, ${parts.join(', ')}`;
 }
 
-export function networkingPane(form) {
+function destinations(form, deployments, spaces) {
+    const choices = addressOptionsForRow(form, {}, deployments, spaces);
+    const names = new Map(choices.map(item => [deploymentId(item.config), addressOptionLabel(item, spaces)]));
+    const selected = form.connectsTo.val.map(t => t.value.deploymentTarget?.deploymentId || 0);
+    for (const id of selected) if (id && !names.has(id)) names.set(id, `Deployment #${id} (unavailable)`);
+    const row = (id, name) => label({class: "flex gap-2 items-center text-xs"}, input({
+        type: "checkbox", checked: selected.includes(id),
+        onchange: e => {
+            const other = selected.filter(n => n !== id);
+            if (e.target.checked) other.push(id);
+            form.connectsTo.val = other.map(deploymentId => ({value: deploymentId ? {deploymentTarget: {deploymentId}} : {ownSpace: {}}}));
+        },
+    }), name);
+    return div({class: "editor-group flex flex-col gap-2 border p-3"},
+        h3({class: "text-sm font-medium"}, "Outbound destinations"),
+        p({class: "text-xs text-gray-400"}, "Only selected deployments are reachable. Another space must also allow incoming traffic."),
+        row(0, "All current and future deployments in this space"),
+        ...Array.from(names, ([id, name]) => row(id, name)));
+}
+
+export function networkingPane(form, deployments, spaces) {
     return div(
         {class: () => configurationPaneClass(form.networkingPaneOpen.val)},
         div(
@@ -774,6 +843,8 @@ export function networkingPane(form) {
                     : "Virtual mode gives the container an isolated network namespace on the OpenDeploy virtual network. Add port forwarding when the workload must be reachable from the node's host interfaces."),
             ),
             p({class: "text-xs text-gray-400"}, "Manage HTTPS and TLS hostnames independently under Ingress in the deployment’s Details tab."),
+            () => Number(form.networkingMode.val) === NETWORKING_MODE_VIRTUAL
+                ? destinations(form, stateValue(deployments), stateValue(spaces)) : "",
             () => Number(form.networkingMode.val) === NETWORKING_MODE_VIRTUAL ? portForwardingSection(form) : '',
         ),
     );
@@ -1913,12 +1984,10 @@ function envAddressAutocomplete(form, row, catalogs) {
 function addressOptionsForRow(form, row, deployments, spaces) {
     const selectedID = Number(row.addressDeploymentId || 0);
     const currentDeploymentID = Number(form.deploymentId.val || 0);
-    const spaceId = Number(form.spaceId.val || DEFAULT_SPACE_ID);
     const all = deployments || [];
     const selectable = all.filter(item => !deploymentDeleted(item.config)
         && deploymentId(item.config) !== currentDeploymentID
-        && Number(deploymentOf(item.config)?.spec?.networking?.mode || 0) === NETWORKING_MODE_VIRTUAL
-        && (Number(deploymentOf(item.config)?.spaceId ?? 0) === spaceId || Number(deploymentOf(item.config)?.spaceId ?? 0) === DEFAULT_SPACE_ID));
+        && Number(deploymentOf(item.config)?.spec?.networking?.mode || 0) === NETWORKING_MODE_VIRTUAL);
     const selected = all.find(item => deploymentId(item.config) === selectedID);
     if (selected && selectedID !== currentDeploymentID && !selectable.some(item => deploymentId(item.config) === selectedID)) selectable.push(selected);
     return selectable.sort((a, b) => addressOptionLabel(a, spaces).localeCompare(addressOptionLabel(b, spaces)));
@@ -2226,6 +2295,11 @@ function invalidEnvVarsReason(form) {
         if (row.type === 'ownAddress') continue;
         if (row.type === 'address') {
             if (!Number(row.addressDeploymentId || 0)) return `Select a deployment address for environment variable "${key}".`;
+            if (Number(form.networkingMode.val) === NETWORKING_MODE_VIRTUAL && !form.connectsTo.val.some(target =>
+                Number(target.value.deploymentTarget?.deploymentId) === Number(row.addressDeploymentId)
+                || target.value.ownSpace && Number(row.addressSpaceId) === Number(form.spaceId.val))) {
+                return `Declare the destination for "${key}" under Networking.`;
+            }
             if (Number(row.addressSpaceId) < 0) return `Select a valid deployment address for environment variable "${key}".`;
             continue;
         }
@@ -2288,7 +2362,6 @@ function defaultVolumeHostPath(deploymentID) {
 function deploymentVolumeOptions(deployments, form, spaces, selectedID = 0) {
     const nodeId = Number(form.nodeId.val || 0);
     const currentID = Number(form.deploymentId.val || 0);
-    const spaceId = Number(form.spaceId.val || DEFAULT_SPACE_ID);
     const all = deployments || [];
     const options = all.filter(d => {
         const config = d.config;
@@ -2429,7 +2502,7 @@ function repoField(form, sourceController) {
         input({
             type: "text",
             "data-testid": "deployment-repo-input",
-            value: repoState.rawVal,
+            value: repoState,
             placeholder: "https://github.com/org/repo",
             class: repoInputClass(),
             oninput: e => { repoState.val = e.target.value; },
@@ -2486,13 +2559,48 @@ function dockerImageField(form, sourceController) {
             autocapitalize: "none",
             autocorrect: "off",
             spellcheck: "false",
-            value: form.containerImage.rawVal,
+            value: form.containerImage,
             placeholder: "postgres or ghcr.io/org/app",
             class: repoInputClass(),
-            oninput: e => { form.containerImage.val = e.target.value; },
+            oninput: e => {
+                form.containerImage.val = e.target.value;
+                const version = imageVersionFromReference(e.target.value);
+                form.artifactSha256.val = version.startsWith("sha256:") ? version.slice(7) : "";
+                form.inputSignature.val = "";
+            },
         }),
         span({class: "text-[11px] text-gray-500"}, "Kubernetes-style image path. Docker Hub shorthand such as postgres is supported."),
     );
+}
+
+function sourcePicker(form, sources) {
+    const selected = sourceDefinition(form);
+    const key = selected ? `${selected.sourceId}/${selected.version}` : "";
+    const list = sources.filter(s => availableTo(s, form.spaceId.val));
+    const choices = list.map(s => option({value: `${s.id}/${s.version}`, selected: s.id === selected?.sourceId && s.version === selected.version}, `${s.name} · v${s.version}`));
+    if (key && !list.some(s => s.id === selected.sourceId && s.version === selected.version)) {
+        choices.push(option({value: key, selected: true}, `Pinned #${selected.sourceId} · v${selected.version}`));
+    }
+    return field("Source", select({
+        "data-testid": "deployment-source", class: "editor-input w-56",
+        value: key,
+        onchange: e => {
+            const source = list.find(s => `${s.id}/${s.version}` === e.target.value);
+            form.sourceId.val = source?.id || 0;
+            form.sourceVersion.val = source?.version || 0;
+            form.artifactSha256.val = '';
+            form.inputSignature.val = '';
+            if (!source) return;
+            if (source.origin.value.sourceImage) {
+                form.sourceType.val = SOURCE_CONTAINER_IMAGE;
+                form.containerImage.val = sourceOrigin(source);
+            } else {
+                form.sourceType.val = SOURCE_NIX_IMAGE_BUILD;
+                form.nixRepo.val = sourceOrigin(source);
+            }
+            form.runnerType.val = runnerForSource(form.sourceType.val);
+        },
+    }, option({value: ""}, "Select a source"), ...choices));
 }
 
 function repoInputClass() {
@@ -2538,7 +2646,7 @@ function textInput(state, placeholder = '', onblur) {
     return input({
         type: "text",
         "data-testid": testID,
-        value: state.rawVal,
+        value: state,
         class: textInputClass(),
         placeholder,
         oninput: e => { state.val = e.target.value; },
@@ -2575,12 +2683,17 @@ function nodeSelect(form, opts) {
         : [];
     return select({
         "data-testid": "deployment-node-select",
-        value: () => String(form.nodeId.val || ''),
+        value: () => form.dynamic.val ? 'dynamic' : String(form.nodeId.val || ''),
         class: `${selectClass()} ${opts.identityLocked ? 'opacity-70 cursor-not-allowed pointer-events-none' : ''}`,
-        disabled: opts.identityLocked || !opts.nodeOptionsLoaded || nodeOptionValues.length === 0,
-        onchange: e => { form.nodeId.val = Number(e.target.value || 0); },
+        disabled: opts.identityLocked,
+        onchange: e => {
+            form.dynamic.val = e.target.value === 'dynamic';
+            form.nodeId.val = form.dynamic.val ? 0 : Number(e.target.value);
+            if (form.dynamic.val) form.containerDisableDataVolume.val = true;
+        },
     },
-        option({value: '', disabled: true, selected: !current}, nodePlaceholder(opts.nodeOptionsLoaded, nodeOptionValues)),
+        option({value: '', disabled: true, selected: !current && !form.dynamic.rawVal}, nodePlaceholder(opts.nodeOptionsLoaded, nodeOptionValues)),
+        option({value: 'dynamic', selected: form.dynamic.rawVal}, 'Dynamic placement (stateless)'),
         // Disabled rather than filtered out: a node vanishing from the list as
         // the space changes reads as the node having gone away, where a greyed
         // row with a reason reads as the policy it is.

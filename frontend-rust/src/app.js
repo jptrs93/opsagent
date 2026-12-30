@@ -8,7 +8,7 @@ import "./state/deployments.js";
 import {initLoginState, loginS} from "./state/login.js";
 import {currentPath, navigate} from "./lib/router.js";
 
-// The link and root key pages are matched before the session is
+// The link and root pages are matched before the session is
 // read, so they stay as they are when the session changes under them.
 function renderRoute() {
     const path = currentPath.val;
@@ -16,7 +16,6 @@ function renderRoute() {
     if (link?.[2] === "signed") {
         return linkLandingPage(link[1] === "recover" ? "recovery" : "invite", "signed." + window.location.hash.slice(1));
     }
-    if (link) return linkLandingPage(link[1] === "recover" ? "recovery" : "invite", decodeURIComponent(link[2]));
     if (path === "/root-key") return rootKeyPage();
     if (path === "/") return dashboard();
     return loginPage();

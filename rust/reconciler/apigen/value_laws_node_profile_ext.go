@@ -1,5 +1,20 @@
 package apigen
 
+func IsAccountName(name string) bool {
+	if name == "" || len(name) > 32 {
+		return false
+	}
+	for i, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z', r == '_':
+		case i > 0 && (r >= '0' && r <= '9' || r == '-'):
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // KeyBody is the type and the key of an OpenSSH public key line, without the
 // comment, which tells two keys apart.
 func KeyBody(line string) string {

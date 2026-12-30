@@ -3,18 +3,19 @@ use super::*;
 
 const ALICE: Caller = Caller::UserSession(7);
 
-fn asset(id: u64, name: &str, content_id: u64) -> Asset {
-    Asset::from(LogicalAsset {
+fn asset(id: u64, content_id: u64) -> Asset {
+    Asset {
         id,
-        key: FileName(name.into()),
-        directory_id: None,
         space_id: SpaceNumber(1),
         content_id,
-    })
+    }
 }
 
-fn attach(name: &str, content_id: u64) -> Mutation {
-    Mutation::Create(asset(0, name, content_id).into())
+fn attach(name: &str, content_id: u64) -> Vec<Mutation> {
+    vec![
+        Mutation::Create(asset(0, content_id).into()),
+        Mutation::Create(asset_placement(0, 1, name).into()),
+    ]
 }
 
 fn register(e: &mut Engine, key: &str) -> Result<u64> {
@@ -35,7 +36,15 @@ fn claims_are_session_bound_atomic_and_single_use() -> Result<()> {
     another.unredacted.id = 9;
     another.unredacted.session_id = NonEmptyString("second".into());
     another.redacted.token_hash = Some(NonEmptyBytes(vec![123]));
-    e.write(1, |w| fixture(w, vec![Mutation::Create(another.into())]))?;
+    e.write(1, |w| {
+        fixture(
+            w,
+            vec![
+                Mutation::Create(another.into()),
+                Mutation::Create(permissions::local_admin(1, 9, 1).into()),
+            ],
+        )
+    })?;
     e.commit(&mut log)?;
     assert!(e.prepare_upload(Caller::UserSession(8), 2).is_err());
     let first = register(&mut e, "a")?;
@@ -51,26 +60,34 @@ fn claims_are_session_bound_atomic_and_single_use() -> Result<()> {
         e.submit(3, ALICE, op(vec![Mutation::Create(forged.into())]))
             .is_err()
     );
-    let mut wrong = op(vec![attach("x", first)]);
-    wrong.header.session = Some(EventHeaderSession::UserSessionId(9));
+    let wrong = op(attach("x", first));
     assert!(matches!(
         e.submit(3, Caller::UserSession(9), wrong),
         Err(Error::Denied)
     ));
-    assert!(e.submit(3, ALICE, op(vec![attach("x", 999)])).is_err());
+    assert!(e.submit(3, ALICE, op(attach("x", 999))).is_err());
     assert!(
-        e.submit(3, ALICE, op(vec![attach("x", first), attach("y", first)]))
-            .is_err()
+        e.submit(
+            3,
+            ALICE,
+            op([attach("x", first), attach("y", first)].concat())
+        )
+        .is_err()
     );
     assert!(
-        e.submit(3, ALICE, op(vec![attach("x", first), attach("x", other)]))
-            .is_err()
+        e.submit(
+            3,
+            ALICE,
+            op([attach("x", first), attach("x", other)].concat())
+        )
+        .is_err()
     );
-    let receipts = e.submit(3, ALICE, op(vec![attach("x", first)]))?;
-    assert_eq!(receipts.len(), 1);
-    assert!(e.submit(3, ALICE, op(vec![attach("y", first)])).is_err());
+    let receipts = e.submit(3, ALICE, op(attach("x", first)).at(3))?;
+    assert_eq!(receipts.len(), 2);
+    assert_eq!(receipts[0].entity_id, receipts[1].entity_id);
+    assert!(e.submit(3, ALICE, op(attach("y", first))).is_err());
     let block = e.commit(&mut log)?.unwrap();
-    let events = &block.core.as_ref().unwrap().events;
+    let events = &block.writes;
     assert_eq!(events.len(), 2);
     assert_eq!(
         events[1].header.operation_id,
@@ -80,17 +97,26 @@ fn claims_are_session_bound_atomic_and_single_use() -> Result<()> {
     let mut e = file.reopen();
     e.replay(&block)?;
     e.start_primary(1, 1, 4)?;
-    let replace = |name, id, version| {
+    let replace = |id, version| {
         op(vec![Mutation::Update {
-            entity: asset(1, name, id).into(),
+            entity: asset(1, id).into(),
             version,
         }])
+        .at(4)
     };
-    e.submit(4, ALICE, replace("rename", first, 2))?;
-    e.submit(4, ALICE, replace("rename", other, 3))?;
-    assert!(e.submit(4, ALICE, replace("rename", first, 4)).is_err());
+    e.submit(
+        4,
+        ALICE,
+        op(vec![Mutation::Update {
+            entity: asset_placement(1, 1, "rename").into(),
+            version: 2,
+        }])
+        .at(4),
+    )?;
+    e.submit(4, ALICE, replace(other, 2))?;
+    assert!(e.submit(4, ALICE, replace(first, 3)).is_err());
     e.commit(&mut log)?;
-    for (version, expected) in [(1, first), (2, first), (3, other)] {
+    for (version, expected) in [(1, first), (2, other)] {
         let pinned = e.download_asset(
             ALICE,
             5,
@@ -110,11 +136,19 @@ fn claims_are_session_bound_atomic_and_single_use() -> Result<()> {
     e.submit(
         6,
         ALICE,
-        op(vec![Mutation::Delete {
-            entity_type: EntityType::Asset,
-            id: 1,
-            version: 4,
-        }]),
+        op(vec![
+            Mutation::Delete {
+                entity_type: EntityType::AssetPlacement,
+                id: 1,
+                version: 3,
+            },
+            Mutation::Delete {
+                entity_type: EntityType::Asset,
+                id: 1,
+                version: 3,
+            },
+        ])
+        .at(6),
     )?;
     e.commit(&mut log)?;
     assert_eq!(e.live(ASSET_CONTENT).count(), 2);
@@ -126,35 +160,41 @@ fn upload_rechecks_session_and_deadline_without_pruning() -> Result<()> {
     let (_file, mut e) = File::create("asset-deadline");
     bootstrap(&mut e)?;
     let mut session = e.latest::<UserSession>(7)?.unwrap().value.unwrap();
-    session.unredacted.expires_at = i64::MAX;
+    session.unredacted.id = 9;
+    session.unredacted.session_id = NonEmptyString("long".into());
+    session.redacted.token_hash = Some(NonEmptyBytes(vec![123]));
+    session.unredacted.lifetime = datamodel::authority::MAX_USER_SESSION_LIFETIME;
+    let caller = Caller::UserSession(9);
     e.write(1, |w| {
         fixture(
             w,
             vec![
                 Mutation::Create(space(1, "one").into()),
-                w.put(session.clone())?,
+                Mutation::Create(permissions::local_admin(1, 9, 1).into()),
+                Mutation::Create(session.clone().into()),
             ],
         )
     })?;
     e.commit(&mut Log::default())?;
-    let (upload, _) = e.prepare_upload(ALICE, 2)?;
-    let stored = e.register_asset_content(ALICE, 2, upload, "a".repeat(64), [0; 32], 0)?;
+    let (upload, _) = e.prepare_upload(caller, 2)?;
+    let stored = e.register_asset_content(caller, 2, upload, "a".repeat(64), [0; 32], 0)?;
     e.commit(&mut Log::default())?;
     assert_eq!(stored.expires_at, 2 + 86_400_000);
-    assert!(
-        e.submit(
-            stored.expires_at,
-            ALICE,
-            op(vec![attach("late", stored.content_id)])
-        )
-        .is_err()
-    );
+    let late = op(attach("late", stored.content_id)).at(stored.expires_at);
+    assert!(e.submit(stored.expires_at, caller, late).is_err());
     assert_eq!(e.live(ASSET_CONTENT).count(), 1);
-    let (upload, _) = e.prepare_upload(ALICE, stored.expires_at)?;
-    session.unredacted.revoked_at = Some(stored.expires_at);
+    let (upload, _) = e.prepare_upload(caller, stored.expires_at)?;
+    session.unredacted.status = UserSessionStatus::Revoked;
     e.write(stored.expires_at, |w| fixture(w, vec![w.put(session)?]))?;
     assert!(matches!(
-        e.register_asset_content(ALICE, stored.expires_at, upload, "b".repeat(64), [0; 32], 0),
+        e.register_asset_content(
+            caller,
+            stored.expires_at,
+            upload,
+            "b".repeat(64),
+            [0; 32],
+            0
+        ),
         Err(Error::Denied)
     ));
     Ok(())
@@ -192,20 +232,13 @@ fn bucket_uses_pinned_settings_and_secrets() -> Result<()> {
     let secret = Secret::from(LogicalSecret {
         id: 1,
         space_id: None,
-        key: FileName("key".into()),
-        directory_id: None,
-        value: None,
-        sealed: Some(SecretSealed::PrimarySealed(PrimarySealed {
-            master_key_version: PositiveU32(1),
-            ciphertext: NonEmptyBytes(vec![5]),
-            nonce: NonEmptyBytes(vec![6]),
-        })),
+        purpose: Some(SystemSecretPurpose::Administrator),
+        ingress_hostname: None,
+        sealed: Some(crate::tests::content(None)),
     });
     let plain = PlainValue::from(LogicalPlainValue {
         id: 1,
         space_id: SpaceNumber(1),
-        key: FileName("bucket".into()),
-        directory_id: None,
         value: "original".into(),
     });
     e.write(1, |w| {
@@ -213,8 +246,17 @@ fn bucket_uses_pinned_settings_and_secrets() -> Result<()> {
             w,
             vec![
                 Mutation::Create(space(1, "one").into()),
+                Mutation::Create(permissions::local_admin(1, 9, 1).into()),
+            ],
+        )?;
+        fixture_keys(w, 1)?;
+        fixture(
+            w,
+            vec![
                 Mutation::Create(secret.into()),
+                Mutation::Create(secret_placement(1, None, "key").into()),
                 Mutation::Create(plain.into()),
+                Mutation::Create(plain_placement(1, 1, "bucket").into()),
                 Mutation::Create(cfg.clone().into()),
             ],
         )
@@ -251,7 +293,7 @@ fn bucket_uses_pinned_settings_and_secrets() -> Result<()> {
         e.register_asset_content(ALICE, 3, stale, "b".repeat(64), [1; 32], 42)
             .is_err()
     );
-    e.submit(3, ALICE, op(vec![attach("file", stored.content_id)]))?;
+    e.submit(3, ALICE, op(attach("file", stored.content_id)))?;
     e.commit(&mut log)?;
     assert!(e.archive_bucket()?.is_none());
     let (new, bucket) = e.prepare_upload(ALICE, 4)?;

@@ -1,3 +1,5 @@
+import "control"
+
 /// Absent before the first commit.
 type CommittedHead {
     seq@1: ?u64
@@ -8,11 +10,16 @@ type Credential {
 }
 
 type SessionInfo {
-    kind@1: enum SessionKind { User@1 | Agent@2 | Instance@3 }
+    kind@1: enum SessionKind { User@1 | Agent@2 | Instance@3 | ClusterInstance@4 }
     session_id@2: u64
     expires_at@3: i64
-    /// User for User and Agent sessions, service account for Instance.
+    /// User for User and Agent sessions, space account for Instance and cluster account for ClusterInstance.
     principal_id@4: u64
+    /// Use the cluster ID and the observed block for session releases.
+    /// Advance the observation as newer blocks arrive.
+    cluster@5: [32]u8
+    write_trust@6: control.VerificationPolicy.WriteTrust
+    observed_block@7: u64
 }
 
 /// Omit series to follow every commit.

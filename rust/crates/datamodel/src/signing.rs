@@ -1,14 +1,8 @@
-//! Canonical custody write digest. The author commits the encrypted value
-//! and inner wrap. The leader's block additionally commits the keeper seal.
+//! Custody inputs and exchange digests. Write proofs use the common
+//! challenge in authority, including for encrypted values.
 use crate::{
-    Record,
-    block::*,
-    block_codec,
-    entities::core::*,
-    operation_id::{client, cluster},
-    operations::EntityType as T,
-    protocols::{AuthoredWrite, CustodialWriteParts},
-    wire::{CoreEvent, CoreMutation},
+    Record, block::*, block_codec, entities::core::*, operation_id::cluster,
+    operations::EntityType as T, protocols::ProposedWrite,
 };
 use sha2::{Digest, Sha256};
 
@@ -26,182 +20,62 @@ pub fn part_hashes(key_id: u64, value: &[u8], wrap_hash: [u8; 32]) -> [[u8; 32];
 
 /// Bind the encrypted payload to the original operation and placement.
 /// The first mutation is still unassigned, with no plaintext or outer seal.
-pub fn custody_origin(header: &EventHeader, first: &Mutation) -> [u8; 32] {
+pub fn custody_origin(
+    header: &EventHeader,
+    first: &Mutation,
+    second: Option<&Mutation>,
+) -> [u8; 32] {
+    let placement = second.filter(|m| m.header.entity_type == T::SecretPlacement as u32);
+    custody_origin_from_hashes(
+        header,
+        block_codec::mutation_hash(first),
+        placement.map(block_codec::mutation_hash),
+    )
+}
+
+pub fn custody_origin_from_hashes(
+    header: &EventHeader,
+    secret: [u8; 32],
+    placement: Option<[u8; 32]>,
+) -> [u8; 32] {
     let mut h = Sha256::new();
     h.update(b"OpenDeploy/custody-origin/v1");
     h.update(Sha256::digest(block_codec::encoded_header(header)));
     h.update(0u64.to_be_bytes());
-    h.update(block_codec::mutation_hash(first));
+    h.update(secret);
+    if let Some(placement) = placement {
+        h.update(1u64.to_be_bytes());
+        h.update(placement);
+    }
     h.finalize().into()
 }
 
-impl AuthoredWrite {
-    fn event_header(&self, operation_id: u32) -> EventHeader {
-        EventHeader {
-            author_kind: self.author_kind,
-            author: self.author,
-            session: self.session.clone(),
-            author_time: self.author_time,
-            operation_id,
-        }
-    }
-    pub fn custody_origin(&self, operation_id: u32) -> Option<[u8; 32]> {
+impl ProposedWrite {
+    pub fn custody_origin(&self) -> Option<[u8; 32]> {
         Some(custody_origin(
-            &self.event_header(operation_id),
+            &self.header.clone().into(),
             self.mutations.first()?,
+            self.mutations.get(1),
         ))
     }
-    /// Call after encryption, before submitting the unsigned request.
-    pub fn custodial_digest(
-        &self,
-        operation_id: u32,
-        parts: &CustodialWriteParts,
-    ) -> Option<[u8; 32]> {
-        let header = self.event_header(operation_id);
-        let hashes = part_hashes(
-            parts.custody.key.id,
-            &parts.encrypted_value.0,
-            Sha256::digest(parts.wrap.encoded()).into(),
-        );
-
-        let (first, rest) = self.mutations.split_first()?;
-        let secret = Secret::decode(first.body.payload.as_deref()?).ok()?;
-        if secret.redacted.sealed.is_some() || secret.redacted.value.is_some() {
-            return None;
-        }
-        intent(
-            &header,
-            &first.header,
-            &secret.unredacted.encoded(),
-            hashes,
-            rest.iter().map(CoreMutation::from_full),
-        )
-    }
 }
 
-impl WriteEvent {
-    pub fn custodial_digest(&self) -> Option<[u8; 32]> {
-        CoreEvent::from_full(self).custodial_digest()
-    }
-}
-
-impl CoreEvent {
-    pub fn custodial_digest(&self) -> Option<[u8; 32]> {
-        let (first, rest) = self.mutations.split_first()?;
-        let &[_private, key, value, wrap] = first.commitments.as_slice() else {
-            return None;
-        };
-        intent(
-            &self.header,
-            &first.header,
-            first.unredacted.as_deref()?,
-            [key, value, wrap],
-            rest.iter().cloned(),
-        )
-    }
-}
-
-fn intent(
-    header: &EventHeader,
-    first: &MutationHeader,
-    payload: &[u8],
-    parts: [[u8; 32]; 3],
-    rest: impl Iterator<Item = CoreMutation>,
-) -> Option<[u8; 32]> {
-    if !matches!(
-        header.operation_id,
-        client::SECRET_VALUE | client::SECRET_MOVE | cluster::ACME_ATTEMPT_CERTIFICATE
-    ) || first.entity_type != T::Secret as u32
-    {
-        return None;
-    }
-    let mut h = first.clone();
-    let mut secret = crate::partitions::unredacted::Secret::decode(payload).ok()?;
-    // Every protected operation has one secret at position zero.
-    let assigned =
-        matches!(h.kind, MutationKind::Create | MutationKind::Clone).then_some(h.entity_id);
-    if assigned.is_some() {
-        secret.id = 0;
-        h.entity_id = 0;
-    }
-    let mut digest = Sha256::new();
-    digest.update(b"OpenDeploy/custodial-write/v1");
-    digest.update(Sha256::digest(block_codec::encoded_header(header)));
-    digest.update(block_codec::committed_mutation(
-        &h,
-        crate::redacted::commitment(Some(&secret.encoded()), &parts),
-    ));
-    for mut change in rest {
-        if let Some(id) = assigned.filter(|id| *id != 0)
-            && change.header.kind != MutationKind::Delete
-        {
-            restore_placeholder(&mut change, id)?;
-        }
-        digest.update(change.mutation_hash());
-    }
-    Some(digest.finalize().into())
-}
-
-fn restore_placeholder(m: &mut CoreMutation, id: u64) -> Option<()> {
-    let replace = |pin: &mut SecretRef| {
-        if pin.secret_id == id {
-            pin.secret_id = 1 << 52
-        }
-    };
-    let bytes = m.unredacted.as_mut()?;
-    if m.header.entity_type == T::AcmeIssuanceAttempt as u32 {
-        let mut a = AcmeIssuanceAttempt::decode(bytes).ok()?;
-        replace(&mut a.certificate.as_mut()?.secret);
-        *bytes = a.encoded();
-    } else if m.header.entity_type == T::Ingress as u32 {
-        let mut i = Ingress::decode(bytes).ok()?;
-        if let IngressConfig::HttpsConfig(h) = &mut i.config
-            && let Some(HttpsConfigCertSource::SecretCertSource(s)) = &mut h.cert_source
-        {
-            replace(&mut s.secret);
-        }
-        *bytes = i.encoded();
-    } else if m.header.entity_type == T::Deployment as u32 {
-        // The signed private indexes do not change during ID assignment.
-        if m.commitments.len() != 1 {
-            return None;
-        }
-        let mut d = crate::partitions::unredacted::Deployment::decode(bytes).ok()?;
-        for pin in &mut d.dependencies.secrets {
-            replace(pin);
-        }
-        *bytes = d.encoded();
-    }
-    Some(())
-}
-
-impl ControlStatement {
-    pub fn digest(&self) -> [u8; 32] {
-        Sha256::new()
-            .chain_update(b"OpenDeploy/control/v1")
-            .chain_update(self.encoded())
-            .finalize()
-            .into()
-    }
-}
 impl MintTerms {
     pub fn digest(&self) -> [u8; 32] {
         Sha256::new()
-            .chain_update(b"OpenDeploy/custody-mint/v1")
+            .chain_update(b"OpenDeploy/custody-mint/v2")
             .chain_update(self.encoded())
             .finalize()
             .into()
     }
 }
-impl AuthoredWrite {
-    pub fn node_digest(&self, tenant: &[u8; 32], operation: u32) -> [u8; 32] {
-        let mut unsigned = self.clone();
-        unsigned.signature = None;
+impl ProposedWrite {
+    pub fn node_digest(&self, tenant: &[u8; 32]) -> [u8; 32] {
         Sha256::new()
             .chain_update(b"OpenDeploy/node-write/v1")
             .chain_update(tenant)
-            .chain_update(operation.to_be_bytes())
-            .chain_update(unsigned.encoded())
+            .chain_update(self.header.operation_id.to_be_bytes())
+            .chain_update(self.node_write_v1())
             .finalize()
             .into()
     }
@@ -212,13 +86,14 @@ impl crate::protocols::MintConfirmation {
         self.write.mint_contribution(&self.recovery)
     }
 }
-impl AuthoredWrite {
-    pub fn mint_contribution(&self, recovery: &AsymmetricWrap) -> Option<CustodianContribution> {
+impl ProposedWrite {
+    pub fn mint_contribution(&self, recovery: &SealedCopy) -> Option<CustodianContribution> {
         let [m] = self.mutations.as_slice() else {
             return None;
         };
-        if self.author_kind != AuthorKind::Node
-            || self.session.is_some()
+        if self.header.operation_id != cluster::ACQUIRE_CUSTODY
+            || self.header.author_kind != AuthorKind::ControlPrincipal
+            || self.header.session.is_some()
             || m.header.entity_id != 0
             || m.header.kind != MutationKind::Create
             || m.header.entity_type != T::CustodianContribution as u32
@@ -244,28 +119,50 @@ impl CustodianContribution {
     }
 }
 
-impl crate::protocols::PrimaryMaterialRequest {
-    pub fn digest(&self, id: &[u8; 32], leader: u64, standby: u64) -> [u8; 32] {
+impl crate::protocols::KeyRequest {
+    pub fn digest(&self, cluster: &[u8; 32]) -> [u8; 32] {
         let mut unsigned = self.clone();
-        unsigned.signature = None;
+        unsigned.signature = [0; 64];
         Sha256::new()
-            .chain_update(b"OpenDeploy/primary-request/v1")
-            .chain_update(id)
-            .chain_update(leader.to_be_bytes())
-            .chain_update(standby.to_be_bytes())
+            .chain_update(b"OpenDeploy/key-request/v2")
+            .chain_update(cluster)
             .chain_update(unsigned.encoded())
             .finalize()
             .into()
     }
 }
-impl crate::protocols::PrimaryMaterialTransfer {
+impl crate::protocols::KeyTransfer {
     pub fn digest(&self) -> [u8; 32] {
+        let mut unsigned = self.clone();
+        unsigned.signature = None;
         Sha256::new()
-            .chain_update(b"OpenDeploy/primary-transfer/v1")
-            .chain_update(self.request_hash)
-            .chain_update(self.ephemeral)
-            .chain_update(&self.ciphertext.0)
+            .chain_update(b"OpenDeploy/key-transfer/v2")
+            .chain_update(unsigned.encoded())
             .finalize()
             .into()
     }
+}
+
+pub fn input_digest(input: &ContainerSource) -> [u8; 32] {
+    Sha256::digest(input.encoded()).into()
+}
+
+/// Ed25519 signs this digest. The definition pin selects the accepted keys.
+/// Runtime arguments, placement and credentials can change independently.
+pub fn source_input(
+    cluster: [u8; 32],
+    definition: &SourceRef,
+    input_digest: [u8; 32],
+    artifact: Option<[u8; 32]>,
+) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(b"OpenDeploy/source-input/v1");
+    h.update(cluster);
+    h.update(Sha256::digest(definition.encoded()));
+    h.update(input_digest);
+    h.update([u8::from(artifact.is_some())]);
+    if let Some(digest) = artifact {
+        h.update(digest);
+    }
+    h.finalize().into()
 }

@@ -1,5 +1,19 @@
 # The migration of a Go primary
 
+**Existing Go clusters cannot yet be converted to the
+[control model](../future-work/control-and-custody.md).** The
+migration stops before it can write the new founding decision or
+participant key material. The current installer expects `node.keys`.
+
+The rest of this document describes the tool of a released bundle,
+v0.0.667 or earlier. It converts a Go store to the Rust format of those
+releases. The result is a cluster of the earlier form: a control record
+founds it, a root key holds its recovery slots and a custody assignment
+names each custodian. A build of `main` does not open such a cluster.
+A cluster of the earlier form reaches the control model through the
+[history rewrite](../../rust/crates/history-rewrite/README.md), which
+is planned too and lists what the conversion has to do.
+
 The [primary migration crate](../../rust/crates/primary-migration/src/lib.rs)
 reads the store of a stopped Go primary and writes the data directory of
 a Rust primary: the history in the new storage format, under the keys of
@@ -47,13 +61,14 @@ The [preparation release](go-migration-preparation.md) stores the
 founding statement, the node keys and the sealed master. A store without
 them is refused. The tenant the statement gives is compared with the
 tenant the record states, because the recovery slots of the record are
-bound to it.
+bound to it. That tenant identifier is the cluster ID of the earlier
+form. The cluster ID of the control model is the control head at
+sequence 1, so the conversion needs a new answer for it.
 
 ## What the history keeps
 
-Every entity that lives at the last block keeps its id and each of its
-versions. The ids of deployments and instances are the ids of the Go
-cluster, which is what lets a [switched node](go-worker-migration.md#why-the-containers-keep-running)
+Every entity retained from the last block keeps its ID. Deployments
+and instances keep their Go cluster IDs, which is what lets a [switched node](go-worker-migration.md#why-the-containers-keep-running)
 keep its containers.
 
 The history leaves out:
@@ -72,8 +87,33 @@ The history also leaves out a version of a user, node, grant or grant
 template that changes nothing the new shapes hold, and a source block
 that keeps no mutation. Every block of the new history holds an event.
 
-The chain is founded under the trusted-primary policy, since the events
-of the Go history carry no signature.
+The chain is founded with a trusted leader, since the events of the Go
+history carry no signature. Format 5 combines the two streams
+in one ordered list of writes. The importer keeps the order within
+each stream, placing core writes before reports in each block. Each
+retained write advances the global sequence once. Imported requests
+use this sequence for their nonce. A newly signed custody contribution
+keeps its signed header and nonce.
+
+## User sign-in
+
+Review the reported IDs of accounts without a permanent key before
+switching. The importer converts each passkey to a `UserKey` and reports
+any non-rejected account with no active passkey. It discards each
+occurrence of a password hash, the old passkey requirement and bearer
+strings from user, node and agent invitations and user recoveries.
+Password-only profile updates disappear. Other mutations in the same
+write remain. Old password logins retain their historical operation ID
+on read sessions. Issue signed agent invitations and renew unkeyed
+workload sessions before relying on either to author writes.
+
+The Go importer leaves `SystemConfig.settings.auth.public_origin` unset.
+For browser sign-in, the public origin must be configured and match
+the existing passkeys. Check the sign-in and root recovery arrangements
+before switching. Issue new links to anyone relying on a bearer link.
+A Rust v0.0.666 history takes the separate
+[history rewrite](../../rust/crates/history-rewrite/README.md), which
+is planned.
 
 ## The operation of each event
 
@@ -88,11 +128,11 @@ state none, each mutation goes by what it is:
 | An instance | `ScheduleInstances`, by the primary node |
 | A node that enrols, and its later reports | `EnrollmentRequest` by the node invite, `NodeReport` by the node |
 | A secret value | `SecretValue` by the user, or the bootstrap, certificate renewal and ACME operations of the primary node |
-| A user | `AcceptInvite`, `UserApproval`, `ChangePassword`, `RenameAccount` or `BootstrapAccess` |
+| A user | `AcceptInvite`, `UserApproval`, historical `RenameAccount` or `BootstrapAccess` |
 | A passkey | `PasskeyRegister` and `DeletePasskey`, by the user |
 | An asset content | `RegisterAssetContent`, then `AttachAssetContent` |
 | A use of an invite | The `Consume…Invite` operation of its kind |
-| The first settings | `ProvisionSettings`, by the root key |
+| The first settings | `ProvisionSettings`, by the root |
 | Anything else | `EntityWrites`, by the author the Go write stated |
 
 The reported stream follows the same rule: instance and node statuses,
@@ -113,8 +153,12 @@ each entity follows what it names.
 
 ## The keys
 
-With `--data` the tool does what the Rust primary does at its creation,
-under the master the Go primary prepared:
+With `--data` the tool of a released bundle does what the Rust primary
+of that release does at its creation, under the master the Go primary
+prepared. Step 1 is where the tool of a build of `main` stops: the
+control model founds a cluster with a decision that names the root
+signers, the wrapping recipients, the leader's principal and its
+entitlement, and has none of the records of this step.
 
 1. The first block founds the chain: the control record with the
    primary node, the root key with its two recovery slots, the custody
@@ -138,9 +182,9 @@ store is locked and the tool stops. It never asks for the root key.
 
 ## Secrets of settings
 
-A Rust primary opens the secret of a setting with its master, which
-seals a system secret alone
-([`SystemConfig.primary_credentials`](../../datamodel/entities/core/system_config.dm)).
+A Rust primary opens the secret of a setting only when it is a system
+secret, which is sealed to the leader scope
+([`SystemConfig.system_credentials`](../../datamodel/entities/core/system_config.dm)).
 The settings of a Go primary name secrets of a space: the certificate
 the installer stores, a repository token, a bucket key.
 
@@ -173,6 +217,7 @@ or starts with `internal.`.
 | An asset holds its storage key and digest | An asset names an asset content, which the first asset of a storage key brings in an event of the primary node |
 | A deployment holds its ingress hostnames | One ingress for each hostname, in an event after the deployment |
 | Several deployments share a hostname by path prefix | The first claimant holds the hostname. A later claim is published once the holder lets go |
+| A user holds a name and email | Create a `UserProfile` under the same ID and track profile changes independently of account status |
 | A user holds passkeys | One user key for each passkey, revoked when the user removes it. The user record keeps no passkey |
 | A node holds roles and follows its profile | A node holds the containers capability and names one version of its profile |
 | A policy names all spaces but some | The policy names the spaces that remain |
@@ -282,8 +327,9 @@ A primary with a certificate secret in its settings needs neither option.
 
 - Switch each worker as [the worker migration](go-worker-migration.md#the-switch)
   describes. A worker takes its release from the Rust primary.
-- Passwords carry over. The web UI asks an administrator to rotate the root
-  key, because the history has no record that a user made it.
+- Check [sign-in](#user-sign-in) with a permanent key. The web UI of
+  the earlier form asks the holder of the founding credential to rotate
+  the root key while that credential is still active.
 - The containers of the node keep running. The proxy restarts with the
   release of the Rust node.
 

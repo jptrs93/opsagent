@@ -1,6 +1,10 @@
 use std::collections::BTreeMap;
 
-use datamodel::block::MutationKind;
+use datamodel::{
+    Record,
+    block::MutationKind,
+    entities::core::{ServiceAccountRef, UserStatus},
+};
 
 use crate::encode::Fields;
 use crate::types::{Change, EntityType, Write};
@@ -52,8 +56,6 @@ impl Put for Write {
     }
 }
 
-pub(crate) const USER_UNAPPROVED: u64 = 1;
-pub(crate) const USER_APPROVED: u64 = 2;
 pub(crate) const INVITE_OPEN: u64 = 1;
 pub(crate) const INVITE_USED: u64 = 2;
 pub(crate) const NODE_REQUESTED: u64 = 1;
@@ -65,9 +67,6 @@ pub(crate) const FINALIZED: u64 = 2;
 pub(crate) const RUN_DRAINING: u64 = 4;
 pub(crate) const ENDING_CONFIRMED: u64 = 1;
 pub(crate) const ENDING_NEVER_PLACED: u64 = 2;
-pub(crate) const AGENT_REQUESTED: u64 = 1;
-pub(crate) const AGENT_ACTIVE: u64 = 2;
-pub(crate) const AGENT_ENDED: u64 = 3;
 
 pub(crate) const INPUTS_FETCHING: u64 = 1;
 pub(crate) const INPUTS_READY: u64 = 2;
@@ -99,25 +98,13 @@ impl Body for Space {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct Passkey {
-    pub(crate) credential_id: Vec<u8>,
-    pub(crate) public_key: Vec<u8>,
-    pub(crate) sign_count: u64,
-    pub(crate) name: String,
-    pub(crate) created_at: i64,
-}
-
-#[derive(Debug, Clone)]
 pub(crate) struct User {
     pub(crate) id: u64,
     pub(crate) username: String,
     pub(crate) display_name: String,
-    pub(crate) status: u64,
-    pub(crate) password_hash: String,
-    pub(crate) passkeys: Vec<Passkey>,
+    pub(crate) status: UserStatus,
     pub(crate) preferences: String,
     pub(crate) created_at: i64,
-    pub(crate) approved_at: Option<i64>,
 }
 
 impl Body for User {
@@ -132,26 +119,15 @@ impl Body for User {
             .uint(1, self.id)
             .text(2, &self.username)
             .text(3, &self.display_name)
-            .uint(4, self.status)
-            .text(5, &self.password_hash)
-            .records(6, &self.passkeys, |fields, passkey| {
-                fields
-                    .bytes(1, &passkey.credential_id)
-                    .bytes(2, &passkey.public_key)
-                    .uint(3, passkey.sign_count)
-                    .text(4, &passkey.name)
-                    .int(5, passkey.created_at);
-            })
+            .uint(4, self.status as u64)
             .text(7, &self.preferences)
-            .int(8, self.created_at)
-            .some_int(9, self.approved_at);
+            .int(8, self.created_at);
     }
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct UserInvite {
     pub(crate) id: u64,
-    pub(crate) link_key: String,
     pub(crate) created_by: u64,
     pub(crate) created_at: i64,
     pub(crate) expires_at: i64,
@@ -169,110 +145,11 @@ impl Body for UserInvite {
     fn encode(&self, fields: &mut Fields<'_>) {
         fields
             .uint(1, self.id)
-            .text(2, &self.link_key)
             .uint(3, self.created_by)
             .int(4, self.created_at)
             .int(5, self.expires_at)
             .uint(6, self.status)
             .some_uint(7, self.user_id);
-    }
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct UserSession {
-    pub(crate) id: u64,
-    pub(crate) session_id: String,
-    pub(crate) user_id: u64,
-    pub(crate) expires_at: i64,
-    pub(crate) revoked_at: Option<i64>,
-    pub(crate) requesting_address: String,
-    pub(crate) user_agent: String,
-    pub(crate) token_hash: Vec<u8>,
-}
-
-impl Body for UserSession {
-    const TYPE: EntityType = EntityType::UserSession;
-
-    fn id(&self) -> u64 {
-        self.id
-    }
-
-    fn encode(&self, fields: &mut Fields<'_>) {
-        fields
-            .uint(1, self.id)
-            .text(2, &self.session_id)
-            .uint(3, self.user_id)
-            .int(5, self.expires_at)
-            .some_int(6, self.revoked_at)
-            .text(7, &self.requesting_address)
-            .text(8, &self.user_agent)
-            .bytes(9, &self.token_hash);
-    }
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct AgentSessionInvite {
-    pub(crate) id: u64,
-    pub(crate) user_id: u64,
-    pub(crate) link_key: String,
-    pub(crate) name: String,
-    pub(crate) created_at: i64,
-    pub(crate) expires_at: i64,
-    pub(crate) status: u64,
-}
-
-impl Body for AgentSessionInvite {
-    const TYPE: EntityType = EntityType::AgentSessionInvite;
-
-    fn id(&self) -> u64 {
-        self.id
-    }
-
-    fn encode(&self, fields: &mut Fields<'_>) {
-        fields
-            .uint(1, self.id)
-            .uint(2, self.user_id)
-            .text(3, &self.link_key)
-            .text(4, &self.name)
-            .int(5, self.created_at)
-            .int(6, self.expires_at)
-            .uint(7, self.status);
-    }
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct AgentSession {
-    pub(crate) id: u64,
-    pub(crate) user_id: u64,
-    pub(crate) invite_id: u64,
-    pub(crate) name: String,
-    pub(crate) status: u64,
-    pub(crate) created_at: i64,
-    pub(crate) last_used_at: i64,
-    pub(crate) expires_at: i64,
-    pub(crate) requesting_address: String,
-    pub(crate) client: String,
-}
-
-impl Body for AgentSession {
-    const TYPE: EntityType = EntityType::AgentSession;
-
-    fn id(&self) -> u64 {
-        self.id
-    }
-
-    fn encode(&self, fields: &mut Fields<'_>) {
-        fields
-            .uint(1, self.id)
-            .uint(2, self.user_id)
-            .uint(3, self.invite_id)
-            .text(4, &self.name)
-            .uint(5, self.status)
-            .int(6, self.created_at)
-            .int(7, self.last_used_at)
-            .int(8, self.expires_at)
-            .text(9, &self.requesting_address)
-            .text(10, &self.client);
     }
 }
 
@@ -321,7 +198,6 @@ pub(crate) struct SystemConfig {
     pub(crate) dns_servers: Vec<String>,
     pub(crate) log_retention_days: u64,
     pub(crate) metrics_retention_days: u64,
-    pub(crate) require_passkey: bool,
     pub(crate) backup: Backup,
     pub(crate) ntp_servers: Vec<String>,
     pub(crate) banner: String,
@@ -344,7 +220,6 @@ impl Body for SystemConfig {
             .texts(6, &self.dns_servers)
             .uint(7, self.log_retention_days)
             .uint(8, self.metrics_retention_days)
-            .flag(9, self.require_passkey)
             .record(10, |fields| {
                 fields
                     .text(1, &self.backup.endpoint)
@@ -359,15 +234,14 @@ impl Body for SystemConfig {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct RootKey {
+pub(crate) struct GuardKey {
     pub(crate) id: u64,
-    pub(crate) created_at: i64,
-    pub(crate) wrap: Vec<u8>,
-    pub(crate) fingerprint: Vec<u8>,
+    pub(crate) version: u64,
+    pub(crate) commitment: Vec<u8>,
 }
 
-impl Body for RootKey {
-    const TYPE: EntityType = EntityType::RootKey;
+impl Body for GuardKey {
+    const TYPE: EntityType = EntityType::GuardKey;
 
     fn id(&self) -> u64 {
         self.id
@@ -376,9 +250,8 @@ impl Body for RootKey {
     fn encode(&self, fields: &mut Fields<'_>) {
         fields
             .uint(1, self.id)
-            .int(2, self.created_at)
-            .bytes(3, &self.wrap)
-            .bytes(4, &self.fingerprint);
+            .uint(2, self.version)
+            .bytes(3, &self.commitment);
     }
 }
 
@@ -431,7 +304,6 @@ impl Body for NodeProfile {
 pub(crate) struct NodeInvite {
     pub(crate) id: u64,
     pub(crate) name: String,
-    pub(crate) link_key: String,
     pub(crate) created_by: u64,
     pub(crate) created_at: i64,
     pub(crate) expires_at: i64,
@@ -450,7 +322,6 @@ impl Body for NodeInvite {
         fields
             .uint(1, self.id)
             .text(2, &self.name)
-            .text(3, &self.link_key)
             .uint(4, self.created_by)
             .int(5, self.created_at)
             .int(6, self.expires_at)
@@ -622,7 +493,7 @@ pub(crate) struct Deployment {
     pub(crate) volume_path: String,
     pub(crate) version: Option<String>,
     pub(crate) ports: Vec<Port>,
-    pub(crate) service_account: Option<u64>,
+    pub(crate) service_account: Option<ServiceAccountRef>,
     pub(crate) running: bool,
     pub(crate) placement: Vec<u64>,
     pub(crate) restart_generation: u64,
@@ -703,8 +574,10 @@ impl Body for Deployment {
                             .uint(2, value.protocol)
                             .text(3, &value.hostname);
                     });
-                })
-                .some_uint(3, self.service_account);
+                });
+                if let Some(account) = &self.service_account {
+                    spec.bytes(3, &account.encoded());
+                }
             })
             .record(5, |scheduling| {
                 scheduling
@@ -719,7 +592,7 @@ impl Body for Deployment {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct ServiceAccount {
+pub(crate) struct SpaceServiceAccount {
     pub(crate) id: u64,
     pub(crate) name: String,
     pub(crate) space_id: u64,
@@ -727,8 +600,8 @@ pub(crate) struct ServiceAccount {
     pub(crate) created_at: i64,
 }
 
-impl Body for ServiceAccount {
-    const TYPE: EntityType = EntityType::ServiceAccount;
+impl Body for SpaceServiceAccount {
+    const TYPE: EntityType = EntityType::SpaceServiceAccount;
 
     fn id(&self) -> u64 {
         self.id
@@ -781,7 +654,7 @@ impl Body for Instance {
 pub(crate) struct InstanceSession {
     pub(crate) id: u64,
     pub(crate) instance_id: u64,
-    pub(crate) service_account_id: u64,
+    pub(crate) service_account: ServiceAccountRef,
     pub(crate) node_id: u64,
     pub(crate) created_at: i64,
     pub(crate) key_hash: Vec<u8>,
@@ -798,7 +671,7 @@ impl Body for InstanceSession {
         fields
             .uint(1, self.id)
             .uint(2, self.instance_id)
-            .uint(3, self.service_account_id)
+            .bytes(3, &self.service_account.encoded())
             .uint(4, self.node_id)
             .int(5, self.created_at)
             .bytes(6, &self.key_hash);
@@ -863,67 +736,7 @@ impl Body for InstanceStatus {
     }
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct Secret {
-    pub(crate) id: u64,
-    pub(crate) name: String,
-    pub(crate) space_id: u64,
-    pub(crate) value_version: u64,
-    pub(crate) ciphertext: Vec<u8>,
-    pub(crate) nonce: Vec<u8>,
-    pub(crate) keyslot_id: u64,
-    pub(crate) updated_at: i64,
-    pub(crate) updated_by: u64,
-}
-
-impl Body for Secret {
-    const TYPE: EntityType = EntityType::Secret;
-
-    fn id(&self) -> u64 {
-        self.id
-    }
-
-    fn encode(&self, fields: &mut Fields<'_>) {
-        fields
-            .uint(1, self.id)
-            .text(2, &self.name)
-            .uint(3, self.space_id)
-            .uint(4, self.value_version)
-            .bytes(5, &self.ciphertext)
-            .bytes(6, &self.nonce)
-            .uint(7, self.keyslot_id)
-            .int(8, self.updated_at)
-            .uint(9, self.updated_by);
-    }
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct PlainValue {
-    pub(crate) id: u64,
-    pub(crate) name: String,
-    pub(crate) space_id: u64,
-    pub(crate) value: String,
-    pub(crate) updated_at: i64,
-}
-
-impl Body for PlainValue {
-    const TYPE: EntityType = EntityType::PlainValue;
-
-    fn id(&self) -> u64 {
-        self.id
-    }
-
-    fn encode(&self, fields: &mut Fields<'_>) {
-        fields
-            .uint(1, self.id)
-            .text(2, &self.name)
-            .uint(3, self.space_id)
-            .text(4, &self.value)
-            .int(5, self.updated_at);
-    }
-}
-
-pub(crate) use datamodel::entities::core::Asset;
+pub(crate) use datamodel::entities::core::{Asset, PlainValue, Secret};
 
 #[derive(Debug, Clone)]
 pub(crate) struct LogChunk {

@@ -6,8 +6,8 @@ use engine::{Caller, Identity, Permissions};
 pub struct Scope {
     permissions: Permissions,
     user: Option<u64>,
-    in_person: bool,
-    service: Option<u64>,
+    caller: Caller,
+    visible: BTreeSet<Source>,
     nodes: NodeAccessList,
     hosts: BTreeSet<String>,
 }
@@ -21,49 +21,86 @@ impl Forest {
 
     pub fn scope(&self, e: &Engine, identity: Identity, now: i64) -> Result<Scope> {
         let permissions = e.permissions(identity.caller, now)?;
-        let (user, service) = match identity.caller {
-            Caller::InstanceSession(_) => (None, Some(identity.principal_id)),
-            _ => (Some(identity.principal_id), None),
-        };
-        let rules: Vec<_> = self
-            .leaves(NODE_ACCESS_POLICY)
-            .filter_map(|v| match v {
-                C::NodeAccessPolicyWrapper(p) if !p.value.disabled => Some(&p.value),
-                _ => None,
-            })
-            .collect();
+        let user = (!matches!(identity.caller, Caller::InstanceSession(_)))
+            .then_some(identity.principal_id);
+        let mut visible = BTreeSet::new();
+        for id in e.live(CLUSTER_GRANT) {
+            let g = current_view::<ClusterGrant>(e, id)?;
+            if permissions.cluster_access(AuthzClusterAccessPermission::View)
+                || permissions.selects_cluster(&g)
+            {
+                visible.insert((CLUSTER_GRANT, id));
+                if let ClusterGrantTermsGrant::ClusterGrantTemplateId(t) =
+                    g.to_owned_record()?.terms.grant
+                {
+                    visible.insert((CLUSTER_GRANT_TEMPLATE, t));
+                }
+            }
+        }
+        for id in e.live(SPACE_GRANT) {
+            let g = current_view::<SpaceGrant>(e, id)?;
+            if permissions.space_access(AuthzSpaceAccessPermission::View, g.space_id().0)
+                || permissions.selects_space(&g)
+            {
+                visible.insert((SPACE_GRANT, id));
+                if let SpaceGrantTermsGrant::SpaceTemplateBinding(t) =
+                    g.to_owned_record()?.terms.grant
+                {
+                    visible.insert((SPACE_GRANT_TEMPLATE, t.template_id));
+                }
+            }
+        }
+        for id in e.live(SOURCE) {
+            let source = current::<datamodel::entities::core::Source>(e, id)?.value;
+            let can_use =
+                |space: SpaceNumber| permissions.source(AuthzSourcePermission::Use, space.0, id);
+            let allowed = match source.space_id {
+                Some(space) => {
+                    permissions.space_source(AuthzSpaceSourcePermission::View, space.0)
+                        || can_use(space)
+                }
+                None => {
+                    permissions.cluster_source(AuthzClusterSourcePermission::View)
+                        || source.available_to.into_iter().any(can_use)
+                }
+            };
+            if allowed {
+                visible.insert((SOURCE, id));
+            }
+        }
+        let policies = e
+            .indexes()
+            .laws
+            .access
+            .enabled_node_policies
+            .iter()
+            .map(|&id| current_view::<NodeAccessPolicy>(e, id))
+            .collect::<Result<Vec<_>>>()?;
         let spaces: Vec<_> = e
             .live(SPACE)
             .filter(|&s| permissions.views_deployments_in(s))
             .map(SpaceNumber)
             .collect();
-        let control = e.control()?.map(|record| record.statement);
+        let state = e.control().map(|control| &control.state);
         let mut nodes = NodeAccessList { items: Vec::new() };
-        for leaf in self.leaves(NODE) {
-            let C::NodeWrapper(node) = leaf else {
-                unreachable!()
-            };
-            let node_id = node.value.unredacted.id;
-            let run_deployment_spaces: Vec<_> = spaces
-                .iter()
-                .copied()
-                .filter(|&s| {
-                    rules
-                        .iter()
-                        .filter_map(|p| engine::run_decision(p, &node.value, s))
-                        .min()
-                        == Some(true)
-                })
-                .collect();
+        for node_id in e.live(NODE) {
+            let node = current_view::<Node>(e, node_id)?;
+            let node = node.unredacted();
+            let principal = state.and_then(|s| engine::control::node_principal(s, &node));
+            let mut run_deployment_spaces = Vec::new();
+            for &space in &spaces {
+                if engine::can_run(&node, space, policies.iter().map(|p| Ok(p.as_ref())))? {
+                    run_deployment_spaces.push(space);
+                }
+            }
             if !run_deployment_spaces.is_empty() || permissions.node(AuthzNodePermission::View) {
                 nodes.items.push(NodeAccess {
+                    principal_id: principal,
                     node_id,
-                    leader: control
-                        .as_ref()
-                        .is_some_and(|c| c.leader.node_id == node_id),
-                    standby: control
-                        .as_ref()
-                        .is_some_and(|c| c.standbys.iter().any(|s| s.node_id == node_id)),
+                    leader: state.is_some_and(|s| principal == Some(control::leader(s).id)),
+                    standby: state
+                        .zip(principal)
+                        .is_some_and(|(s, p)| control::standby_assignment(s, p).is_some()),
                     run_deployment_spaces,
                 });
             }
@@ -84,8 +121,8 @@ impl Forest {
         Ok(Scope {
             permissions,
             user,
-            in_person: matches!(identity.caller, Caller::UserSession(_)),
-            service,
+            caller: identity.caller,
+            visible,
             nodes,
             hosts,
         })
@@ -168,6 +205,11 @@ impl Scope {
         self.permissions.cluster(AuthzClusterPermission::View)
     }
 
+    fn user_handle(&self, id: u64) -> bool {
+        matches!(self.caller, Caller::UserSession(_))
+            && (self.user == Some(id) || self.permissions.is_cluster_admin())
+    }
+
     fn log_bytes(&self, size: u64) -> u64 {
         if self.cluster_view() { size } else { 0 }
     }
@@ -179,33 +221,50 @@ impl Scope {
             .is_ok()
     }
 
-    fn core(&self, path: &[u64], v: &C) -> bool {
+    fn core(&self, branch: &Branch, path: &[u64], v: &C) -> bool {
         let p = &self.permissions;
         let secrets = |s| p.secret(AuthzSecretPermission::View, Some(s));
         let plain_values = |s| p.plain_value(AuthzPlainValuePermission::View, s);
         match *path {
             [1, 1] | [1, 8 | 13, _] | [5, _] => p.cluster(AuthzClusterPermission::View),
             [1, 2, n] => self.node(n),
-            [1, 3, _] => p.network_policy(AuthzNetworkPolicyPermission::View),
-            [1, 4, _] => p.space_domain_policy(AuthzSpaceDomainPolicyPermission::View),
-            [1, 5, _] => p.node_access_policy(AuthzNodeAccessPolicyPermission::View),
-            [1, 6, _] => true,
-            [1, 7, _] => {
-                let C::AuthzGrantWrapper(grant) = v else {
+            [1, 4, _] => {
+                let C::DomainAllocationWrapper(a) = v else {
                     unreachable!()
                 };
-                let u = &grant.value.users;
-                p.access(AuthzAccessPermission::View)
-                    || self.user.is_some_and(|id| match u {
-                        AuthzGrantUsers::AuthzExactUsers(v) => v.users.contains(&id),
-                        AuthzGrantUsers::AuthzAllUsers(v) => !v.excluding.contains(&id),
-                        AuthzGrantUsers::AuthzExactServiceAccounts(_) => false,
-                    })
-                    || self.service.is_some_and(|id| {
-                        matches!(u, AuthzGrantUsers::AuthzExactServiceAccounts(v)
-                            if v.service_accounts.contains(&id))
-                    })
+                p.domain_allocation(AuthzDomainAllocationPermission::View)
+                    || p.deployment(
+                        AuthzDeploymentPermission::ManageIngress,
+                        a.value.space_id.0,
+                        None,
+                    )
             }
+            [1, 5, _] => p.node_access_policy(AuthzNodeAccessPolicyPermission::View),
+            [1, 6, id] => {
+                p.cluster_access(AuthzClusterAccessPermission::View)
+                    || self.visible.contains(&(CLUSTER_GRANT_TEMPLATE, id))
+            }
+            [1, 7, id] => self.visible.contains(&(CLUSTER_GRANT, id)),
+            [1, 16, id] => {
+                let C::SpaceGrantTemplateWrapper(t) = v else {
+                    unreachable!()
+                };
+                p.cluster_access(AuthzClusterAccessPermission::View)
+                    || self.visible.contains(&(SPACE_GRANT_TEMPLATE, id))
+                    || (t.value.builtin == SpaceTemplateBuiltin::SpaceAdmin
+                        && p.can_recover_space())
+            }
+            [1, 17, id, 1, _] | [2, _, 14, id, 1, _] => self.visible.contains(&(SOURCE, id)),
+            [2, s, 10, _] => p.network_policy(AuthzNetworkPolicyPermission::View, s),
+            [1, 18, id] => {
+                p.cluster_service_account(AuthzClusterServiceAccountPermission::View, Some(id))
+            }
+            [2, s, 11, id] => p.service_account(AuthzServiceAccountPermission::View, s, Some(id)),
+            [2, s, 12, id] => {
+                p.space_access(AuthzSpaceAccessPermission::View, s)
+                    || self.visible.contains(&(SPACE_GRANT_TEMPLATE, id))
+            }
+            [2, _, 13, id] => self.visible.contains(&(SPACE_GRANT, id)),
             // The shortened path hash groups leaves. Check access against
             // the exact hostname in each leaf.
             [1, 9, _, ..] => match v {
@@ -215,7 +274,6 @@ impl Scope {
             },
             [1, 10 | 11, _] => p.is_cluster_admin(),
             [1, 12, _] => p.node(AuthzNodePermission::View) && p.node(AuthzNodePermission::Enrol),
-            [1, 14, id] => p.service_account(AuthzServiceAccountPermission::View, Some(id)),
             [1, 15, ..] => p.secret(AuthzSecretPermission::View, None),
             [2, s, 1] => p.space_visible(s),
             [2, s, 2, d, ..] => p.deployment(AuthzDeploymentPermission::View, s, Some(d)),
@@ -230,14 +288,20 @@ impl Scope {
                 let d = ingress.value.deployment_id().unwrap();
                 p.deployment(AuthzDeploymentPermission::View, s, Some(d))
             }
-            [3, id] => {
-                let C::UserWrapper(u) = v else { unreachable!() };
+            [3 | 6, id] => {
+                let C::UserWrapper(u) = branch.core[&[3, id][..]].as_ref() else {
+                    unreachable!()
+                };
                 self.user == Some(id)
                     || (p.user(AuthzUserPermission::View)
                         && (u.value.unredacted.status == UserStatus::Active
                             || p.is_cluster_admin()))
             }
-            [4, user, ..] => self.in_person && self.user == Some(user),
+            [4, user, ..] if matches!(self.caller, Caller::UserSession(_)) => {
+                self.user == Some(user)
+            }
+            [4, user, 2, id] => self.user == Some(user) && self.caller == Caller::AgentSession(id),
+            [4, ..] => false,
             _ => unreachable!(),
         }
     }
@@ -285,19 +349,24 @@ impl Frame {
 
     fn add(&mut self, b: &Branch, previous: Option<(&Branch, &Scope)>, scope: &Scope) {
         for (path, value) in &b.core {
-            if scope.core(path, value)
+            if scope.core(b, path, value)
                 && !previous.is_some_and(|(old, s)| {
                     old.core.get(path) == Some(value)
-                        && s.core(path, value)
-                        && (!matches!(value.as_ref(), C::NodeWrapper(_))
-                            || scope.cluster_view() == s.cluster_view())
+                        && s.core(old, path, value)
+                        && match value.as_ref() {
+                            C::UserWrapper(u) => {
+                                let id = u.value.unredacted.id;
+                                scope.user_handle(id) == s.user_handle(id)
+                            }
+                            _ => true,
+                        }
                 })
             {
                 let mut visible = (**value).clone();
-                if let C::NodeWrapper(n) = &mut visible
-                    && !scope.cluster_view()
+                if let C::UserWrapper(u) = &mut visible
+                    && !scope.user_handle(u.value.unredacted.id)
                 {
-                    n.value.redacted.reported.key_material = None;
+                    u.value.redacted.web_authn_id.clear();
                 }
                 self.core.push(CoreStateChange {
                     path: path.clone(),
@@ -324,10 +393,8 @@ impl Frame {
     }
     fn remove(&mut self, b: &Branch, current: Option<&Branch>, old: &Scope, new: &Scope) {
         for (path, value) in &b.core {
-            if old.core(path, value)
-                && !current
-                    .and_then(|b| b.core.get(path))
-                    .is_some_and(|v| new.core(path, v))
+            if old.core(b, path, value)
+                && !current.is_some_and(|b| b.core.get(path).is_some_and(|v| new.core(b, path, v)))
             {
                 self.core.push(CoreStateChange {
                     path: path.clone(),
@@ -406,7 +473,16 @@ impl Forest {
         let mut frame = Frame::default();
         let keys: BTreeSet<_> = mutations
             .iter()
-            .map(|m| (m.entity_type, m.entity_id))
+            .map(|m| {
+                (
+                    if m.entity_type == USER_PROFILE {
+                        USER
+                    } else {
+                        m.entity_type
+                    },
+                    m.entity_id,
+                )
+            })
             .collect();
         for key in keys {
             // The account viewer groups both read sessions under their owner,

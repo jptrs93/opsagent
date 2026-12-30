@@ -1,14 +1,17 @@
-import {spawn} from 'node:child_process';
+import {accessEditor, startRule} from '../helpers/access.js';
+import {execFileSync, spawn} from 'node:child_process';
 import {Buffer} from 'node:buffer';
 import {once} from 'node:events';
 import {join} from 'node:path';
 import {createInterface} from 'node:readline';
 import {expect, test} from '@playwright/test';
 import {orderedCases} from '../cases/bootstrap-enroll-nixdocker.js';
+import {clusterAccountOption, removeClusterAccount} from '../cases/service-accounts.js';
 import {userInviteCases} from '../cases/user-invites.js';
 import {runCases} from '../cases/runner.js';
-import {APPROVED, collectAgentSession, requestAgentSession} from '../helpers/agentSession.js';
+import {ACTIVE, collectAgentSession, requestAgentSession} from '../helpers/agentSession.js';
 import {agentPython} from '../helpers/agentPython.js';
+import {credentialAttempts} from '../helpers/credentialRate.js';
 import {
   selectExplorerRow, createNodeInvite, acceptWaitingWorker, revokeNodeInvite, createContainerImageDeployment, uploadAsset,
   NETWORKING_VIRTUAL, expectDeploymentStopped, expectDeploymentConfigVersion, updateNixDockerDeployment, deleteDeployment,
@@ -47,7 +50,7 @@ test('self-hosted primary, browser WASM, durable resources and member tunnel', a
     scenario('virtual-authenticator-installed'),
     scenario('bootstrap'),
     scenario('passkey-login'),
-    scenario('password-login'),
+    scenario('phrase-login'),
     ...userInviteCases,
     scenario('service-account-created'),
     scenario('plain-value-created'),
@@ -75,19 +78,28 @@ test('self-hosted primary, browser WASM, durable resources and member tunnel', a
   });
   await test.step('invite, approve and connect a Rust worker', async () => {
     const label = 'e2e workers';
-    const link = await createNodeInvite(page, {label, handoff: false});
+    const {link, genesis} = await createNodeInvite(page, {label, handoff: false});
     const worker = spawn(join(process.env.OPD_BIN_DIR, 'opendeploy-node'), [
-      'worker', '--observe-only', '--data-dir', join(dir, 'worker'), '--cluster-addr', process.env.OPD_CLUSTER_ADDR,
+      'worker', '--observe-only', '--trusted-genesis', genesis, '--data-dir', join(dir, 'worker'), '--cluster-addr', process.env.OPD_CLUSTER_ADDR,
     ], {env: {...process.env, OPENDEPLOY_NODE_INVITE: link, OPENDEPLOY_UNDERLAY_ADDRESS: '127.0.0.1'},
       stdio: ['ignore', 'pipe', 'inherit']});
     const closed = once(worker, 'close');
     const lines = createInterface({input: worker.stdout})[Symbol.asyncIterator]();
     try {
       const {value} = await lines.next();
-      expect(value).toMatch(/^Worker identity /);
-      const machineID = value.slice('Worker identity '.length);
+      expect(value).toMatch(/^Worker identity \S+ signing key [0-9a-f]{64}$/);
+      const [machineID, , , signingKey] = value.slice('Worker identity '.length).split(' ');
       await acceptWaitingWorker(page, {machineID, workerName: 'worker-1', expectNoPending: true});
       await revokeNodeInvite(page, {label, expectedUses: 1, members: ['worker-1']});
+      // A member holds no custodial key until a decision of the root makes
+      // its key a principal with an entitlement. The command reads the
+      // inventory and submits the decision, which are two attempts.
+      await credentialAttempts(2);
+      execFileSync(join(process.env.OPD_BIN_DIR, 'opendeploy-node'), [
+        'root', 'propose', 'entitlement', '--url', process.env.OPD_BASE_URL.replace(/^http/, 'ws') + '/tunnel',
+        '--trusted-genesis', genesis, '--phrase-file', process.env.OPD_ROOT_PHRASE_FILE,
+        '--key', signingKey, '--all-spaces', '--ingress',
+      ], {stdio: ['ignore', 'inherit', 'inherit']});
       for (;;) {
         const line = await lines.next();
         expect(line.done, 'the member exited before its custody join').toBeFalsy();
@@ -109,14 +121,18 @@ test('self-hosted primary, browser WASM, durable resources and member tunnel', a
     await page.getByTestId('agent-link-label-input').fill('local-agent');
     await page.getByTestId('agent-link-max-uses-input').fill('1');
     await page.getByTestId('agent-link-create').click();
-    await expect(page.getByTestId('agent-link-url')).toContainText('/agent-instructions.txt?invite=ai_');
+    await expect(page.getByTestId('agent-link-url')).toContainText('/agent-instructions.txt#invite=ai_');
     const link = await page.getByTestId('agent-link-url').textContent();
-    await page.getByTestId('agent-link-done').click();
     await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
-    await page.getByTestId('agent-link-copy-url-1').click();
+    await page.getByTestId('agent-link-url-copy').click();
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(link);
-    await page.getByTestId('agent-link-copy-prompt-1').click();
+    await page.getByTestId('agent-link-prompt-copy').click();
     expect(await page.evaluate(() => navigator.clipboard.readText())).toContain(link);
+    await page.getByTestId('agent-link-done').click();
+    await page.getByTestId('agent-link-copy-1').click();
+    const another = await page.getByTestId('agent-link-url').textContent();
+    expect(another).not.toBe(link);
+    await page.getByTestId('agent-link-done').click();
     // A reload drops a signing key an earlier step may have enabled, which
     // would hide a passkey prompt here.
     await page.reload();
@@ -132,14 +148,15 @@ test('self-hosted primary, browser WASM, durable resources and member tunnel', a
       };
     });
     const origin = process.env.OPD_BASE_URL;
-    const request = await requestAgentSession(origin, new URL(link).searchParams.get('invite'));
+    const request = await requestAgentSession(origin, new URLSearchParams(new URL(link).hash.slice(1)).get('invite'));
     await page.locator('tr', {hasText: request.approvalCode}).getByRole('button', {name: 'Approve', exact: true}).click();
     await expect(page.getByText('Approved, not collected', {exact: true})).toBeVisible();
-    expect(await page.evaluate(() => window.passkeyPrompts)).toBe(0);
-    expect(await collectAgentSession(origin, request.pickupSecret)).toEqual({status: APPROVED, issued: true});
+    expect(await page.evaluate(() => window.passkeyPrompts)).toBe(1);
+    expect(await collectAgentSession(origin, request)).toBe(ACTIVE);
     await expect(page.getByText(/^Active until /)).toBeVisible();
+    await expect(page.getByTestId('agent-session-list').getByText(/^Agent #\d+$/)).toBeVisible();
     await expect(page.getByTestId('agent-link-status-1')).toHaveText('Used up');
-    await expect(page.getByTestId('agent-link-copy-url-1')).toHaveCount(0);
+    await expect(page.getByTestId('agent-link-copy-1')).toHaveCount(0);
     await page.getByRole('button', {name: 'Revoke the agent link local-agent'}).click();
     const confirm = page.getByTestId('agent-link-revoke-overlay');
     await confirm.getByRole('button', {name: 'Revoke', exact: true}).click();
@@ -151,10 +168,10 @@ test('self-hosted primary, browser WASM, durable resources and member tunnel', a
     await page.getByTestId('agent-link-label-input').fill('python-agent');
     await page.getByTestId('agent-link-max-uses-input').fill('1');
     await page.getByTestId('agent-link-create').click();
-    const link = new URL(await page.getByTestId('agent-link-url').textContent()).searchParams.get('invite');
+    const link = new URLSearchParams(new URL(await page.getByTestId('agent-link-url').textContent()).hash.slice(1)).get('invite');
     await page.getByTestId('agent-link-done').click();
-    // The primary is trusted, so it drops the key and the approval asks for no passkey.
-    const code = python('print(c.request(os.environ["OPD_LINK"], bytes([7]) * 32))', {OPD_LINK: link});
+    // The same tab can reuse the temporary signing key it just activated.
+    const code = python('print(c.request(os.environ["OPD_LINK"]))', {OPD_LINK: link});
     await page.evaluate(() => { window.passkeyPrompts = 0; });
     await page.locator('tr', {hasText: code}).getByRole('button', {name: 'Approve', exact: true}).click();
     await expect(page.getByText('Approved, not collected', {exact: true})).toBeVisible();
@@ -174,14 +191,33 @@ assert c.codec.field(tag, kind, message, True) == body, "the snapshot does not e
 state = od.State(c.schema)
 state.apply(message)
 print(c.session["kind"], sorted(e.value["operator"]["name"] for e in state.entities("Node").values()))
-`)).toBe("Agent ['primary', 'worker-1']");
+`)).toBe("Agent []");
+    // The administrator templates do not confer delegated access.
+    const delegate = async (space, ...rules) => {
+      await page.getByTestId('nav-users').click();
+      await page.getByRole('button', {name: 'Grant access to E2E Operator', exact: true}).click();
+      const editor = accessEditor(page);
+      if (space) await editor.getByLabel('Scope').selectOption({label: space});
+      for (const permissions of rules) {
+        const rule = await startRule(page, editor, ...permissions);
+        await rule.getByLabel(/Allow delegation/).check();
+      }
+      await editor.getByRole('button', {name: 'Create grant'}).click();
+      await expect(editor).toBeHidden();
+    };
+    await delegate(null, ['node.view'], ['cluster_service_account.run_as']);
+    expect(python(`
+c.resume()
+print(sorted(e.value["operator"]["name"] for e in c.state().entities("Node").values()))
+`)).toBe("['primary', 'worker-1']");
+    await delegate('global', ['deployment.view', 'deployment.write'], ['secret.view'], ['plain_value.view']);
   });
   await test.step('request a paired worker and reconciler upgrade for the offline member', async () => {
     await page.getByTestId('nav-cluster').click();
     await page.getByTestId('nodes-tab-nodes').click();
     await page.getByTestId('node-software-open').click();
     const dialog = page.getByTestId('node-software-dialog');
-    await expect(dialog.getByTestId('node-software-version')).toHaveValue('0.1.1');
+    await expect(dialog.getByTestId('node-software-version')).toHaveValue('0.1.1', {timeout: 15000});
     await expect(dialog.getByTestId('node-software-row-primary')).toHaveCount(1);
     await expect(dialog.getByTestId('node-software-select-worker-1')).toBeChecked();
     await dialog.getByTestId('node-software-submit').click();
@@ -194,7 +230,8 @@ print(c.session["kind"], sorted(e.value["operator"]["name"] for e in state.entit
     const deployment = {name: 'e2e-container', machine: 'worker-1'};
     const token = {type: 'secret', name: 'e2e.secret.message'};
     await createContainerImageDeployment(page, {
-      ...deployment, image: 'alpine:latest', running: false, networkingMode: NETWORKING_VIRTUAL,
+      ...deployment, image: 'alpine:latest', running: false, networkingMode: NETWORKING_VIRTUAL, connectsTo: ['own_space'],
+      serviceAccount: clusterAccountOption,
       env: {TOKEN: token, ALIAS: token, LABEL: {type: 'plainValue', name: 'e2e.config.message'}},
     });
     await expectDeploymentStopped(page, deployment);
@@ -255,6 +292,8 @@ print(c.session["kind"], sorted(e.value["operator"]["name"] for e in state.entit
 c.resume()
 find = lambda: next(e for e in c.state().entities("Deployment").values() if e.value["name"] == "${deployment.name}")
 d = find()
+spec = d.value["spec"]["ContainerSpec"]
+assert c.input_digest(spec["container"]["source"]) == spec["input_digest"]
 d.value["scheduling"]["restart_generation"] += 1
 try:
     c.update(d)
@@ -269,6 +308,7 @@ print(d.version, d.value["spec"]["ContainerSpec"]["container"]["runtime"]["overr
       await expectDeploymentConfigVersion(page, {...deployment, version: 3});
     });
     await deleteDeployment(page, deployment);
+    await removeClusterAccount(page);
   });
   await test.step('open metrics and logs', async () => {
     await page.getByTestId('nav-metrics').click();

@@ -1,11 +1,13 @@
 // @generated from datamodel/entities/core/custodial_key.dm. Do not edit.
 
-use super::{PositiveU64, SpaceNumber};
+use super::PositiveU64;
+
+use crate::generated::control;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CustodialKey {
     pub id: u64,
-    pub space_id: Option<SpaceNumber>,
+    pub scope: control::CustodyScopeId,
     pub epoch: PositiveU64,
     pub state: CustodialKeyState,
 }
@@ -16,7 +18,7 @@ pub enum CustodialKeyState {
     Established(Established),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Pending {}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

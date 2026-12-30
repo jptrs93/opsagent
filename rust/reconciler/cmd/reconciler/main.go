@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -134,11 +135,16 @@ func serve(ctx context.Context, in io.Reader, out io.Writer) error {
 		return errors.New("missing node identifier")
 	}
 	dec := json.NewDecoder(in)
-	cache, err := b.inputs(ctx, cfg.DataDir, dec)
+	keys, err := readKeys(dec)
+	if err != nil {
+		return err
+	}
+	cache, err := b.inputs(ctx, keys.Inputs, dec)
 	if err != nil {
 		return err
 	}
 	r := reconciler.Start(ctx, reconciler.Config{
+		WireGuardKey:     keys.WireGuard,
 		InputPersistence: cache,
 		NodeIdentifier:   identifier, DataDir: cfg.DataDir, GitCacheDir: cfg.GitCacheDir,
 		NetproxyStatePath: cfg.NetproxyStatePath,
@@ -158,6 +164,7 @@ func serve(ctx context.Context, in io.Reader, out io.Writer) error {
 		Assets: b, Secrets: b, PlainValues: b, GithubCredentials: b, AcmeWrites: b, Metrics: b,
 	})
 	var align func(apigen.ApiEndpoint, []apigen.InstanceState)
+	var unreachable []int32
 	for {
 		var f frame
 		if err := dec.Decode(&f); err != nil {
@@ -173,6 +180,12 @@ func serve(ctx context.Context, in io.Reader, out io.Writer) error {
 			d, api, err := desired(f.Data)
 			if err != nil {
 				return err
+			}
+			if !slices.Equal(d.Unreachable, unreachable) {
+				unreachable = d.Unreachable
+				if len(unreachable) > 0 {
+					slog.WarnContext(ctx, fmt.Sprintf("leaving out the peers whose underlay address is of another family than this node's nodes=%v", unreachable))
+				}
 			}
 			if align == nil {
 				align = core.SessionSockets(ctx, cfg.InstanceSessionsDir, d.NodeID, b)
@@ -194,9 +207,12 @@ func serve(ctx context.Context, in io.Reader, out io.Writer) error {
 			r.Apply(d)
 		case "disconnected":
 			r.Apply(apigen.DesiredState{SessionEnded: true})
-		case "evicted":
+		case "rebase", "evicted":
 			if align != nil {
 				align(apigen.ApiEndpoint{}, nil)
+			}
+			if f.Kind == "rebase" {
+				return r.Rebase(ctx)
 			}
 			r.Apply(apigen.DesiredState{Evicted: true})
 			return nil
@@ -213,14 +229,19 @@ func serveHost(ctx context.Context, in io.Reader, out io.Writer) error {
 	defer cancel()
 	b := &bridge{out: json.NewEncoder(out), pending: make(map[uint64]chan frame)}
 	cfg := ainit.StaticConfig
+	dec := json.NewDecoder(in)
+	keys, err := readKeys(dec)
+	if err != nil {
+		return err
+	}
 	h := reconciler.StartHost(ctx, reconciler.HostConfig{
 		DataDir: cfg.DataDir, UnderlayAddress: cfg.UnderlayAddress, UnderlayTarget: cfg.PrimaryClusterAddr,
+		WgPublicKey: apigen.WgPublicKey(keys.WireGuard.PublicKey()),
 		Facts:       func(facts apigen.NodeFacts) { b.push("facts", facts) },
 		Status:      func(status reconciler.HostStatus) { b.push("host_status", status) },
 		NodeMetrics: b,
 		Runtime:     installer.ReconcileRuntime,
 	})
-	dec := json.NewDecoder(in)
 	for {
 		var f frame
 		if err := dec.Decode(&f); err != nil {
@@ -282,19 +303,20 @@ func (b *bridge) OpenAsset(ctx context.Context, ref apigen.ValueRef) (io.ReadClo
 	return file, err
 }
 
+func (b *bridge) CheckSource(ctx context.Context, a githubcredentials.Assignment) error {
+	return b.call(ctx, "source_available", a, &struct{}{})
+}
+
 func (b *bridge) LoadCredentials(ctx context.Context) (*githubcredentials.GithubCredentials, error) {
-	var reply struct {
-		Token     string
-		ChangedAt int64
+	a, ok := githubcredentials.FromContext(ctx)
+	if !ok {
+		return nil, errors.New("source fetch without assignment")
 	}
-	if err := b.call(ctx, "github", nil, &reply); err != nil {
+	var reply githubcredentials.GithubCredentials
+	if err := b.call(ctx, "source_credential", a, &reply); err != nil {
 		return nil, err
 	}
-	creds := &githubcredentials.GithubCredentials{Token: reply.Token}
-	if reply.ChangedAt != 0 {
-		creds.ChangedAt = time.UnixMilli(reply.ChangedAt)
-	}
-	return creds, nil
+	return &reply, nil
 }
 
 func (b *bridge) CreateSession(ctx context.Context, req apigen.InstanceSession) (apigen.InstanceSessionGranted, error) {
@@ -304,6 +326,14 @@ func (b *bridge) CreateSession(ctx context.Context, req apigen.InstanceSession) 
 }
 
 func (b *bridge) Write(ctx context.Context, req *apigen.WriteRequest) (*apigen.OperationError, error) {
-	var ids []uint64
-	return nil, b.call(ctx, "acme", req.Mutations, &ids)
+	var reply struct {
+		Stale bool `json:"stale"`
+	}
+	if err := b.call(ctx, "acme", req.Mutations, &reply); err != nil {
+		return nil, err
+	}
+	if reply.Stale {
+		return &apigen.OperationError{Rejection: apigen.OperationRejection{Value: apigen.OperationRejectionValueOneof{Stale: &apigen.Stale{}}}}, nil
+	}
+	return nil, nil
 }

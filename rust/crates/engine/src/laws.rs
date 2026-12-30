@@ -1,11 +1,12 @@
 use crate::{
-    Deployments, Entity, Result,
+    Deployments, EntityView, Result,
     delta::Delta,
     references::References,
     staging::{Staged, Staging, update},
 };
 use crate::{Error, law};
 use datamodel::entities::core::*;
+use datamodel::views::core::NodeReportedUnderlayAddressView;
 use std::collections::{BTreeSet, HashMap};
 
 mod access;
@@ -16,7 +17,7 @@ pub use files::{AssetEntry, Files, VaultEntry};
 pub use reports::Reports;
 
 // Sort epochs within a scope, with the record ID as the lookup result.
-type KeyEpoch = (Option<SpaceNumber>, u64, u64);
+type KeyEpoch = (datamodel::custody::Scope, u64, u64);
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct LawIndexes {
@@ -32,6 +33,9 @@ pub struct LawIndexes {
     membership: Staged<((bool, u64), bool)>,
     pub(crate) custody_keys: BTreeSet<KeyEpoch>,
     key_changes: Staged<(KeyEpoch, bool)>,
+    // For a fixed key one point determines the other. Retirements never
+    // release this claim, even when a holder rejoins under the same head.
+    pub(crate) pair_points: BTreeSet<(u64, [u8; 32])>,
 }
 
 impl LawIndexes {
@@ -41,25 +45,25 @@ impl LawIndexes {
 
     // Both live validation and MatDB use the same key extraction. Only the
     // MatDB callback installs entries. It starts with empty staging buffers.
-    pub(crate) fn stage_mutation(&mut self, v: &Entity, add: bool) {
-        if let Entity::Node(node) = v
+    pub(crate) fn stage_mutation(&mut self, v: &EntityView, add: bool) {
+        if let EntityView::Node(node) = v
             && matches!(
-                node.unredacted.status,
+                node.unredacted().status(),
                 NodeLifecycleStatus::MemberActive | NodeLifecycleStatus::MemberDraining
             )
         {
             let v6 = matches!(
-                node.unredacted.reported.underlay_address,
-                NodeReportedUnderlayAddress::IPv6Address(_)
+                node.unredacted().reported().underlay_address(),
+                NodeReportedUnderlayAddressView::IPv6Address(_)
             );
             self.membership
                 .entries
-                .push(((v6, node.unredacted.id), add));
+                .push(((v6, node.unredacted().id()), add));
         }
-        if let Entity::CustodialKey(k) = v {
+        if let EntityView::CustodialKey(k) = v {
             self.key_changes
                 .entries
-                .push(((k.space_id, k.epoch.0, k.id), add));
+                .push(((k.as_ref().scope().into(), k.epoch().0, k.id()), add));
         }
         self.permissions.stage(v, add);
         self.names.stage_mutation(v, add);
@@ -70,8 +74,8 @@ impl LawIndexes {
         self.references.stage_mutation(v, add);
     }
 
-    pub(crate) fn underlay_fits(&self, address: &NodeReportedUnderlayAddress) -> bool {
-        let other = matches!(address, NodeReportedUnderlayAddress::IPv4Address(_));
+    pub(crate) fn underlay_fits(&self, address: &NodeReportedUnderlayAddressView<'_>) -> bool {
+        let other = matches!(address, NodeReportedUnderlayAddressView::IPv4Address(_));
         self.membership
             .range(&self.members, (other, 0)..=(other, u64::MAX))
             .next()
@@ -140,7 +144,11 @@ impl LawIndexes {
 pub struct Names {
     pub spaces: HashMap<Label, u64>,
     pub nodes: HashMap<Label, u64>,
-    pub node_identifiers: HashMap<String, u64>,
+    routes: HashMap<u32, u64>,
+    inventories: HashMap<u32, u64>,
+    pub tls_keys: HashMap<[u8; 32], u64>,
+    pub member_wg_keys: HashMap<[u8; 32], u64>,
+    pub member_keys: HashMap<Vec<u8>, u64>,
     pub profiles: HashMap<Label, u64>,
     pub resets: HashMap<String, u64>,
     pub ingresses: HashMap<Hostname, u64>,
@@ -152,7 +160,11 @@ pub struct Names {
 enum NameKey {
     Space(Label),
     Node(Label),
-    Identifier(String),
+    Connectivity(u32),
+    Inventory(u32),
+    TlsKey([u8; 32]),
+    WgKey([u8; 32]),
+    MemberKey(Vec<u8>),
     Profile(Label),
     Reset(String),
     Ingress(Hostname),
@@ -160,29 +172,43 @@ enum NameKey {
 }
 
 impl Names {
-    fn stage_mutation(&mut self, v: &Entity, add: bool) {
+    fn stage_mutation(&mut self, v: &EntityView, add: bool) {
         let owner = add.then(|| v.id());
         let mut stage = |key| self.staged.entries.push((key, owner));
         match v {
-            Entity::Space(s) => stage(NameKey::Space(s.name.clone())),
-            Entity::Node(n) => {
-                stage(NameKey::Node(n.unredacted.operator.name.clone()));
-                stage(NameKey::Identifier(
-                    n.unredacted.reported.identifier.clone(),
-                ));
+            EntityView::Space(s) => stage(NameKey::Space(Label(s.name().to_owned()))),
+            EntityView::ParticipantConnectivity(v) => {
+                stage(NameKey::Connectivity(v.principal_id()))
             }
-            Entity::NodeProfile(p) => stage(NameKey::Profile(p.redacted.name.clone())),
-            Entity::NixStoreGeneration(r) => stage(NameKey::Reset(r.repo.0.clone())),
-            Entity::Ingress(i) => stage(NameKey::Ingress(i.hostname.clone())),
-            Entity::AcmeIssuanceAttempt(a)
+            EntityView::PrincipalInventory(v) => {
+                stage(NameKey::Inventory(v.unredacted().principal_id()));
+            }
+            EntityView::Node(n) => {
+                let n = n.unredacted();
+                stage(NameKey::Node(Label(n.operator().name().to_owned())));
+                stage(NameKey::TlsKey(n.reported().tls_key_fingerprint()));
                 if matches!(
-                    a.state,
+                    n.status(),
+                    NodeLifecycleStatus::MemberActive | NodeLifecycleStatus::MemberDraining
+                ) {
+                    stage(NameKey::WgKey(n.reported().wg_public_key()));
+                    stage(NameKey::MemberKey(n.signing_key().public_key().to_vec()));
+                }
+            }
+            EntityView::NodeProfile(p) => {
+                stage(NameKey::Profile(Label(p.redacted().name().to_owned())))
+            }
+            EntityView::NixStoreGeneration(r) => stage(NameKey::Reset(r.repo().to_owned())),
+            EntityView::Ingress(i) => stage(NameKey::Ingress(Hostname(i.hostname().to_owned()))),
+            EntityView::AcmeIssuanceAttempt(a)
+                if matches!(
+                    a.state(),
                     AcmeIssuanceState::Requested
                         | AcmeIssuanceState::ChallengePosted
                         | AcmeIssuanceState::ChallengeReady
                 ) =>
             {
-                stage(NameKey::Issuance(a.hostname.clone()))
+                stage(NameKey::Issuance(Hostname(a.hostname().to_owned())))
             }
             _ => {}
         }
@@ -220,11 +246,30 @@ impl Names {
         })
     }
 
-    pub(crate) fn node_identifier(&self, identifier: &str) -> Option<u64> {
-        self.staged
-            .get(&NameKey::Identifier(identifier.to_owned()), || {
-                self.node_identifiers.get(identifier).copied()
-            })
+    pub(crate) fn connectivity(&self, principal: u32) -> Option<u64> {
+        self.staged.get(&NameKey::Connectivity(principal), || {
+            self.routes.get(&principal).copied()
+        })
+    }
+
+    pub(crate) fn inventory(&self, principal: u32) -> Option<u64> {
+        self.staged.get(&NameKey::Inventory(principal), || {
+            self.inventories.get(&principal).copied()
+        })
+    }
+
+    pub fn principal(
+        &self,
+        state: &datamodel::control::ControlState,
+        principal: u32,
+    ) -> Option<u64> {
+        let key = &::control::principal(state, principal)?
+            .keys
+            .signing_key
+            .public_key;
+        self.staged.get(&NameKey::MemberKey(key.clone()), || {
+            self.member_keys.get(key).copied()
+        })
     }
 
     pub(crate) fn check_unique(&self) -> Result<()> {
@@ -232,7 +277,11 @@ impl Names {
             |key| match key {
                 NameKey::Space(k) => self.spaces.get(k).copied(),
                 NameKey::Node(k) => self.nodes.get(k).copied(),
-                NameKey::Identifier(k) => self.node_identifiers.get(k).copied(),
+                NameKey::Connectivity(k) => self.routes.get(k).copied(),
+                NameKey::Inventory(k) => self.inventories.get(k).copied(),
+                NameKey::TlsKey(k) => self.tls_keys.get(k).copied(),
+                NameKey::WgKey(k) => self.member_wg_keys.get(k).copied(),
+                NameKey::MemberKey(k) => self.member_keys.get(k).copied(),
                 NameKey::Profile(k) => self.profiles.get(k).copied(),
                 NameKey::Reset(k) => self.resets.get(k).copied(),
                 NameKey::Ingress(k) => self.ingresses.get(k).copied(),
@@ -242,7 +291,11 @@ impl Names {
                 Error::Law(match key {
                     NameKey::Space(_) => &law::SPACE_SPACE_NAME,
                     NameKey::Node(_) => &law::NODE_NODE_NAME,
-                    NameKey::Identifier(_) => &law::NODE_NODE_IDENTIFIER,
+                    NameKey::Connectivity(_) => &law::PARTICIPANT_CONNECTIVITY_ONE_PER_PRINCIPAL,
+                    NameKey::Inventory(_) => &law::PRINCIPAL_INVENTORY_ONE_PER_PRINCIPAL,
+                    NameKey::TlsKey(_) => &law::NODE_TLS_KEY,
+                    NameKey::WgKey(_) => &law::NODE_MEMBER_WG_PUBLIC_KEY,
+                    NameKey::MemberKey(_) => &law::NODE_ONE_NODE_PER_PRINCIPAL,
                     NameKey::Profile(_) => &law::NODE_PROFILE_NODE_PROFILE_NAME,
                     NameKey::Reset(_) => &law::NIX_STORE_GENERATION_NIX_STORE_GENERATION_REPO,
                     NameKey::Ingress(_) => &law::INGRESS_HOSTNAME_UNIQUE,
@@ -257,7 +310,11 @@ impl Names {
             match k {
                 NameKey::Space(k) => update(&mut self.spaces, k, v),
                 NameKey::Node(k) => update(&mut self.nodes, k, v),
-                NameKey::Identifier(k) => update(&mut self.node_identifiers, k, v),
+                NameKey::Connectivity(k) => update(&mut self.routes, k, v),
+                NameKey::Inventory(k) => update(&mut self.inventories, k, v),
+                NameKey::TlsKey(k) => update(&mut self.tls_keys, k, v),
+                NameKey::WgKey(k) => update(&mut self.member_wg_keys, k, v),
+                NameKey::MemberKey(k) => update(&mut self.member_keys, k, v),
                 NameKey::Profile(k) => update(&mut self.profiles, k, v),
                 NameKey::Reset(k) => update(&mut self.resets, k, v),
                 NameKey::Ingress(k) => update(&mut self.ingresses, k, v),

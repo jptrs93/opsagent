@@ -1,7 +1,7 @@
 import {expect} from '@playwright/test';
 
 // Numeric tags from datamodel/protocols/client. Capture only the envelope and
-// message tag. Passwords, tickets and entity values stay out of test diagnostics.
+// message tag. Credentials, tickets and entity values stay out of test diagnostics.
 export const op = {
   write: 0x1001c,
   resetNixStore: 0x10021,

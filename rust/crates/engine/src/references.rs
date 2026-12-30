@@ -1,252 +1,257 @@
-use datamodel::{entities::core::*, partitions::unredacted as public};
-
-use crate::{
-    Entity, deployments,
-    permissions::{
-        Spaces,
-        grants::{Scope, template_scopes},
-        rule_spaces,
-    },
-    series::*,
+use datamodel::{
+    entities::core::*,
+    views::{Items, core::*, redacted as hidden, unredacted as visible},
 };
+
+use crate::{EntityView, deployments, permissions::Spaces, series::*};
 
 /// A single reverse walk supports deletion and rechecking dependants
 /// after a move, policy edit, node transition or change of user status.
-pub(crate) fn references(value: &Entity, mut add: impl FnMut((u32, u64))) {
+pub(crate) fn references(value: &EntityView, mut add: impl FnMut((u32, u64))) {
     match value {
-        Entity::Ingress(i) => {
-            if let Some(id) = i.deployment_id() {
+        EntityView::Ingress(i) => {
+            if let Some(id) = i.as_ref().deployment_id() {
                 add((DEPLOYMENT, id));
             }
-            crate::ingress_pins(i, |s, id, _| add((s, id)));
+            crate::ingress::ingress_pins(&i.as_ref(), |s, id, _| add((s, id)));
         }
-        Entity::Deployment(d) => deployment(&d.unredacted, add),
-        Entity::Instance(i) => {
-            add((NODE, i.node_id));
-            add((DEPLOYMENT, i.deployment.deployment_id));
-        }
-        Entity::Node(n) => {
-            if let Some(r) = n.unredacted.profile_reference() {
-                add((NODE_PROFILE, r.profile_id));
+        EntityView::Source(s) => {
+            if let Some(space) = s.space_id() {
+                add((SPACE, space.0));
             }
-            if let Some(id) = n.unredacted.invite {
+            for space in s.available_to() {
+                add((SPACE, space.0));
+            }
+            if let Some(pin) = s.credential() {
+                add((SECRET, pin.secret_id()));
+            }
+        }
+        EntityView::Deployment(d) => deployment(&d.unredacted(), add),
+        EntityView::Instance(i) => {
+            add((NODE, i.node_id()));
+            add((DEPLOYMENT, i.deployment().deployment_id()));
+        }
+        EntityView::Node(n) => {
+            if let Some(r) = n.unredacted().profile_reference() {
+                add((NODE_PROFILE, r.profile_id()));
+            }
+            if let Some(id) = n.unredacted().invite() {
                 add((NODE_INVITE, id));
             }
         }
-        Entity::NetworkPolicy(p) => {
-            for peer in [&p.source.target, &p.destination.target] {
-                match peer {
-                    NetworkPolicyPeerTarget::SpacePeer(s) => add((SPACE, s.space_id.0)),
-                    NetworkPolicyPeerTarget::DeploymentPeer(d) => {
-                        add((DEPLOYMENT, d.deployment_id))
-                    }
+        EntityView::NetworkPolicy(p) => {
+            add((SPACE, p.space_id().0));
+            match p.destination().target() {
+                NetworkPolicyPeerTargetView::SpacePeer(s) => add((SPACE, s.space_id().0)),
+                NetworkPolicyPeerTargetView::DeploymentPeer(d) => {
+                    add((DEPLOYMENT, d.deployment_id()))
                 }
             }
         }
-        Entity::Secret(v) => {
-            if let Some(space) = v.unredacted.space_id {
-                file(space, VAULT_DIRECTORY, v.unredacted.directory_id, add)
+        EntityView::Secret(v) => {
+            if let Some(space) = v.unredacted().space_id() {
+                add((SPACE, space.0));
             }
         }
-        Entity::PlainValue(v) => file(
-            v.unredacted.space_id,
-            VAULT_DIRECTORY,
-            v.unredacted.directory_id,
-            add,
-        ),
-        Entity::VaultDirectory(d) => file(
-            d.unredacted.space_id,
-            VAULT_DIRECTORY,
-            d.unredacted.parent_id,
-            add,
-        ),
-        Entity::Asset(v) => {
-            file(
-                v.unredacted.space_id,
-                ASSET_DIRECTORY,
-                v.unredacted.directory_id,
-                &mut add,
-            );
-            add((ASSET_CONTENT, v.unredacted.content_id));
+        EntityView::PlainValue(v) => add((SPACE, v.unredacted().space_id().0)),
+        EntityView::SecretPlacement(v) => {
+            if let Some(space) = v.unredacted().space_id() {
+                file(space, VAULT_DIRECTORY, v.unredacted().directory_id(), add)
+            }
         }
-        Entity::AssetDirectory(d) => file(
-            d.unredacted.space_id,
+        EntityView::PlainValuePlacement(v) => file(
+            v.unredacted().space_id(),
+            VAULT_DIRECTORY,
+            v.unredacted().directory_id(),
+            add,
+        ),
+        EntityView::VaultDirectory(d) => file(
+            d.unredacted().space_id(),
+            VAULT_DIRECTORY,
+            d.unredacted().parent_id(),
+            add,
+        ),
+        EntityView::Asset(v) => {
+            add((SPACE, v.space_id().0));
+            add((ASSET_CONTENT, v.content_id()));
+        }
+        EntityView::AssetPlacement(v) => file(
+            v.unredacted().space_id(),
             ASSET_DIRECTORY,
-            d.unredacted.parent_id,
+            v.unredacted().directory_id(),
             add,
         ),
-        Entity::NodeAccessPolicy(p) => {
-            match &p.nodes {
-                NodeAccessPolicyNodes::ExactNodes(v) => ids(NODE, &v.nodes, &mut add),
-                NodeAccessPolicyNodes::AllNodes(v) => ids(NODE, &v.excluding, &mut add),
+        EntityView::AssetDirectory(d) => file(
+            d.unredacted().space_id(),
+            ASSET_DIRECTORY,
+            d.unredacted().parent_id(),
+            add,
+        ),
+        EntityView::NodeAccessPolicy(p) => {
+            match p.nodes() {
+                NodeAccessPolicyNodesView::ExactNodes(v) => ids(NODE, v.nodes(), &mut add),
+                NodeAccessPolicyNodesView::AllNodes(v) => ids(NODE, v.excluding(), &mut add),
             }
-            spaces((&p.rule.selector.spaces).into(), &mut add);
+            spaces(p.rule().selector().spaces().into(), &mut add);
         }
-        Entity::SpaceDomainPolicy(p) => spaces((&p.rule.selector.spaces).into(), &mut add),
-        Entity::AuthzGrant(g) => {
-            match &g.users {
-                AuthzGrantUsers::AuthzExactUsers(v) => ids(USER, &v.users, &mut add),
-                AuthzGrantUsers::AuthzAllUsers(v) => ids(USER, &v.excluding, &mut add),
-                AuthzGrantUsers::AuthzExactServiceAccounts(v) => {
-                    ids(SERVICE_ACCOUNT, &v.service_accounts, &mut add)
+        EntityView::DomainAllocation(p) => add((SPACE, p.space_id().0)),
+        EntityView::SpaceServiceAccount(a) => add((SPACE, a.space_id().0)),
+        EntityView::ClusterGrant(g) => {
+            match g.subjects() {
+                ClusterGrantSubjectsView::AuthzExactUsers(v) => ids(USER, v.users(), &mut add),
+                ClusterGrantSubjectsView::AuthzAllUsers(v) => ids(USER, v.excluding(), &mut add),
+                ClusterGrantSubjectsView::AuthzExactClusterServiceAccounts(v) => {
+                    ids(CLUSTER_SERVICE_ACCOUNT, v.service_accounts(), &mut add)
                 }
             }
-            match &g.grant {
-                AuthzGrantGrant::AuthzRules(r) => rules(r, &mut add),
-                AuthzGrantGrant::AuthzTemplateGrant(t) => binding(t, &mut add),
-            }
+            cluster_terms(g.terms(), &mut add);
         }
-        Entity::AuthzGrantTemplate(t) => {
-            for rule in &t.spec.rules {
-                let scopes = template_scopes(&rule.kind);
-                if let Some(Scope::Fixed(s)) = scopes.spaces {
-                    spaces(Spaces::Listed(&s.values), &mut add);
+        EntityView::ClusterGrantTemplate(t) => cluster_rules(t.spec(), &mut add),
+        EntityView::SpaceGrant(g) => {
+            add((SPACE, g.space_id().0));
+            match g.subjects() {
+                SpaceGrantSubjectsView::AuthzExactUsers(v) => ids(USER, v.users(), &mut add),
+                SpaceGrantSubjectsView::AuthzAllUsers(v) => ids(USER, v.excluding(), &mut add),
+                SpaceGrantSubjectsView::AuthzExactClusterServiceAccounts(v) => {
+                    ids(CLUSTER_SERVICE_ACCOUNT, v.service_accounts(), &mut add)
                 }
-                if let Some(d) = scopes.deployments {
-                    ids(DEPLOYMENT, &d.values, &mut add);
-                }
-                if let Some(Scope::Fixed(a)) = scopes.service_accounts {
-                    ids(SERVICE_ACCOUNT, &a.values, &mut add);
+                SpaceGrantSubjectsView::AuthzExactServiceAccounts(v) => {
+                    ids(SPACE_SERVICE_ACCOUNT, v.service_accounts(), &mut add)
                 }
             }
+            space_terms(g.terms(), &mut add);
         }
-        Entity::UserInvite(v) => invite(&v.unredacted, add),
-        Entity::User(u) => {
-            if let Some(i) = u.unredacted.invite {
+        EntityView::SpaceGrantTemplate(t) => {
+            if let Some(space) = t.space_id() {
+                add((SPACE, space.0));
+            }
+            space_rules(t.spec(), &mut add);
+        }
+        EntityView::UserInvite(v) => invite(&v.unredacted(), add),
+        EntityView::UserProfile(p) => add((USER, p.unredacted().user_id())),
+        EntityView::User(u) => {
+            if let Some(i) = u.unredacted().invite() {
                 add((USER_INVITE, i));
             }
         }
-        Entity::AgentSession(v) => {
-            add((USER, v.unredacted.user_id));
-            if let Some(i) = v.unredacted.invite {
+        EntityView::AgentSession(v) => {
+            add((USER, v.unredacted().user_id()));
+            if let Some(id) = v.unredacted().signing_key_id() {
+                add((AGENT_SIGNING_KEY, id));
+            }
+            if let Some(i) = v.unredacted().invite() {
                 add((AGENT_INVITE, i));
             }
         }
-        Entity::UserKey(v) => add((USER, v.user_id)),
-        Entity::UserSigningKey(v) => {
-            add((USER, v.user_id));
-            add((USER_KEY, v.user_key_id));
+        EntityView::UserKey(v) => add((USER, v.user_id())),
+        EntityView::UserSigningKey(v) => {
+            add((USER, v.user_id()));
+            add((USER_KEY, v.user_key_id()));
         }
-        Entity::NodeInviteKey(k) => {
-            add((NODE_INVITE, k.invite_id));
-            add((USER_SIGNING_KEY, k.issuer_signing_key_id));
+        EntityView::AgentSessionInviteKey(k) => {
+            add((AGENT_INVITE, k.invite_id()));
+            add((USER_SIGNING_KEY, k.issuer_signing_key_id()));
         }
-        Entity::UserInviteKey(k) => {
-            add((USER_INVITE, k.invite_id));
-            add((USER_SIGNING_KEY, k.issuer_signing_key_id));
+        EntityView::NodeInviteKey(k) => {
+            add((NODE_INVITE, k.invite_id()));
+            add((USER_SIGNING_KEY, k.issuer_signing_key_id()));
         }
-        Entity::UserRecoveryKey(k) => {
-            add((USER_RECOVERY, k.recovery_id));
-            add((USER_SIGNING_KEY, k.issuer_signing_key_id));
-            add((USER, k.target_user_id));
+        EntityView::UserInviteKey(k) => {
+            add((USER_INVITE, k.invite_id()));
+            add((USER_SIGNING_KEY, k.issuer_signing_key_id()));
         }
-        Entity::AgentSigningKey(v) => {
-            add((USER, v.user_id));
-            add((USER_KEY, v.user_key_id));
+        EntityView::UserRecoveryKey(k) => {
+            add((USER_RECOVERY, k.recovery_id()));
+            add((USER_SIGNING_KEY, k.issuer_signing_key_id()));
+            add((USER, k.target_user_id()));
         }
-        Entity::UserSession(v) => add((USER, v.unredacted.user_id)),
-        Entity::UserRecovery(v) => add((USER, v.unredacted.user_id)),
-        Entity::AgentSessionInvite(v) => add((USER, v.unredacted.user_id)),
-        Entity::InstanceStatus(v) => add((INSTANCE, v.unredacted.instance_id)),
-        Entity::NodeObservedStatus(v) => add((NODE, v.unredacted.node_id)),
-        Entity::NodeReportedStatus(v) => add((NODE, v.unredacted.node_id)),
-        Entity::SecretKeyslot(v) => match &v.unredacted.recipient {
-            datamodel::partitions::unredacted::SecretKeyslotRecipient::Machine(m) => {
-                add((NODE, m.node_id))
-            }
-            datamodel::partitions::unredacted::SecretKeyslotRecipient::Recovery(r) => {
-                add((ROOT_KEY, r.root_key_id))
-            }
-        },
-        Entity::ControlRecord(_) | Entity::CustodianContribution(_) | Entity::CustodialKey(_) => {}
-        Entity::CustodialKeyRecovery(v) => {
-            add((CUSTODIAL_KEY, v.unredacted.key_id));
-            add((ROOT_KEY, v.unredacted.root_key_id));
-        }
-        Entity::CustodianPair(v) => {
-            add((CUSTODIAL_KEY, v.key_id));
-            add((CUSTODY_ASSIGNMENT, v.assignment_id));
-        }
-        Entity::CustodyAssignment(v) => {
-            match v.holder {
-                CustodyAssignmentHolder::NodeId(id) => add((NODE, id)),
-                CustodyAssignmentHolder::UserId(id) => add((USER, id)),
-            }
-            if let CustodyAssignmentSpaces::ExactSpaces(s) = &v.spaces {
-                for id in &s.ids {
-                    add((SPACE, id.0));
-                }
+        EntityView::AgentSigningKey(v) => {
+            add((USER, v.user_id()));
+            if let Some(id) = v.user_key_id() {
+                add((USER_KEY, id));
             }
         }
-        Entity::LogChunk(v) => add((NODE, v.unredacted.node_id)),
-        Entity::DeploymentMetricsChunk(v) => add((NODE, v.unredacted.node_id)),
-        Entity::NodeMetricsChunk(v) => add((NODE, v.unredacted.node_id)),
-        Entity::AcmeIssuanceAttempt(a) => {
-            add((NODE, a.initiator));
-            for &n in &a.answering_nodes {
+        EntityView::UserSession(v) => add((USER, v.unredacted().user_id())),
+        EntityView::UserRecovery(v) => add((USER, v.user_id())),
+        EntityView::AgentSessionInvite(v) => add((USER, v.unredacted().user_id())),
+        EntityView::InstanceStatus(v) => add((INSTANCE, v.unredacted().instance_id())),
+        EntityView::NodeObservedStatus(v) => add((NODE, v.unredacted().node_id())),
+        EntityView::NodeReportedStatus(v) => add((NODE, v.unredacted().node_id())),
+        EntityView::GuardKeyRecovery(v) => add((GUARD_KEY, v.unredacted().guard_key_id())),
+        EntityView::ParticipantConnectivity(_)
+        | EntityView::PrincipalInventory(_)
+        | EntityView::ClusterServiceAccount(_)
+        | EntityView::ControlWrite(_)
+        | EntityView::CustodianContribution(_)
+        | EntityView::CustodialKey(_) => {}
+        EntityView::CustodialKeyRecovery(v) => {
+            add((CUSTODIAL_KEY, v.unredacted().key_id()));
+        }
+        EntityView::CustodianPair(v) => add((CUSTODIAL_KEY, v.key_id())),
+        EntityView::LogChunk(v) => add((NODE, v.unredacted().node_id())),
+        EntityView::DeploymentMetricsChunk(v) => add((NODE, v.unredacted().node_id())),
+        EntityView::NodeMetricsChunk(v) => add((NODE, v.unredacted().node_id())),
+        EntityView::AcmeIssuanceAttempt(a) => {
+            add((NODE, a.initiator()));
+            for n in a.answering_nodes() {
                 add((NODE, n));
             }
-            for r in &a.ready_reports {
-                add((NODE, r.node));
+            for r in a.ready_reports() {
+                add((NODE, r.node()));
             }
-            if let Some(c) = &a.certificate {
-                add((SECRET, c.secret.secret_id));
+            if let Some(c) = a.certificate() {
+                add((SECRET, c.secret().secret_id()));
             }
         }
-        Entity::SystemConfig(v) => settings(v, |s, id, _| add((s, id))),
-        Entity::Space(_)
-        | Entity::NixStoreGeneration(_)
-        | Entity::NodeProfile(_)
-        | Entity::ServiceAccount(_)
-        | Entity::RootKey(_)
-        | Entity::NodeInvite(_)
-        | Entity::AssetContent(_)
-        | Entity::InstanceSession(_) => {}
+        EntityView::SystemConfig(v) => settings(v, |s, id, _| add((s, id))),
+        EntityView::Space(_)
+        | EntityView::NixStoreGeneration(_)
+        | EntityView::NodeProfile(_)
+        | EntityView::GuardKey(_)
+        | EntityView::NodeInvite(_)
+        | EntityView::AssetContent(_)
+        | EntityView::InstanceSession(_) => {}
     }
 }
 
-pub(crate) fn invite(v: &public::UserInvite, mut add: impl FnMut((u32, u64))) {
-    for g in &v.grants {
-        match g {
-            UserInviteGrants::AuthzRules(r) => rules(r, &mut add),
-            UserInviteGrants::AuthzTemplateGrant(t) => binding(t, &mut add),
+pub(crate) fn invite(v: &visible::UserInviteView<&[u8]>, mut add: impl FnMut((u32, u64))) {
+    for g in v.grants() {
+        match g.suggestion() {
+            SuggestedGrantSuggestionView::ClusterGrantTerms(t) => cluster_terms(t, &mut add),
+            SuggestedGrantSuggestionView::SuggestedSpaceGrant(t) => {
+                add((SPACE, t.space_id().0));
+                space_terms(t.terms(), &mut add);
+            }
         }
     }
 }
 
-pub(crate) fn deployment(d: &public::Deployment, mut add: impl FnMut((u32, u64))) {
-    add((SPACE, d.space_id.0));
-    add((NODE, deployments::host(d)));
-    if let Some(account) = d.spec.as_container().service_account {
-        add((SERVICE_ACCOUNT, account));
+pub(crate) fn deployment(d: &visible::DeploymentView<&[u8]>, mut add: impl FnMut((u32, u64))) {
+    add((SPACE, d.space_id().0));
+    add((SOURCE, d.spec().as_container().source_ref().source_id()));
+    if let Some(n) = deployments::node(d) {
+        add((NODE, n));
     }
-    for a in &d.dependencies.addresses {
-        add((SPACE, a.space_id.0));
-        add((DEPLOYMENT, a.deployment_id));
+    if let Some(account) = d.spec().as_container().service_account() {
+        add(account.entity_key());
     }
-    for m in &d.dependencies.volumes {
-        add((DEPLOYMENT, m.deployment_id));
+    for m in d.dependencies().volumes() {
+        add((DEPLOYMENT, m.deployment_id()));
     }
-    deployments::pins(&d.dependencies, |s, id, _| add((s, id)));
+    deployments::pins(d.dependencies(), |s, id, _| add((s, id)));
 }
 
 pub(crate) fn visible_settings(
-    c: &public::SystemConfig,
+    c: &visible::SystemConfigView<&[u8]>,
     mut pin: impl FnMut(u32, u64, PositiveU32),
 ) {
-    let s = &c.settings;
-    if let Some(r) = &s.repo.github_token {
-        pin(SECRET, r.secret_id, r.version);
-    }
-    if let BoolSettingValue::PlainValueRef(r) = &s.auth.require_passkey.value {
-        pin(PLAIN_VALUE, r.plain_value_id, r.version);
-    }
-    if let public::ClusterSettingsHost::SelfHosted(h) = &s.host {
-        if let StringSettingValue::PlainValueRef(r) = &h.public.hostnames.value {
-            pin(PLAIN_VALUE, r.plain_value_id, r.version);
+    let s = c.settings();
+    if let visible::ClusterSettingsHostView::SelfHosted(h) = s.host() {
+        if let StringSettingValueView::PlainValueRef(r) = h.public().hostnames().value() {
+            pin(PLAIN_VALUE, r.plain_value_id(), r.version());
         }
-        if let public::PublicListenerTls::CertificateSecret(r) = &h.public.tls {
-            pin(SECRET, r.bundle.secret_id, r.bundle.version);
+        if let visible::PublicListenerTlsView::CertificateSecret(r) = h.public().tls() {
+            pin(SECRET, r.bundle().secret_id(), r.bundle().version());
         }
     }
 }
@@ -266,85 +271,110 @@ fn spaces(spaces: Spaces<'_>, add: &mut impl FnMut((u32, u64))) {
     }
 }
 
-fn ids(series: u32, values: &[u64], add: &mut impl FnMut((u32, u64))) {
-    for &id in values {
+fn ids(series: u32, values: Items<'_, u64>, add: &mut impl FnMut((u32, u64))) {
+    for id in values {
         add((series, id));
     }
 }
 
-fn rules(r: &AuthzRules, add: &mut impl FnMut((u32, u64))) {
-    for rule in &r.rules {
-        if let Some(s) = rule_spaces(&rule.kind) {
-            spaces(s, add);
+fn cluster_terms(terms: ClusterGrantTermsView<&[u8]>, add: &mut impl FnMut((u32, u64))) {
+    match terms.grant() {
+        ClusterGrantTermsGrantView::ClusterGrantTemplateId(id) => add((CLUSTER_GRANT_TEMPLATE, id)),
+        ClusterGrantTermsGrantView::ClusterRules(spec) => cluster_rules(spec, add),
+    }
+}
+
+fn cluster_rules(spec: ClusterRulesView<&[u8]>, add: &mut impl FnMut((u32, u64))) {
+    for rule in spec.rules() {
+        if let ClusterRuleKindView::AuthzClusterServiceAccountRule(r) = rule.kind()
+            && let Some(targets) = r.targets()
+        {
+            ids(CLUSTER_SERVICE_ACCOUNT, targets.values(), add);
         }
-        match &rule.kind {
-            AuthzRuleKind::AuthzDeploymentRule(AuthzDeploymentRule {
-                scope: AuthzDeploymentRuleScope::AuthzDeploymentValues(d),
-                ..
-            }) => ids(DEPLOYMENT, &d.values, add),
-            AuthzRuleKind::AuthzServiceAccountRule(AuthzServiceAccountRule {
-                service_accounts:
-                    AuthzServiceAccountRuleServiceAccounts::AuthzServiceAccountValues(a),
-                ..
-            }) => ids(SERVICE_ACCOUNT, &a.values, add),
+    }
+}
+
+pub(crate) fn space_terms(terms: SpaceGrantTermsView<&[u8]>, add: &mut impl FnMut((u32, u64))) {
+    match terms.grant() {
+        SpaceGrantTermsGrantView::SpaceRules(r) => space_rules(r, add),
+        SpaceGrantTermsGrantView::SpaceTemplateBinding(t) => {
+            add((SPACE_GRANT_TEMPLATE, t.template_id()));
+            if let Some(d) = t.deployments() {
+                ids(DEPLOYMENT, d.values(), add);
+            }
+            if let Some(a) = t.service_accounts() {
+                ids(SPACE_SERVICE_ACCOUNT, a.values(), add);
+            }
+            if let Some(s) = t.sources() {
+                ids(SOURCE, s.values(), add);
+            }
+        }
+    }
+}
+
+fn space_rules(r: SpaceRulesView<&[u8]>, add: &mut impl FnMut((u32, u64))) {
+    for rule in r.rules() {
+        match rule.kind() {
+            SpaceRuleKindView::AuthzDeploymentRule(d) => {
+                if let Some(d) = d.targets() {
+                    ids(DEPLOYMENT, d.values(), add);
+                }
+            }
+            SpaceRuleKindView::AuthzServiceAccountRule(a) => {
+                if let Some(a) = a.targets() {
+                    ids(SPACE_SERVICE_ACCOUNT, a.values(), add);
+                }
+            }
+            SpaceRuleKindView::AuthzSourceRule(s) => {
+                if let Some(s) = s.targets() {
+                    ids(SOURCE, s.values(), add);
+                }
+            }
             _ => {}
         }
     }
 }
 
-fn binding(t: &AuthzTemplateGrant, add: &mut impl FnMut((u32, u64))) {
-    add((GRANT_TEMPLATE, t.template_id));
-    for a in &t.args {
-        match &a.values {
-            AuthzArgumentBindingValues::AuthzSpaceValues(s) => {
-                for space in &s.values {
-                    add((SPACE, space.0));
-                }
-            }
-            AuthzArgumentBindingValues::AuthzDeploymentValues(d) => ids(DEPLOYMENT, &d.values, add),
-            AuthzArgumentBindingValues::AuthzServiceAccountValues(s) => {
-                ids(SERVICE_ACCOUNT, &s.values, add)
-            }
-        }
-    }
-}
-
-pub fn settings(config: &SystemConfig, mut add: impl FnMut(u32, u64, PositiveU32)) {
-    use datamodel::partitions::redacted as private;
-    visible_settings(&config.unredacted, &mut add);
-    let hidden = &config.redacted.settings;
+pub fn settings(config: &SystemConfigView, mut add: impl FnMut(u32, u64, PositiveU32)) {
+    visible_settings(&config.unredacted(), &mut add);
+    let settings = config.redacted().settings();
     let mut text = Vec::new();
     let mut stores = Vec::new();
-    if let private::ClusterSettingsHost::SelfHosted(private) = &hidden.host {
-        if let BoolSettingValue::PlainValueRef(v) = &private.keep_local_copy.value {
-            add(PLAIN_VALUE, v.plain_value_id, v.version);
+    if let hidden::ClusterSettingsHostView::SelfHosted(private) = settings.host() {
+        if let BoolSettingValueView::PlainValueRef(v) = private.keep_local_copy().value() {
+            add(PLAIN_VALUE, v.plain_value_id(), v.version());
         }
-        if let private::PublicListenerTls::Acme(a) = &private.public.tls {
-            text.push(&a.email);
+        if let hidden::PublicListenerTlsView::Acme(a) = private.public().tls() {
+            text.push(a.email());
         }
-        if let SelfHostedBackup::BackupOn(b) = &private.backup {
-            stores.push(&b.target);
-            text.extend([&b.assets_path, &b.archive_path]);
+        if let SelfHostedBackupView::BackupOn(b) = private.backup() {
+            stores.push(b.target());
+            text.extend([b.assets_path(), b.archive_path()]);
         }
     }
-    if let ClusterSettingsAssets::S3Target(target) = &hidden.assets {
+    if let ClusterSettingsAssetsView::S3Target(target) = settings.assets() {
         stores.push(target);
     }
-    if let ClusterSettingsArchive::ArchiveOn(ArchiveOn {
-        store: ArchiveOnStore::S3Target(target),
-    }) = &hidden.archive
+    if let ClusterSettingsArchiveView::ArchiveOn(on) = settings.archive()
+        && let ArchiveOnStoreView::S3Target(target) = on.store()
     {
         stores.push(target);
     }
     for t in stores {
-        if let Some(key) = &t.secret_access_key {
-            add(SECRET, key.secret_id, key.version);
+        if let Some(key) = t.secret_access_key() {
+            add(SECRET, key.secret_id(), key.version());
         }
-        text.extend([&t.access_key_id, &t.bucket, &t.path, &t.region, &t.endpoint]);
+        text.extend([
+            t.access_key_id(),
+            t.bucket(),
+            t.path(),
+            t.region(),
+            t.endpoint(),
+        ]);
     }
     for setting in text {
-        if let StringSettingValue::PlainValueRef(v) = &setting.value {
-            add(PLAIN_VALUE, v.plain_value_id, v.version);
+        if let StringSettingValueView::PlainValueRef(v) = setting.value() {
+            add(PLAIN_VALUE, v.plain_value_id(), v.version());
         }
     }
 }
@@ -363,12 +393,25 @@ impl References {
         [&mut self.staged]
     }
 
-    pub(crate) fn stage_mutation(&mut self, v: &Entity, add: bool) {
-        let source = (v.series(), v.id());
-        references(v, |target| {
-            self.staged.entries.push(((target, source), add))
-        });
+    pub(crate) fn stage_edge(&mut self, source: Subject, target: Subject, add: bool) {
+        self.staged.entries.push(((target, source), add));
     }
+
+    pub(crate) fn stage_mutation(&mut self, v: &EntityView, add: bool) {
+        let source = (v.series(), v.id());
+        references(v, |target| self.stage_edge(source, target, add));
+    }
+    pub(crate) fn committed_referring_to(
+        &self,
+        series: u32,
+        id: u64,
+    ) -> impl Iterator<Item = Subject> + '_ {
+        let target = (series, id);
+        self.committed
+            .range((target, (0, 0))..=(target, (u32::MAX, u64::MAX)))
+            .map(|&(_, source)| source)
+    }
+
     pub fn referring_to(&self, series: u32, id: u64) -> impl Iterator<Item = Subject> + '_ {
         let target = (series, id);
         self.staged

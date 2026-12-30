@@ -1,10 +1,9 @@
 import {request} from '../browser/index.js';
 import {assetMetasS} from "../state/deployments.js";
 import {PREVIEW_LIMIT_BYTES} from "./assetExplorer.js";
-import {create, held, update, write} from "../state/write.js";
-import {ASSET, written} from "../state/tree.js";
+import {createPlaced, held, update, write} from "../state/write.js";
+import {ASSET, ASSET_PLACEMENT, written} from "../state/tree.js";
 import {sha256Of} from "./sha256.js";
-import {dirIdForWire} from "./valueExplorer.js";
 
 export function fetchAssetContent(assetId, version) {
     return request('downloadAsset', {assetId, version});
@@ -39,7 +38,7 @@ export async function uploadContent(body, onProgress = () => {}) {
 // the asset as the write left it.
 export async function createAsset({key, spaceId, directoryId}, body, onProgress) {
     const content = await uploadContent(body, onProgress);
-    return savedAsset(await write(create(ASSET, {id: 0, fs: {key, directoryId: dirIdForWire(directoryId)}, spaceId: Number(spaceId || 0), ...content})));
+    return savedAsset(await write(createPlaced(ASSET, {id: 0, spaceId: Number(spaceId), contentId: content.contentId}, {key, directoryId})));
 }
 
 // saveAssetVersion uploads the content and gives it to the asset, which
@@ -47,25 +46,19 @@ export async function createAsset({key, spaceId, directoryId}, body, onProgress)
 // write left it. Repeated uploads each create a new content record.
 export async function saveAssetVersion(assetId, body, onProgress) {
     const content = await uploadContent(body, onProgress);
-    return savedAsset(await write(update(ASSET, assetId, (asset) => { Object.assign(asset, content); })), assetId);
+    return savedAsset(await write(update(ASSET, assetId, (asset) => { asset.contentId = content.contentId; })));
 }
 
-// savedAsset is an asset as a save left it: {id, key, version, sizeBytes,
-// createdAt}, with version its newest value version. saved is the receipt
-// of the save. A save of the content the asset already has wrote nothing
-// and has no receipt, and the asset is then read as it is held.
-function savedAsset(saved, assetId) {
-    const leaf = saved ? written(saved, ASSET) : undefined;
-    if (leaf) {
-        return {
-            id: Number(leaf.id), key: leaf.entity.fs?.key || "", version: Number(leaf.meta?.valueVersion || 0),
-            sizeBytes: Number(leaf.entity.sizeBytes || 0), createdAt: leaf.time ? new Date(leaf.time) : null,
-        };
-    }
-    const current = held(ASSET, assetId);
+// A content-only update has no placement mutation in its receipt.
+function savedAsset(saved) {
+    const leaf = written(saved, ASSET);
+    // Asset write permission alone allows creation but hides the receipt.
+    if (!leaf) throw new Error("Asset saved. You need asset view permission to open it.");
+    const id = leaf.id;
+    const placement = written(saved, ASSET_PLACEMENT) || held(ASSET_PLACEMENT, id);
     return {
-        id: Number(assetId || 0), key: current?.entity?.fs?.key || "", version: Number(current?.at || 0),
-        sizeBytes: Number(current?.entity?.sizeBytes || 0), createdAt: null,
+        id, key: placement.entity.key, version: leaf.meta.valueVersion,
+        sizeBytes: leaf.entity.sizeBytes, createdAt: new Date(leaf.time),
     };
 }
 

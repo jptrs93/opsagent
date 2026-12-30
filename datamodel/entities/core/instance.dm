@@ -60,6 +60,12 @@ type Instance@R2 {
         deployment_live_at_creation@5 on create {
             prose "Creating an Instance requires its Deployment to exist and to hold the version that the instance names."
         }
+        eligible_host@8 on change {
+            prose "When creating an assignment or starting a Pending instance, use the declared dedicated node or select an eligible active worker for dynamic placement. Check node policy, listener conflicts and host port claims. Insufficient capacity permits only Pending. Reassignment creates a new instance."
+        }
+        available_source@7 on change {
+            prose "On creation and when leaving Pending to run, require a source currently available to the deployment space. Withdrawal prevents a new start even from a cached artifact. It does not prevent draining or termination."
+        }
         deployment_version_resolvable@6 {
             prose "The version that an Instance which is not Finalized names can be read: of its deployment, or of that deployment as it was before its deletion."
         }

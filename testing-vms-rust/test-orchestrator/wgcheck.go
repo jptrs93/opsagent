@@ -2,8 +2,8 @@ package main
 
 // Kernel-level assertions about the WireGuard cross-node transport, run on
 // every cluster VM after the Playwright flows. On a fully keyed cluster the
-// transport plan requires: the managed device configured from the map, key
-// custody on disk matching the live device, no leftover ip6tnl/SIT tunnels,
+// transport plan requires: the managed device configured from the map, the
+// installed WireGuard key on the live device, no leftover ip6tnl/SIT tunnels,
 // and evidence that the cross-node flows earlier in the run actually moved
 // bytes through WireGuard rather than a fallback path.
 
@@ -31,13 +31,16 @@ MTU="$(cat /sys/class/net/odwg0/mtu)"
 PORT="$(wg show odwg0 listen-port)"
 [ "$PORT" = "$WG_EXPECTED_PORT" ] || fail "listen port $PORT want $WG_EXPECTED_PORT"
 
-KEYFILE=/var/lib/opendeploy/wireguard.key
-[ -f "$KEYFILE" ] || fail "node key file $KEYFILE is missing"
-PERMS="$(stat -c '%a' "$KEYFILE")"
+# WireGuard is the third of four independent 32-byte keys.
+KEYS=/var/lib/opendeploy/node.keys
+[ -f "$KEYS" ] || fail "missing machine keys"
+[ "$(stat -c '%s' "$KEYS")" = 128 ] || fail "invalid machine key file"
+PERMS="$(stat -c '%a' "$KEYS")"
 [ "$PERMS" = "600" ] || fail "key file mode $PERMS want 600"
+[ ! -e /var/lib/opendeploy/wireguard.key ] || fail "unexpected standalone WireGuard key"
 DEVKEY="$(wg show odwg0 public-key)"
-FILEKEY="$(wg pubkey < "$KEYFILE")"
-[ "$DEVKEY" = "$FILEKEY" ] || fail "device public key does not match the key file"
+EXPECTED="$(dd if="$KEYS" bs=32 skip=2 count=1 status=none | base64 | wg pubkey)"
+[ "$DEVKEY" = "$EXPECTED" ] || fail "device public key does not match the installed key"
 
 PEERS="$(wg show odwg0 peers | grep -c . || true)"
 [ "$PEERS" = "$WG_EXPECTED_PEERS" ] || fail "peer count $PEERS want $WG_EXPECTED_PEERS"

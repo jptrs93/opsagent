@@ -54,6 +54,7 @@ export function deploymentUiWidget(args) {
                 sourceController: deploymentUpdate,
                 deployments: stateValue(deployments) || [],
                 serviceAccounts,
+                sources: args.sources,
             }),
             () => mode === 'create' || deploymentRow?.variant ? versionSummarySection({form, deploymentUpdate}) : '',
             deploymentStateSection(form, deploymentUpdate),
@@ -78,7 +79,7 @@ export function deploymentUiWidget(args) {
         }),
         upgradeStrategyPane(form),
         resourcesPane(form, {nodes}),
-        networkingPane(form),
+        networkingPane(form, deployments, spaces),
         () => editAssetTarget.val
             ? assetMountEditorOverlay(form, editAssetTarget.val, {
                 assets,

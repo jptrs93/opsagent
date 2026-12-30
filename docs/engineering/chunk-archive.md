@@ -22,6 +22,24 @@ list leaves that kind untouched. Late files therefore need the earlier
 files on that day in the same report. The primary can retain a verified
 archive location after local expiry.
 
+The engine bounds what a node states. One inventory lists at most 4,096
+files, which is the day of a node with 2,000 deployments. A file states
+at most one tebibyte and 1,099,511,627,776 rows, by the laws of its
+[scalars](../../datamodel/entities/reported/scalars.dm). A node holds at
+most 100,000 files of each kind without an archive copy, and a file of
+that kind over the count is refused by a [law](../../datamodel/entities/reported/log_chunk.dm)
+of the chunk. With no archive a node with 300 deployments holds 9,000 log
+files and 27,000 metric files. One report of uploads names at most 64
+files. A file is not checked against the deployments that the node
+hosts, since a node keeps the files of a deployment that has left it.
+
+The [rates of a member](primary-networking.md#admission-limits) bound the
+bytes of these requests. A node with 300 deployments sends 74 KiB of them
+on a day, and 2.7 MiB for the first inventory of a connection, which the
+burst of the budget covers. When the primary answers a day with `Busy`
+the worker waits ten seconds and reports the same day again, so the days
+before it are not sent twice.
+
 ## Keys and upload
 
 Use a separate bucket or prefix per cluster. The following keys are

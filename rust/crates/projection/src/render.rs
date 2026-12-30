@@ -14,21 +14,47 @@ pub(super) fn branch(e: &Engine, (s, id): Source) -> Result<Branch> {
     }
     let (path, leaf) = match s {
         SYSTEM_CONFIG => {
-            let config = current::<SystemConfig>(e, id)?;
-            engine::settings_pins(&config.value, |s, id, v| {
+            let row = e.latest_view::<SystemConfig>(id)?.unwrap();
+            let config = row.value.unwrap();
+            engine::settings_pins(&config, |s, id, v| {
                 b.pins.insert((s, id, v));
             });
-            (vec![1, 1], C::SystemConfigWrapper(config))
+            let leaf = Wrapper {
+                metadata: row.metadata,
+                value: config.to_owned_record()?,
+            };
+            (vec![1, 1], C::SystemConfigWrapper(leaf))
         }
         NODE => (vec![1, 2, id], C::NodeWrapper(current(e, id)?)),
-        NETWORK_POLICY => (vec![1, 3, id], C::NetworkPolicyWrapper(current(e, id)?)),
-        SPACE_DOMAIN_POLICY => (vec![1, 4, id], C::SpaceDomainPolicyWrapper(current(e, id)?)),
+        NETWORK_POLICY => {
+            let row = current::<NetworkPolicy>(e, id)?;
+            (
+                vec![2, row.value.space_id.0, 10, id],
+                C::NetworkPolicyWrapper(row),
+            )
+        }
+        DOMAIN_ALLOCATION => (vec![1, 4, id], C::DomainAllocationWrapper(current(e, id)?)),
         NODE_ACCESS_POLICY => (vec![1, 5, id], C::NodeAccessPolicyWrapper(current(e, id)?)),
-        GRANT_TEMPLATE => (
+        CLUSTER_GRANT_TEMPLATE => (
             vec![1, 6, id],
-            C::AuthzGrantTemplateWrapper(current(e, id)?),
+            C::ClusterGrantTemplateWrapper(current(e, id)?),
         ),
-        GRANT => (vec![1, 7, id], C::AuthzGrantWrapper(current(e, id)?)),
+        CLUSTER_GRANT => (vec![1, 7, id], C::ClusterGrantWrapper(current(e, id)?)),
+        SPACE_GRANT => {
+            let row = current::<SpaceGrant>(e, id)?;
+            (
+                vec![2, row.value.space_id.0, 13, id],
+                C::SpaceGrantWrapper(row),
+            )
+        }
+        SPACE_GRANT_TEMPLATE => {
+            let row = current::<SpaceGrantTemplate>(e, id)?;
+            let path = match row.value.space_id {
+                Some(space) => vec![2, space.0, 12, id],
+                None => vec![1, 16, id],
+            };
+            (path, C::SpaceGrantTemplateWrapper(row))
+        }
         NIX_STORE_GENERATION => (
             vec![1, 8, id],
             C::NixStoreGenerationWrapper(current(e, id)?),
@@ -51,16 +77,55 @@ pub(super) fn branch(e: &Engine, (s, id): Source) -> Result<Branch> {
             (vec![1, 12, id], C::NodeInviteWrapper(v))
         }
         NODE_PROFILE => (vec![1, 13, id], C::NodeProfileWrapper(current(e, id)?)),
-        SERVICE_ACCOUNT => (vec![1, 14, id], C::ServiceAccountWrapper(current(e, id)?)),
+        CLUSTER_SERVICE_ACCOUNT => (
+            vec![1, 18, id],
+            C::ClusterServiceAccountWrapper(current(e, id)?),
+        ),
+        SPACE_SERVICE_ACCOUNT => {
+            let row = current::<SpaceServiceAccount>(e, id)?;
+            (
+                vec![2, row.value.space_id.0, 11, id],
+                C::SpaceServiceAccountWrapper(row),
+            )
+        }
         SPACE => (vec![2, id, 1], C::SpaceWrapper(current(e, id)?)),
         INGRESS => {
-            let ingress = current::<Ingress>(e, id)?;
-            let target = ingress.value.deployment_id().unwrap();
-            let space = current::<Deployment>(e, target)?.value.unredacted.space_id;
-            engine::ingress_pins(&ingress.value, |s, id, v| {
+            let row = e.latest_view::<Ingress>(id)?.unwrap();
+            let ingress = row.value.unwrap();
+            let target = ingress.as_ref().deployment_id().unwrap();
+            let space = current_view::<Deployment>(e, target)?
+                .unredacted()
+                .space_id();
+            engine::ingress_pins(&ingress.as_ref(), |s, id, v| {
                 b.pins.insert((s, id, v));
             });
-            (vec![2, space.0, 9, id], C::IngressWrapper(ingress))
+            let leaf = Wrapper {
+                metadata: row.metadata,
+                value: ingress.to_owned_record()?,
+            };
+            (vec![2, space.0, 9, id], C::IngressWrapper(leaf))
+        }
+        SECRET_PLACEMENT => {
+            let row = current::<SecretPlacement>(e, id)?;
+            let path = match row.value.unredacted.space_id {
+                Some(space) => vec![2, space.0, 3, id, 3],
+                None => vec![1, 15, id, 3],
+            };
+            (path, C::SecretPlacementWrapper(row))
+        }
+        PLAIN_VALUE_PLACEMENT => {
+            let row = current::<PlainValuePlacement>(e, id)?;
+            (
+                vec![2, row.value.unredacted.space_id.0, 4, id, 3],
+                C::PlainValuePlacementWrapper(row),
+            )
+        }
+        ASSET_PLACEMENT => {
+            let row = current::<AssetPlacement>(e, id)?;
+            (
+                vec![2, row.value.unredacted.space_id.0, 6, id, 3],
+                C::AssetPlacementWrapper(row),
+            )
         }
         VAULT_DIRECTORY => {
             let v = current::<VaultDirectory>(e, id)?;
@@ -77,24 +142,19 @@ pub(super) fn branch(e: &Engine, (s, id): Source) -> Result<Branch> {
             )
         }
         USER => {
-            let mut v = current::<User>(e, id)?;
-            v.value.redacted.password_hash = None;
-            v.value.redacted.web_authn_id.clear();
-            (vec![3, id], C::UserWrapper(v))
+            // Both leaves share one visibility decision at the published head.
+            b.core(vec![6, id], C::UserProfileWrapper(current(e, id)?));
+            (vec![3, id], C::UserWrapper(current(e, id)?))
         }
         AGENT_SESSION => {
-            let mut v = current::<AgentSession>(e, id)?;
-            if let Some(token) = &mut v.value.redacted.token {
-                token.hash = None;
-            }
+            let v = current::<AgentSession>(e, id)?;
             (
                 vec![4, v.value.unredacted.user_id, 2, id],
                 C::AgentSessionWrapper(v),
             )
         }
         USER_SESSION => {
-            let mut v = current::<UserSession>(e, id)?;
-            v.value.redacted.token_hash = None;
+            let v = current::<UserSession>(e, id)?;
             (
                 vec![4, v.value.unredacted.user_id, 3, id],
                 C::UserSessionWrapper(v),
@@ -108,19 +168,20 @@ pub(super) fn branch(e: &Engine, (s, id): Source) -> Result<Branch> {
             )
         }
         INSTANCE | INSTANCE_STATUS => {
-            let instance = current::<Instance>(e, id)?;
-            let i = &instance.value;
-            if i.state == InstanceTarget::Finalized {
+            let instance = e.latest_view::<Instance>(id)?.unwrap();
+            let i = instance.value.unwrap();
+            if i.state() == InstanceTarget::Finalized {
                 return Ok(b);
             }
-            let d = i.deployment.deployment_id;
+            let pin = i.deployment();
+            let d = pin.deployment_id();
             let space = e
-                .version::<Deployment>(d, i.deployment.version.0)?
+                .version_view::<Deployment>(d, pin.version().0)?
                 .unwrap()
                 .value
                 .unwrap()
-                .unredacted
-                .space_id
+                .unredacted()
+                .space_id()
                 .0;
             if s == INSTANCE_STATUS {
                 status(
@@ -132,7 +193,13 @@ pub(super) fn branch(e: &Engine, (s, id): Source) -> Result<Branch> {
                 );
                 return Ok(b);
             }
-            (vec![2, space, 2, d, 3, id], C::InstanceWrapper(instance))
+            (
+                vec![2, space, 2, d, 3, id],
+                C::InstanceWrapper(Wrapper {
+                    metadata: instance.metadata,
+                    value: i.to_owned_record()?,
+                }),
+            )
         }
         NODE_OBSERVED_STATUS | NODE_REPORTED_STATUS => {
             let (tag, leaf) = if s == NODE_OBSERVED_STATUS {
@@ -152,17 +219,19 @@ pub(super) fn branch(e: &Engine, (s, id): Source) -> Result<Branch> {
         // No viewer paths for private key material, instance credentials or chunks.
         CUSTODIAL_KEY
         | CUSTODIAL_KEY_RECOVERY
-        | CUSTODY_ASSIGNMENT
         | CUSTODIAN_PAIR
         | CUSTODIAN_CONTRIBUTION
-        | CONTROL_RECORD
-        | SECRET_KEYSLOT
-        | ROOT_KEY
+        | PRINCIPAL_INVENTORY
+        | PARTICIPANT_CONNECTIVITY
+        | CONTROL_WRITE
+        | GUARD_KEY
+        | GUARD_KEY_RECOVERY
         | USER_KEY
         | USER_SIGNING_KEY
         | AGENT_SIGNING_KEY
         | USER_INVITE_KEY
         | NODE_INVITE_KEY
+        | AGENT_INVITE_KEY
         | USER_RECOVERY_KEY
         | INSTANCE_SESSION
         | LOG_CHUNK
@@ -206,18 +275,21 @@ fn deployment(e: &Engine, id: u64) -> Result<Branch> {
     versions.insert(latest);
     let mut space = None;
     for version in versions {
-        let v = e.version::<Deployment>(id, version)?.unwrap();
-        if let Some(d) = &v.value {
-            space = Some(d.unredacted.space_id.0);
-            engine::deployment_pins(&d.unredacted.dependencies, |s, id, v| {
+        let row = e.version_view::<Deployment>(id, version)?.unwrap();
+        if let Some(d) = &row.value {
+            space = Some(d.unredacted().space_id().0);
+            let source = d.unredacted().spec().as_container().source_ref();
+            b.pins
+                .insert((SOURCE, source.source_id(), source.version()));
+            engine::deployment_pins(d.unredacted().dependencies(), |s, id, v| {
                 b.pins.insert((s, id, v));
             });
         }
         b.core(
             vec![2, space.unwrap(), 2, id, 2, version.into()],
             C::OptionalDeploymentWrapper(Wrapper {
-                metadata: v.metadata,
-                value: v.value,
+                metadata: row.metadata,
+                value: row.value.map(|d| d.to_owned_record()).transpose()?,
             }),
         );
     }
@@ -242,10 +314,35 @@ pub(super) fn values(e: &Engine, (s, id): Source, versions: BTreeSet<u32>) -> Re
     let mut b = Branch::default();
     for v in versions {
         let (space, tag, value) = match s {
+            SOURCE => {
+                let row = e
+                    .version_view::<datamodel::entities::core::Source>(id, v)?
+                    .unwrap();
+                let value = row.value.unwrap().to_owned_record()?;
+                let path = match value.space_id {
+                    Some(space) => vec![2, space.0, 14, id, 1, v.into()],
+                    None => vec![1, 17, id, 1, v.into()],
+                };
+                b.core(
+                    path,
+                    C::SourceWrapper(Wrapper {
+                        metadata: row.metadata,
+                        value,
+                    }),
+                );
+                continue;
+            }
             SECRET => {
-                let mut secret = version::<Secret>(e, id, v)?;
-                secret.value.redacted.sealed = None;
-                secret.value.redacted.value = None;
+                // A viewer receives the public fields. Never materialise the
+                // ciphertext or the value when constructing this leaf.
+                let row = e.version_view::<Secret>(id, v)?.unwrap();
+                let secret = Wrapper {
+                    metadata: row.metadata,
+                    value: Secret {
+                        unredacted: row.value.unwrap().unredacted().to_owned_record()?,
+                        redacted: datamodel::partitions::redacted::Secret { sealed: None },
+                    },
+                };
                 let Some(space) = secret.value.unredacted.space_id else {
                     b.core(vec![1, 15, id, 1], C::U64(id));
                     b.core(vec![1, 15, id, 2, v.into()], C::SecretWrapper(secret));
@@ -263,16 +360,17 @@ pub(super) fn values(e: &Engine, (s, id): Source, versions: BTreeSet<u32>) -> Re
             }
             ASSET => {
                 let asset = version::<Asset>(e, id, v)?;
-                let info = current::<AssetContent>(e, asset.value.unredacted.content_id)?.value;
+                let info = current_view::<AssetContent>(e, asset.value.content_id)?;
+                let public = info.unredacted();
                 (
-                    asset.value.unredacted.space_id.0,
+                    asset.value.space_id.0,
                     6,
                     C::AssetViewWrapper(Wrapper {
                         metadata: asset.metadata,
                         value: datamodel::projections::AssetView {
                             asset: asset.value,
-                            sha256: info.unredacted.sha256,
-                            size_bytes: info.unredacted.size_bytes,
+                            sha256: public.sha256(),
+                            size_bytes: public.size_bytes(),
                         },
                     }),
                 )

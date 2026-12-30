@@ -1,98 +1,187 @@
 //! Minting binds the public contribution and the digest of the redacted wrap.
-//! Standby replacement signs the new machine slot and implies its predecessors.
 use super::*;
 
 impl CoreVerifier {
     pub(super) fn mint(
         &self,
-        policy: &AuthorityPolicy,
-        frame: &CoreStreamFrame,
-        i: usize,
+        control: &::control::Verified,
+        epoch: u64,
+        event: &CoreEvent,
+        establish: &CoreEvent,
     ) -> Result<()> {
-        let event = &frame.events[i];
         let h = &event.header;
-        require(h.author_kind == Kind::Node && h.session.is_none())?;
-        let Value::Whole(Entity::CustodianContribution(mut proof)) = body(&event.mutations[0])?
-        else {
-            return Err(Error::Denied);
-        };
-        let control = self.control(frame.epoch)?;
-        crate::control::verify_offer(&policy.tenant, control, &proof.offer)?;
+        require(h.author_kind == Kind::ControlPrincipal && h.session.is_none())?;
+        let mut proof = stated::<CustodianContribution>(&event.mutations[0])?.to_owned_record()?;
+        crate::custody::check_offer(control, epoch, &proof.offer)?;
+        let state = &control.state;
         let terms = &proof.offer.terms;
-        let Value::Whole(Entity::CustodyAssignment(a)) =
-            self.get((CUSTODY_ASSIGNMENT, terms.assignment_id))?
-        else {
-            return Err(Error::Denied);
-        };
-        require(a.holder == CustodyAssignmentHolder::NodeId(h.author) && a.covers(terms.space_id))?;
-        let establish = frame.events.get(i + 1).ok_or(Error::Denied)?;
-        require(
-            establish.header.operation_id == system::ACQUIRE_CUSTODY
-                && establish.header.author == control.leader.node_id,
+        crate::hold(
+            terms.suite == self.get::<SystemConfig>(1)?.custody_suite(),
+            &crate::law::CUSTODIAN_CONTRIBUTION_CURRENT_OFFER,
         )?;
-        let mut recovery = establish
-            .mutations
-            .iter()
-            .filter(|m| m.header.entity_type == CUSTODIAL_KEY_RECOVERY);
-        let Value::CustodialKeyRecovery(r) = body(recovery.next().ok_or(Error::Denied)?)? else {
-            return Err(Error::Denied);
-        };
-        require(
-            recovery.next().is_none() && r.key_id == terms.key_id && r.root_key_id == terms.root_id,
-        )?;
-        // Only full replay can compare the recovery ciphertext in the
-        // redacted partition with recovery_hash.
+        let author =
+            ::control::principal(state, u32::try_from(h.author).map_err(|_| Error::Denied)?)
+                .ok_or(Error::Denied)?;
+        require(crate::custody::may_act(
+            state,
+            author.id,
+            terms.holder(),
+            self.get::<CustodialKey>(terms.key_id)?.scope().into(),
+        ))?;
+        require(establish.header.author == u64::from(::control::leader(state).id))?;
         proof.id = 0;
-        let request = datamodel::protocols::AuthoredWrite {
-            author_kind: h.author_kind,
-            author: h.author,
-            author_time: h.author_time,
-            session: None,
+        let request = datamodel::protocols::ProposedWrite {
+            signing_context_hint: None,
+            header: datamodel::protocols::ProposalHeader {
+                author_kind: h.author_kind,
+                author: h.author,
+                author_time: h.author_time,
+                operation_id: h.operation_id,
+                nonce: h.nonce.ok_or(Error::Denied)?,
+                session: None,
+            },
             signature: None,
-            mutations: vec![crate::Mutation::Create((*proof).into()).into()],
+            mutations: vec![crate::Mutation::Create(proof.into()).into()],
         };
         ed(
-            &self.member(h.author)?.signing_public_key.0,
-            &request.node_digest(&policy.tenant, h.operation_id),
+            &author.keys.signing_key.public_key,
+            &request.node_digest(&control.cluster_id),
             event.signature.as_deref().ok_or(Error::Denied)?,
         )
     }
+}
 
-    pub(super) fn machine_slot(&self, event: &CoreEvent, epoch: u64) -> Result<()> {
-        let author = event.header.author;
-        let control = self.control(epoch)?;
-        require(control.standbys.iter().any(|m| m.node_id == author))?;
-        let (create, deletes) = event.mutations.split_last().ok_or(Error::Denied)?;
-        let Value::SecretKeyslot(slot) = body(create)? else {
-            return Err(Error::Denied);
-        };
-        require(
-            matches!(&slot.recipient,public::SecretKeyslotRecipient::Machine(m) if m.node_id==author),
-        )?;
-        let mut retired = BTreeSet::new();
-        for node in [control.leader.node_id, author] {
-            let mut found = false;
-            for key in self
-                .referring((NODE, node))
-                .filter(|k| k.0 == SECRET_KEYSLOT)
-            {
-                let Value::SecretKeyslot(s) = self.get(key)? else {
-                    return Err(Error::Denied);
-                };
-                if s.purpose == slot.purpose && s.key_version == slot.key_version {
-                    found = true;
-                    if node == author {
-                        retired.insert(s.id);
+impl CoreVerifier {
+    /// No version is pending before a reservation. The write that
+    /// establishes a version holds its one recovery copy.
+    pub(in crate::verifier) fn check_guard_keys(&self, event: &CoreEvent) -> Result<()> {
+        let mut established = vec![];
+        let mut copied = vec![];
+        for m in &event.mutations {
+            if m.unredacted.is_none() {
+                continue;
+            }
+            match (m.header.entity_type, m.header.kind) {
+                (GUARD_KEY, kind) => {
+                    if kind == MutationKind::Create {
+                        let pending = self.all::<GuardKey>().any(|k| k.commitment().is_none());
+                        crate::hold(!pending, &crate::law::GUARD_KEY_NEXT_VERSION)?;
+                    }
+                    let key = stated::<GuardKey>(m)?;
+                    if key.commitment().is_some() {
+                        established.push(key.id());
                     }
                 }
-            }
-            if node == control.leader.node_id {
-                require(found)?;
+                (GUARD_KEY_RECOVERY, _) => {
+                    copied.push(stated::<GuardKeyRecovery>(m)?.guard_key_id());
+                }
+                _ => {}
             }
         }
-        require(
-            deletes.len() == retired.len()
-                && deletes.iter().all(|m| retired.remove(&m.header.entity_id)),
+        crate::hold(
+            established
+                .iter()
+                .all(|id| copied.iter().filter(|key| *key == id).count() == 1),
+            &crate::law::GUARD_KEY_RECOVERY,
         )
+    }
+
+    fn check_mint_contribution(&self, event: &CoreEvent, next: Option<&CoreEvent>) -> Result<()> {
+        let terms = stated::<CustodianContribution>(&event.mutations[0])?
+            .offer()
+            .terms();
+        crate::custody::epochs::check_contribution(
+            terms,
+            self.get::<CustodialKey>(terms.key_id()).ok(),
+            next.map(|e| (e.header.operation_id, e.mutations.iter().map(|m| &m.header))),
+        )
+    }
+
+    fn check_establishment(
+        &self,
+        control_head: [u8; 32],
+        event: &CoreEvent,
+        previous: Option<&CoreEvent>,
+    ) -> Result<()> {
+        let law = &crate::law::CUSTODIAL_KEY_ATOMIC_ESTABLISHMENT;
+        let of = |series| {
+            event
+                .mutations
+                .iter()
+                .filter(move |m| m.header.entity_type == series)
+        };
+        let mut keys = of(CUSTODIAL_KEY);
+        let mut copies = of(CUSTODIAL_KEY_RECOVERY);
+        let Some(key) = keys.next() else {
+            for item in of(CUSTODIAN_PAIR).filter(|m| m.header.kind == MutationKind::Create) {
+                let pair = stated::<CustodianPair>(item)?;
+                if let Scope::Space(space) = self.get::<CustodialKey>(pair.key_id())?.scope().into()
+                {
+                    require(self.live((SPACE, space.0)).is_ok())?;
+                }
+            }
+            return crate::hold(copies.next().is_none(), law);
+        };
+        let contribution = previous.filter(|e| e.header.operation_id == cluster::ACQUIRE_CUSTODY);
+        let (Some(contribution), Some(copy), None, None) =
+            (contribution, copies.next(), copies.next(), keys.next())
+        else {
+            return Err(Error::Law(law));
+        };
+        let mut pairs = of(CUSTODIAN_PAIR).filter(|m| m.header.kind == MutationKind::Create);
+        let pair = pairs
+            .next()
+            .map(|m| Ok::<_, Error>(stated::<CustodianPair>(m)?.to_owned_record()?))
+            .transpose()?;
+        crate::hold(pairs.next().is_none(), law)?;
+        let [_, wrap, ..] = copy.commitments.as_slice() else {
+            return Err(Error::Malformed);
+        };
+        crate::custody::check_establishment(&crate::custody::Establishment {
+            control_head,
+            contribution: &stated::<CustodianContribution>(&contribution.mutations[0])?
+                .to_owned_record()?,
+            before: &self
+                .get::<CustodialKey>(key.header.entity_id)?
+                .to_owned_record()?,
+            after: &stated::<CustodialKey>(key)?.to_owned_record()?,
+            copy: &stated::<CustodialKeyRecovery>(copy)?.to_owned_record()?,
+            wrap: *wrap,
+            pair: pair.as_ref(),
+        })
+    }
+
+    pub(in crate::verifier) fn check_custodial_epochs(
+        &self,
+        control_head: [u8; 32],
+        frame: &CoreStreamFrame,
+        i: usize,
+        event: &CoreEvent,
+    ) -> Result<()> {
+        match event.header.operation_id {
+            cluster::ACQUIRE_CUSTODY => {
+                return self.check_mint_contribution(event, next_event(frame, i).as_deref());
+            }
+            system::ACQUIRE_CUSTODY => {
+                self.check_establishment(control_head, event, previous_event(frame, i).as_deref())?
+            }
+            _ => {}
+        }
+        let keys = self.all::<CustodialKey>();
+        let exists = |s| self.live((SPACE, s)).is_ok();
+        if event.header.operation_id == client::ROTATE_CUSTODIAL_KEYS {
+            let k = stated::<CustodialKey>(&event.mutations[0])?;
+            crate::custody::epochs::reserve(k, keys.clone(), exists)?;
+            return require(keys.into_iter().any(|old| old.scope() == k.scope()));
+        }
+        if event.header.operation_id == system::PREPARE_CUSTODY
+            && event
+                .mutations
+                .iter()
+                .any(|m| m.header.entity_type == CUSTODIAL_KEY)
+        {
+            crate::custody::epochs::prepare(event, keys, exists)?;
+        }
+        Ok(())
     }
 }

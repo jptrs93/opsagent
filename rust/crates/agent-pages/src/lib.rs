@@ -260,7 +260,8 @@ mod tests {
         assert!(deployment.contains("\ntype Deployment.Scheduling {"));
         assert_eq!(deployment, page("/agent/type/1.txt"));
         let writes = page("/agent/operation/EntityWrites.txt");
-        assert!(writes.contains("\ntype AuthoredWrite {"));
+        assert!(writes.contains("\ntype ProposedWrite {"));
+        assert!(writes.contains("\ntype ProposalHeader {"));
         assert!(writes.contains("    /agent/type/BlockFrame.txt\n"));
         assert!(!writes.contains("\ntype BlockFrame {"));
         let frame = page("/agent/type/BlockFrame.txt");

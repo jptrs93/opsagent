@@ -2,8 +2,9 @@
 //! from the adapter. The caller cannot select a node in a resource request.
 use crate::archive::{self, Chunk, ChunkRef, Inventory, WorkRequest};
 use crate::dispatch::Context;
+use crate::limiter::Traffic;
 use crate::{
-    Credential, Host, Reply, Request,
+    Host, Reply, Request,
     services::{Step, Task},
 };
 use datamodel::{
@@ -11,7 +12,7 @@ use datamodel::{
     operation_id::{INTERNAL, cluster},
 };
 use engine::Rule;
-use engine::{Caller, Engine, Entity, Error, Mutation, Operation, Result, resources::InputRefs};
+use engine::{Caller, Change, Engine, EntityView, Error, Operation, Result, resources::InputRefs};
 
 #[derive(Debug)]
 pub enum NodeRequest {
@@ -24,16 +25,9 @@ pub enum NodeRequest {
     RuntimeInputs(datamodel::protocols::InputRequest),
     Asset(AssetRef),
     Acquire(datamodel::protocols::AcquireRequest),
-    PrimaryMaterial(Box<datamodel::protocols::PrimaryMaterialRequest>),
-    InstallSlot(Box<datamodel::protocols::AuthoredWrite>),
+    PrimaryMaterial(Box<datamodel::protocols::KeyRequest>),
     Confirm(Box<datamodel::protocols::messages::AcquireCustody>),
-    GithubCredentials,
-}
-
-#[derive(Debug)]
-pub struct RepositoryCredential {
-    pub token: Credential,
-    pub changed_at: i64,
+    SourceCredential(Box<datamodel::protocols::ReleaseRequest>),
 }
 
 #[derive(Debug)]
@@ -44,6 +38,8 @@ pub struct Call {
 #[derive(Debug)]
 enum Command {
     Transferred(Box<crate::secrets::TransferReply>),
+    /// The holder gave no transfer for this join ID.
+    NotTransferred(u64, [u8; 32]),
     Confirm(PositiveU32, Vec<Chunk>),
     PrepareCertificate,
     Run(NodeRequest),
@@ -64,8 +60,8 @@ impl Action {
             (Self::Verify(node, op, parts), Reply::NodeClock(now)) => {
                 let [
                     _,
-                    Mutation::Update {
-                        entity: Entity::AcmeIssuanceAttempt(attempt),
+                    Change::Update {
+                        entity: EntityView::AcmeIssuanceAttempt(attempt),
                         ..
                     },
                 ] = op.changes.as_slice()
@@ -73,14 +69,13 @@ impl Action {
                     return Err(Error::Rule(Rule::AcmeCertificateShape));
                 };
                 let cert = attempt
-                    .certificate
-                    .as_ref()
+                    .certificate()
                     .ok_or(Error::Rule(Rule::AcmeCertificateShape))?;
                 if !::application::certificate::matches_report(
-                    &cert.certificate_chain,
-                    &attempt.hostname.0,
-                    cert.not_before,
-                    cert.not_after,
+                    cert.certificate_chain(),
+                    attempt.hostname(),
+                    cert.not_before(),
+                    cert.not_after(),
                     now,
                 ) {
                     return Err(Error::Rule(Rule::AcmeCertificateInvalid));
@@ -102,10 +97,18 @@ impl Call {
             command: Command::Confirm(version, verified),
         }
     }
+    /// The request of the transfer names a principal. The engine finds the
+    /// node that states it when the call runs.
     pub(super) fn transferred(reply: crate::secrets::TransferReply) -> Request {
         Request::Node(Self {
-            node: reply.transfer.node,
+            node: 0,
             command: Command::Transferred(Box::new(reply)),
+        })
+    }
+    pub(super) fn not_transferred(holder: u64, join: [u8; 32]) -> Request {
+        Request::Node(Self {
+            node: 0,
+            command: Command::NotTransferred(holder, join),
         })
     }
     pub(super) fn run(node: u64, request: NodeRequest) -> Request {
@@ -144,12 +147,47 @@ impl Call {
             self.command,
             Command::Run(
                 NodeRequest::Confirm(_)
-                    | NodeRequest::InstallSlot(_)
                     | NodeRequest::Certificate(..)
                     | NodeRequest::Write(_)
                     | NodeRequest::ChunksSync(_)
             ) | Command::Confirm(..)
         )
+    }
+
+    /// The budget of the member that the call draws on.
+    pub(super) fn traffic(&self) -> Traffic {
+        match &self.command {
+            Command::Run(NodeRequest::Write(op))
+                if op.header.operation_id == cluster::INSTANCE_STATUSES =>
+            {
+                Traffic::Statuses
+            }
+            Command::Run(
+                NodeRequest::ChunksSync(_)
+                | NodeRequest::ChunksUploadWork(_)
+                | NodeRequest::ChunksUploaded(_),
+            ) => Traffic::Chunks,
+            _ => Traffic::Other,
+        }
+    }
+
+    /// Whether the message of the call holds a write: the call itself, or
+    /// what a later step of its exchange writes from it.
+    pub(super) fn carries_write(&self) -> bool {
+        self.writes()
+            || matches!(
+                self.command,
+                Command::PrepareCertificate | Command::Run(NodeRequest::ChunksUploaded(_))
+            )
+    }
+
+    /// The holder that answered a relayed request, and the join ID of it.
+    pub(super) fn relayed(&self) -> Option<(u64, [u8; 32])> {
+        match &self.command {
+            Command::Transferred(reply) => Some((reply.donor, reply.transfer.join_id)),
+            Command::NotTransferred(holder, join) => Some((*holder, *join)),
+            _ => None,
+        }
     }
 
     pub(super) fn written(&self) -> Option<&engine::Operation> {
@@ -163,7 +201,7 @@ impl Call {
         match &self.command {
             Command::Confirm(..) => INTERNAL | 20,
             Command::PrepareCertificate => INTERNAL | 19,
-            Command::Transferred(_) => cluster::ACQUIRE_CUSTODY,
+            Command::Transferred(_) | Command::NotTransferred(..) => cluster::ACQUIRE_CUSTODY,
             Command::Run(request) => match request {
                 NodeRequest::ChunksSync(_) => cluster::CHUNKS_SYNC,
                 NodeRequest::ChunksUploaded(_) => cluster::CHUNKS_UPLOADED,
@@ -173,11 +211,9 @@ impl Call {
                 NodeRequest::Write(op) => op.header.operation_id,
                 NodeRequest::RuntimeInputs(_) => cluster::RUNTIME_INPUTS,
                 NodeRequest::Asset(_) => cluster::ASSET,
-                NodeRequest::PrimaryMaterial(_) | NodeRequest::InstallSlot(_) => {
-                    cluster::ACQUIRE_PRIMARY_MATERIAL
-                }
+                NodeRequest::PrimaryMaterial(_) => cluster::ACQUIRE_PRIMARY_MATERIAL,
                 NodeRequest::Acquire(_) | NodeRequest::Confirm(_) => cluster::ACQUIRE_CUSTODY,
-                NodeRequest::GithubCredentials => cluster::GITHUB_CREDENTIALS,
+                NodeRequest::SourceCredential(_) => cluster::SOURCE_CREDENTIAL,
             },
         }
     }
@@ -192,6 +228,25 @@ impl Call {
     ) -> Result<Reply> {
         let Context { tenant, now, host } = *context;
         let node = self.node;
+        if engine::hosting::standalone(node) {
+            match &self.command {
+                Command::Run(
+                    NodeRequest::Acquire(_)
+                    | NodeRequest::Confirm(_)
+                    | NodeRequest::PrimaryMaterial(_),
+                )
+                | Command::Transferred(_)
+                | Command::NotTransferred(..) => {}
+                Command::Run(NodeRequest::Write(op))
+                    if matches!(
+                        op.header.operation_id,
+                        cluster::PUBLISH_CONNECTIVITY
+                            | cluster::REPORT_INVENTORY
+                            | cluster::ACME_ATTEMPT_FAILURE
+                    ) => {}
+                _ => return Err(Error::Denied),
+            }
+        }
         let request = match self.command {
             Command::Confirm(version, rows) => {
                 return engine
@@ -202,13 +257,15 @@ impl Call {
                 engine.require_member(node)?;
                 return Ok(Reply::NodeClock(now));
             }
+            Command::NotTransferred(..) => return Ok(crate::secrets::RETRY_CUSTODY),
             Command::Transferred(reply) => {
-                let master = crate::secrets::master(host, tenant)?;
-                return acquisitions.transferred(engine, context, session, node, &master, *reply);
+                let node = engine.participant_route(reply.request.request.principal_id);
+                let node_keys = crate::secrets::node_keys(host, tenant)?;
+                return acquisitions
+                    .transferred(engine, context, session, node, &node_keys, *reply);
             }
             Command::Run(request) => request,
         };
-        let open = |id, sealed: &SecretSealed| host.unseal(tenant, id, sealed).map(Credential);
         match request {
             NodeRequest::ChunksSync(inv) => {
                 engine.sync_chunks(now, node, inv).map(Reply::ChunksSync)
@@ -232,39 +289,16 @@ impl Call {
                 ))
             }
             NodeRequest::PrimaryMaterial(request) => {
-                let master = crate::secrets::master(host, tenant)?;
-                let response =
-                    crate::replication::supply(engine, &tenant, &master, node, &request)?;
-                if matches!(
-                    response,
-                    datamodel::protocols::messages::AcquirePrimaryMaterial::MasterKey(_)
-                ) {
-                    acquisitions
-                        .replicas
-                        .insert(session, (now + 30_000, *request));
-                }
+                let node_keys = crate::secrets::node_keys(host, tenant)?;
+                let response = crate::replication::supply(engine, &node_keys, node, &request)?;
                 Ok(Reply::PrimaryMaterial(Box::new(response)))
-            }
-            NodeRequest::InstallSlot(write) => {
-                let (_, request) = acquisitions
-                    .replicas
-                    .remove(&session)
-                    .ok_or(Error::Denied)?;
-                let id = engine.install_replica_slot(now, &tenant, node, &request, *write)?;
-                Ok(Reply::PrimaryMaterial(Box::new(
-                    datamodel::protocols::messages::AcquirePrimaryMaterial::Installed(
-                        datamodel::protocols::NodeReceipt {
-                            entity_ids: vec![id],
-                        },
-                    ),
-                )))
             }
             NodeRequest::Acquire(request) => {
                 acquisitions.acquire(engine, context, members, session, node, request)
             }
             NodeRequest::Confirm(proof) => {
-                let master = crate::secrets::master(host, tenant)?;
-                acquisitions.confirm(engine, session, node, now, &master, *proof)
+                let node_keys = crate::secrets::node_keys(host, tenant)?;
+                acquisitions.confirm(engine, session, node, now, &node_keys, *proof)
             }
             NodeRequest::RuntimeInputs(input) => {
                 use datamodel::protocols as p;
@@ -275,26 +309,23 @@ impl Call {
                         plain_values: input.refs.plain_values,
                     },
                 )?;
+                if inputs.secrets.len() != input.requests.len() {
+                    return Err(Error::Denied);
+                }
                 let mut secrets = Vec::new();
-                for (reference, sealed) in inputs.secrets {
+                for ((reference, sealed), request) in inputs.secrets.into_iter().zip(input.requests)
+                {
+                    if request.context.reference != reference
+                        || request.context.purpose != p::ReleasePurpose::RuntimeInput
+                    {
+                        return Err(Error::Denied);
+                    }
+                    engine.check_release(Caller::Node(node), now, &request)?;
                     let certificate_chain = inputs
                         .certificates
                         .get(&(reference.secret_id, reference.version))
                         .cloned();
-                    let context = crate::secrets::context(
-                        engine,
-                        tenant,
-                        now,
-                        Caller::Node(node),
-                        reference,
-                        &sealed,
-                    )?;
-                    let request = p::ReleaseRequest {
-                        context,
-                        recipient: input.recipient.clone(),
-                        signature: None,
-                    };
-                    let vault = crate::secrets::master(host, tenant)?;
+                    let vault = crate::secrets::node_keys(host, tenant)?;
                     let released = acquisitions.input(engine, &vault, &sealed, &request)?;
                     secrets.push(p::InputRelease {
                         context: request.context,
@@ -312,42 +343,58 @@ impl Call {
                     plain_values,
                 }))
             }
-            NodeRequest::GithubCredentials => Ok(Reply::GithubCredentials(
-                engine
-                    .node_github(node)?
-                    .map(|(id, sealed, changed_at)| {
-                        Ok::<_, Error>(RepositoryCredential {
-                            token: open(id, &sealed)?,
-                            changed_at,
-                        })
-                    })
-                    .transpose()?,
-            )),
+            NodeRequest::SourceCredential(request) => {
+                use datamodel::protocols as p;
+                if request.context.purpose != p::ReleasePurpose::SourceFetch {
+                    return Err(Error::Denied);
+                }
+                engine.check_release(Caller::Node(node), now, &request)?;
+                let sealed = engine.source_credential(node, &request.context)?;
+                let vault = crate::secrets::node_keys(host, tenant)?;
+                let released = acquisitions.input(engine, &vault, &sealed, &request)?;
+                Ok(Reply::SourceCredential(Box::new(p::InputRelease {
+                    context: request.context,
+                    released,
+                    certificate_chain: None,
+                })))
+            }
             NodeRequest::Asset(r) => {
                 crate::dispatch::download(engine, host, tenant, engine.node_asset(node, r)?)
             }
             NodeRequest::IngressKey => {
                 engine.require_member(node)?;
-                let master = crate::secrets::master(host, tenant)?;
-                let key = crate::secrets::current(engine, tenant, None, &master)?;
+                let node_keys = crate::secrets::node_keys(host, tenant)?;
+                let key = crate::secrets::current(
+                    engine,
+                    tenant,
+                    datamodel::custody::Scope::Ingress,
+                    &node_keys,
+                )?;
                 Ok(Reply::IngressKey(key))
             }
             NodeRequest::Certificate(op, parts) => {
                 engine.require_member(node)?;
-                let master = crate::secrets::master(host, tenant)?;
+                let node_keys = crate::secrets::node_keys(host, tenant)?;
                 if op.custody_origin() != Some(parts.wrap.origin) {
                     return Err(Error::Invalid("key wrap made for another write"));
                 }
-                if crate::secrets::current(engine, tenant, None, &master)? != parts.custody {
+                if crate::secrets::current(
+                    engine,
+                    tenant,
+                    datamodel::custody::Scope::Ingress,
+                    &node_keys,
+                )? != parts.custody
+                {
                     return Err(Error::Law(&engine::law::SECRET_KEY_EPOCH));
                 }
+                let guard = engine.guard_key()?.version;
                 let changes =
                     engine.submit_certificate(now, Caller::Node(node), op, |id, _, cert| {
                         if now >= cert.not_after {
                             return Err(Error::Rule(Rule::AcmeCertificateInvalid));
                         }
-                        master
-                            .protect(id, &parts)
+                        node_keys
+                            .protect(id, guard, &parts)
                             .ok_or(Error::Invalid("invalid encrypted private key"))
                     })?;
                 Ok(Reply::NodeReceipt(
@@ -355,16 +402,20 @@ impl Call {
                 ))
             }
             NodeRequest::Write(op) => {
-                let caller = Caller::Node(node);
-                let changes = match op.header.operation_id {
+                let caller = match op.header.operation_id {
+                    cluster::PUBLISH_CONNECTIVITY
+                    | cluster::REPORT_INVENTORY
+                    | cluster::ACME_ATTEMPT_FAILURE => Caller::ControlPrincipal(
+                        engine.member_principal(node).ok_or(Error::Denied)?,
+                    ),
                     cluster::INSTANCE_STATUSES
                     | cluster::INSTANCE_SESSION
                     | cluster::NODE_STATUS
                     | cluster::NODE_REPORT
-                    | cluster::ACME_ATTEMPT_REPORT
-                    | cluster::ACME_ATTEMPT_FAILURE => engine.submit(now, caller, op),
+                    | cluster::ACME_ATTEMPT_REPORT => Caller::Node(node),
                     _ => return Err(Error::Denied),
-                }?;
+                };
+                let changes = engine.submit(now, caller, op)?;
                 Ok(Reply::NodeReceipt(
                     changes.into_iter().map(|m| m.entity_id).collect(),
                 ))

@@ -167,7 +167,18 @@ type Deployment@R1 {
                         }
                     }
                 }
+                /// Applies to virtual workload traffic for this pinned version.
+                connects_to@3: []oneof {
+                    type DeploymentTarget {
+                        deployment_id@1: Deployment.id
+                    }@1
+                    type OwnSpace {
+                    }@2
+                }
                 laws value {
+                    explicit_dependencies@4 {
+                        prose "The list is empty for host networking. Entries are distinct. OwnSpace covers every current and future virtual deployment in this space. Empty permits no connections to other deployments."
+                    }
                     port_forwarding_needs_virtual@1 {
                         forbid mode == Host && !port_forwarding.is_empty()
                     }
@@ -179,9 +190,17 @@ type Deployment@R1 {
             /// The service account the workload acts on the cluster as. With
             /// none, the workload is given no session. A write of a deployment
             /// whose saved or stated spec names an account needs run_as on it.
-            service_account@4: ?ServiceAccount.id
+            service_account@4: ?ServiceAccountRef
             /// Allows the privilege check without disclosing host paths.
             uses_host_mounts@5: bool
+            /// Authorised origin and verification policy for the private input.
+            source_ref@6: SourceRef
+            /// Digest of the exact executable artifact when available.
+            artifact_sha256@7: ?[32]u8
+            /// Evidence for the exact input under SignedInput.
+            input_signature@8: ?[64]u8
+            /// Digest of the canonical source input checked against the private partition.
+            input_digest@9: [32]u8
             laws value {
                 host_mounts_disclosed@3 {
                     assert uses_host_mounts == (container.runtime.host_mounts.len() > 0)
@@ -199,6 +218,8 @@ type Deployment@R1 {
     }
     scheduling@5: type Scheduling@C33 {
         running@1: bool
+        /// Dynamic placement selects an eligible worker at assignment time.
+        /// Moving a replica creates a new Instance with its own immutable node.
         placement@2: oneof {
             type DedicatedNodesScheduling@C12 {
                 nodes@1: []Node.id
@@ -213,9 +234,14 @@ type Deployment@R1 {
                     }
                 }
             }@1
+            type DynamicScheduling {
+            }@2
         }
         restart_generation@3: u32
         laws instance {
+            placement_kind_fixed@3 on update {
+                prose "Changing between dedicated and dynamic placement requires a new deployment."
+            }
             restart_moves_by_one@1 on update {
                 assert after.restart_generation == before.restart_generation || after.restart_generation == before.restart_generation + 1
             }
@@ -267,19 +293,25 @@ type Deployment@R1 {
         delete_needs_stopped@6 on delete {
             forbid before.scheduling.running
         }
+        volume_from_move@24 on create {
+            prose "A created Deployment states no volume_id. The clone of a move has the volume of its source: the volume_id of the source when it is present, the id of the source otherwise."
+        }
     }
     laws entity {
         deployment_identity@7 {
             prose "Within a space each deployment has a unique DNS label derived from its name as specified by DeploymentName."
         }
         address_refs_resolve@8 {
-            assert none a in dependencies.addresses : a.deployment_id == id || !(a.deployment_id->spec is ContainerSpec t && t.networking.mode == Virtual) || a.space_id != a.deployment_id->space_id
+            prose "An AddressEnv names another virtual deployment and its actual space. An unchanged reference may survive deletion as an unresolved dependency."
+        }
+        dynamic_storage@29 where scheduling.placement is DynamicScheduling {
+            prose "The initial dynamic placement form requires a stateless workload with no host or deployment volume mounts and no default volume."
         }
         cross_deployment_mounts_resolve@9 where scheduling.placement is DedicatedNodesScheduling p {
             assert all m in dependencies.volumes : m.deployment_id != id && m.deployment_id->scheduling.placement is DedicatedNodesScheduling q && q.nodes.first() == p.nodes.first() && m.deployment_id->spec is ContainerSpec s && !(s.container.runtime.default_volume is NoVolume)
         }
         address_refs_in_reach@10 {
-            prose "Each AddressEnv names a peer in the same space or the default space. OwnAddressEnv uses the receiving instance and creates no dependency."
+            prose "Each AddressEnv must be covered by connects_to. OwnAddressEnv needs no entry. Supplying an address grants no connectivity."
         }
         mount_sources_in_reach@11 {
             prose "Every cross-deployment mount names a deployment in the space of this deployment or in the default space."
@@ -292,11 +324,23 @@ type Deployment@R1 {
         }
     }
     laws global {
+        declared_peers@25 on change {
+            prose "A new exact dependency names another live virtual deployment. Each assigned version retains its own declarations. A missing peer is unreachable. A connection to another space also requires a current matching NetworkPolicy in that destination space."
+        }
+        local_account@26 {
+            prose "A space service account belongs to the deployment space. A cluster service account can be used in any space."
+        }
+        authorised_origin@27 on change {
+            prose "For a new or changed executable input the source pin names the current version available to this space. The repository or image must exactly match its origin. Revalidate availability before every new assignment or fetch. Retain the definition and exact input for audit after withdrawal."
+        }
+        signed_input@28 on change {
+            prose "A running specification using SignedInput requires a valid signature by a listed key over the selected immutable input. A mutable image tag alone is insufficient. A remote image requires the exact artifact digest before execution."
+        }
         placement_nodes_are_members@19 where scheduling.placement is DedicatedNodesScheduling p {
             assert all n in p.nodes : n->capabilities.containers is present && n->status in [MemberActive, MemberDraining]
         }
         stopped_after_write_on_draining_node@20 on change {
-            prose "Creating or updating a Deployment whose node is draining requires the written deployment to be stopped."
+            prose "Creating or updating a dedicated Deployment whose node is draining requires the written deployment to be stopped."
         }
         pinned_values_in_reach@21 {
             prose "Every secret, plain value and asset the spec pins is in the space of this deployment or in the default space."
@@ -307,10 +351,10 @@ type Deployment@R1 {
         /// resources as they were is not checked, so a deployment on a node
         /// whose capacity fell can be stopped.
         resources_within_node_capacity@22 on change {
-            prose "Creating a Deployment that states resources, or updating one so that they change, requires each to be no greater than the capacity its node states: memory_bytes its memory, cpu_millis 1000 times its CPUs, and the count of a kind its devices of the kind. A node that states no capacity takes no deployment that states resources."
+            prose "For dedicated placement, creating a Deployment that states resources, or updating one so that they change, requires each to be no greater than the capacity its node states: memory_bytes its memory, cpu_millis 1000 times its CPUs, and the count of a kind its devices of the kind. A node that states no capacity takes no deployment that states resources."
         }
         delete_needs_unnamed@23 on delete {
-            prose "A Deployment cannot be deleted while another Deployment names it in an address reference or in a cross-deployment mount, or while an Ingress, a NetworkPolicy, an AuthzGrant or an AuthzGrantTemplate names it. An Instance of it that has not ended does not stop the delete."
+            prose "A Deployment cannot be deleted while a mount, Ingress, destination policy, SpaceGrant or SpaceGrantTemplate names it. An external policy source, an address, a connectivity declaration or a surviving instance does not prevent deletion. A dangling connectivity reference permits nothing."
         }
     }
     laws access {
@@ -320,21 +364,27 @@ type Deployment@R1 {
         host_features@2 {
             prose "Creating or updating a Deployment requires the permission of each host feature it uses: deployment.use_host_mounts for a host mount, deployment.use_host_network for the Host networking mode, and outside that mode deployment.use_privileged_ports for a host port below 1024 in a port forward. An update requires them for the features of the stored deployment as well."
         }
+        use_source@6 on change {
+            prose "Creating a deployment or writing a running version requires source.use and current availability for its source in the deployment space. A change of executable input also requires source.use. Stopping or deleting it remains possible after withdrawal."
+        }
         runs_as@3 {
-            prose "Creating or updating a Deployment that names a ServiceAccount requires service_account.run_as on that account. An update requires it for the account of the stored deployment as well."
+            prose "Creating or updating a Deployment requires service_account.run_as for a local account or cluster_service_account.run_as for a cluster account. Check both the stored and proposed accounts on update. Deleting a deployment that uses a cluster account also requires cluster_service_account.run_as."
         }
         pins@4 on change {
             prose "Creating or updating a Deployment requires the view permission for every file pinned by the proposed spec, including unchanged pins. Each Secret requires secret.view, each PlainValue requires plain_value.view and each Asset requires asset.view. Pinning requires no secret.reveal. Removing a pin requires no permission on the removed file."
+        }
+        mounts@5 on change {
+            prose "Creating or updating a Deployment requires deployment.write on every deployment named by a cross-deployment mount of the proposed spec, including unchanged mounts. Removing a mount requires no permission on the removed deployment."
         }
     }
 }
 
 laws global deployment_and_scheduling@G2 {
     placements_allowed@1 {
-        prose "Each placement node is a worker. At least one enabled node access policy allows it to run deployments in this space and no enabled policy denies it."
+        prose "A placement requires RunDeployments on its worker for the deployment space. Each host feature requiring the author's deployment permission also requires the corresponding node capability, including a privileged ingress port. For each capability at least one enabled NodeAccessPolicy must allow it and none may deny it. Check dedicated targets and each serving, standby and draining assignment against their own pinned requirements. A policy change must leave them covered."
     }
     published_hostnames_allowed@2 {
-        prose "For every Ingress, at least one enabled space domain policy allows its target space to publish the hostname and no enabled policy denies it."
+        prose "Every Ingress hostname matches a DomainAllocation for the target space after the write. Releasing an allocation requires withdrawing or covering each affected publication in the same resulting state."
     }
     listeners_not_reserved@3 {
         prose "No port forward or Ingress claims a listener that the cluster settings hold on its node. No TCP port forward and Ingress claim the same port on a node."

@@ -61,30 +61,50 @@ fn subject(path: &[u64], leaf: &Core) -> Option<(Subject, u32)> {
         }
         NodeWrapper(v) => entity!(v, Node, unredacted),
         NetworkPolicyWrapper(v) => entity!(v, NetworkPolicy),
-        SpaceDomainPolicyWrapper(v) => entity!(v, SpaceDomainPolicy),
+        DomainAllocationWrapper(v) => entity!(v, DomainAllocation),
         NodeAccessPolicyWrapper(v) => entity!(v, NodeAccessPolicy),
-        AuthzGrantTemplateWrapper(v) => entity!(v, AuthzGrantTemplate),
-        AuthzGrantWrapper(v) => entity!(v, AuthzGrant),
+        ClusterGrantTemplateWrapper(v) => entity!(v, ClusterGrantTemplate),
+        ClusterGrantWrapper(v) => entity!(v, ClusterGrant),
+        SpaceGrantWrapper(v) => entity!(v, SpaceGrant),
+        SpaceGrantTemplateWrapper(v) => entity!(v, SpaceGrantTemplate),
+        SourceWrapper(v) => entity!(v, Source),
         NixStoreGenerationWrapper(v) => entity!(v, NixStoreGeneration),
         AcmeIssuanceAttemptWrapper(v) => entity!(v, AcmeIssuanceAttempt),
         InstanceWrapper(v) => entity!(v, Instance),
         IngressWrapper(v) => entity!(v, Ingress),
         SecretWrapper(v) => entity!(v, Secret, unredacted),
         PlainValueWrapper(v) => entity!(v, PlainValue, unredacted),
+        SecretPlacementWrapper(v) => (
+            (Type::SecretPlacement, v.value.unredacted.secret_id),
+            v.metadata.authorship.version.0,
+        ),
+        PlainValuePlacementWrapper(v) => (
+            (Type::PlainValuePlacement, v.value.unredacted.plain_value_id),
+            v.metadata.authorship.version.0,
+        ),
+        AssetPlacementWrapper(v) => (
+            (Type::AssetPlacement, v.value.unredacted.asset_id),
+            v.metadata.authorship.version.0,
+        ),
         VaultDirectoryWrapper(v) => entity!(v, VaultDirectory, unredacted),
         AssetViewWrapper(v) => (
-            (Type::Asset, v.value.asset.unredacted.id),
+            (Type::Asset, v.value.asset.id),
             v.metadata.authorship.version.0,
         ),
         AssetDirectoryWrapper(v) => entity!(v, AssetDirectory, unredacted),
         UserWrapper(v) => entity!(v, User, unredacted),
+        UserProfileWrapper(v) => (
+            (Type::UserProfile, v.value.unredacted.user_id),
+            v.metadata.authorship.version.0,
+        ),
         AgentSessionWrapper(v) => entity!(v, AgentSession, unredacted),
         UserSessionWrapper(v) => entity!(v, UserSession, unredacted),
         UserInviteWrapper(v) => entity!(v, UserInvite, unredacted),
-        UserRecoveryWrapper(v) => entity!(v, UserRecovery, unredacted),
+        UserRecoveryWrapper(v) => entity!(v, UserRecovery),
         NodeInviteWrapper(v) => entity!(v, NodeInvite, unredacted),
         NodeProfileWrapper(v) => entity!(v, NodeProfile, unredacted),
-        ServiceAccountWrapper(v) => entity!(v, ServiceAccount),
+        ClusterServiceAccountWrapper(v) => entity!(v, ClusterServiceAccount),
+        SpaceServiceAccountWrapper(v) => entity!(v, SpaceServiceAccount),
         AgentSessionInviteWrapper(v) => entity!(v, AgentSessionInvite, unredacted),
         _ => return None,
     })
@@ -130,12 +150,12 @@ impl Indexes {
                 }
                 return;
             }
-            Core::SecretWrapper(v) => (
+            Core::SecretPlacementWrapper(v) => (
                 v.value.unredacted.space_id.map(|s| s.0),
                 v.value.unredacted.directory_id,
-                v.value.unredacted.key.0.clone(),
+                v.value.redacted.key.0.clone(),
             ),
-            Core::PlainValueWrapper(v) => (
+            Core::PlainValuePlacementWrapper(v) => (
                 Some(v.value.unredacted.space_id.0),
                 v.value.unredacted.directory_id,
                 v.value.redacted.key.0.clone(),
@@ -366,8 +386,7 @@ impl Viewer {
             .map(|(version, _, value)| (version, value))
     }
 
-    /// Value pins use the version in the path, which can differ from
-    /// the write version when an edit only changes placement.
+    /// Content and placement each use their own latest visible version.
     pub fn edit_leaf(&self, kind: Type, id: u64) -> Option<(u32, &[u64], &Core)> {
         let key = (kind, id);
         let mut held = BTreeMap::new();
@@ -433,10 +452,16 @@ impl Viewer {
             })
     }
 
-    /// No space: a system secret.
+    /// Resolve the current name to the latest content or directory.
+    /// System secrets with a placement use no space or directory.
     pub fn vault_entry(&self, space: Option<u64>, dir: Option<u64>, name: &str) -> Option<&Core> {
-        let key = self.indexes.vault.get(&(space, dir, name.into()))?;
-        self.indexes.latest(&self.core, *key)
+        let &(kind, id) = self.indexes.vault.get(&(space, dir, name.into()))?;
+        let content = match kind {
+            Type::SecretPlacement => Type::Secret,
+            Type::PlainValuePlacement => Type::PlainValue,
+            _ => kind,
+        };
+        self.latest(content, id)
     }
 
     pub fn placement_nodes(&self, space: u64) -> impl Iterator<Item = u64> + '_ {
@@ -592,5 +617,157 @@ impl Following {
         }
         while self.advance().await? {}
         Ok(self.viewer)
+    }
+}
+
+impl Viewer {
+    /// Prepare the context for a new signature from the reviewed state.
+    /// The engine derives it independently from the staged result.
+    pub fn prepare_signing_context(
+        &self,
+        write: &mut p::ProposedWrite,
+        context: &p::SigningContext,
+    ) -> Result<(), Malformed> {
+        use datamodel::{Record, entities::core::*, partitions::unredacted as public};
+        if write.signature.is_some() || write.signing_context_hint.is_some() {
+            return Err(Malformed);
+        }
+        let mut scopes = BTreeSet::new();
+        let event = write.signing_event(None)?;
+        for mutation in &event.mutations {
+            let h = &mutation.header;
+            let kind = Type::from_tag(h.entity_type).ok_or(Malformed)?;
+            let prior = || self.edit_base(kind, h.entity_id).map(|(_, value)| value);
+            let body = mutation.unredacted.as_deref();
+            let scope = match kind {
+                Type::ClusterGrant
+                | Type::ClusterGrantTemplate
+                | Type::UserKey
+                | Type::ClusterServiceAccount => 0,
+                Type::SpaceGrant => match body {
+                    Some(bytes) => SpaceGrant::decode(bytes)?.space_id.0,
+                    None => match prior() {
+                        Some(Core::SpaceGrantWrapper(g)) => g.value.space_id.0,
+                        _ => return Err(Malformed),
+                    },
+                },
+                Type::SpaceGrantTemplate => match body {
+                    Some(bytes) => SpaceGrantTemplate::decode(bytes)?.space_id,
+                    None => match prior() {
+                        Some(Core::SpaceGrantTemplateWrapper(g)) => g.value.space_id,
+                        _ => return Err(Malformed),
+                    },
+                }
+                .map_or(0, |space| space.0),
+                Type::SpaceServiceAccount => match body {
+                    Some(bytes) => SpaceServiceAccount::decode(bytes)?.space_id.0,
+                    None => match prior() {
+                        Some(Core::SpaceServiceAccountWrapper(a)) => a.value.space_id.0,
+                        _ => return Err(Malformed),
+                    },
+                },
+                Type::SystemConfig => {
+                    let Some(Core::SystemConfigWrapper(c)) = prior() else {
+                        return Err(Malformed);
+                    };
+                    if public::SystemConfig::decode(body.ok_or(Malformed)?)?
+                        .settings
+                        .auth
+                        .public_origin
+                        == c.value.unredacted.settings.auth.public_origin
+                    {
+                        continue;
+                    }
+                    0
+                }
+                Type::User => {
+                    let approved = |s: UserStatus| {
+                        matches!(s, UserStatus::Active | UserStatus::RecoveringLocked).then_some(s)
+                    };
+                    let before = match prior() {
+                        Some(Core::UserWrapper(u)) => approved(u.value.unredacted.status),
+                        _ => None,
+                    };
+                    let after = body
+                        .map(public::User::decode)
+                        .transpose()?
+                        .and_then(|u| approved(u.status));
+                    if before == after {
+                        continue;
+                    }
+                    0
+                }
+                Type::Node => {
+                    let member = |n: &public::Node| {
+                        matches!(
+                            n.status,
+                            NodeLifecycleStatus::MemberActive | NodeLifecycleStatus::MemberDraining
+                        )
+                        .then(|| {
+                            (
+                                n.status,
+                                n.signing_key.clone(),
+                                n.reported.tls_key_fingerprint,
+                                n.reported.wg_public_key,
+                            )
+                        })
+                    };
+                    let before = match prior() {
+                        Some(Core::NodeWrapper(n)) => member(&n.value.unredacted),
+                        _ => None,
+                    };
+                    let after = body
+                        .map(public::Node::decode)
+                        .transpose()?
+                        .as_ref()
+                        .and_then(member);
+                    if before == after {
+                        continue;
+                    }
+                    0
+                }
+                _ => continue,
+            };
+            scopes.insert(scope);
+        }
+        if !scopes.is_empty()
+            && let Some(head) = &self.head
+            && (context.anchor.block_seq < head.block_seq.0
+                || (context.anchor.block_seq == head.block_seq.0
+                    && context.anchor.stream() != head.seal.core))
+        {
+            return Err(Malformed);
+        }
+        let mut heads = BTreeMap::new();
+        for scope in scopes {
+            let mut matches = context.authorisation.iter().filter(|h| h.scope == scope);
+            let previous = matches.next().ok_or(Malformed)?;
+            if matches.next().is_some() || !context.anchor.contains(previous) {
+                return Err(Malformed);
+            }
+            heads.insert(scope, previous.history);
+        }
+        let previous = datamodel::authorisation::predecessors(&context.tenant, &heads);
+        let admission =
+            if event.header.operation_id == datamodel::operation_id::client::USER_APPROVAL {
+                let user = event.mutations.first().ok_or(Malformed)?.header.entity_id;
+                let mut keys: Vec<_> = context
+                    .pending_keys
+                    .iter()
+                    .filter(|k| k.user_id == user && k.status == UserKeyStatus::Active)
+                    .map(datamodel::views::of)
+                    .collect();
+                keys.sort_by_key(|k| k.id());
+                if keys.is_empty() || keys.windows(2).any(|pair| pair[0].id() == pair[1].id()) {
+                    return Err(Malformed);
+                }
+                Some(datamodel::authority::admission(
+                    keys.iter().map(|k| k.as_ref()),
+                ))
+            } else {
+                None
+            };
+        write.signing_context_hint = datamodel::authorisation::signing_context(previous, admission);
+        Ok(())
     }
 }

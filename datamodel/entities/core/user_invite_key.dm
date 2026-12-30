@@ -1,6 +1,6 @@
-/// One copy of a UserInvite link. The issuer signs the create with
-/// ID zero at copy time. Registration assigns the ID independently of
-/// redemption. Both operations require a live issuer and an open parent.
+/// One copy of a UserInvite link. The issuer registers the public key before sharing the URL.
+/// Expiry or revocation of the temporary signing key leaves copies valid.
+/// Each use requires the active permanent credential, active user and open parent.
 type UserInviteKey@R47 {
     id@1: u64 [key]
     invite_id@2: UserInvite.id
@@ -8,12 +8,12 @@ type UserInviteKey@R47 {
     public_key@4: [32]u8
     laws access {
         issuer@3 {
-            prose "Only a live cluster administrator's own UserSigningKey can sign this create. Each use must recheck that authority and the parent policy."
+            prose "Only a live cluster administrator's own UserSigningKey can sign this create. Each use rechecks the user’s current authority and the parent policy."
         }
     }
     laws global {
         unique_copy@4 {
-            prose "The public key must be unique across UserInviteKey, UserRecoveryKey and NodeInviteKey records, including spent and expired copies."
+            prose "The public key must be unique across UserInviteKey, UserRecoveryKey, NodeInviteKey and AgentSessionInviteKey records, including spent and expired copies."
         }
     }
     laws instance {

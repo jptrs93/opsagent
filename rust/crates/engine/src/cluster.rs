@@ -1,31 +1,20 @@
-//! The primary owns the cluster keys. Enrollment stores only the node and
-//! its immutable public-key identifier. Certificate issuance is a read.
-use crate::{Engine, Error, Mutation, Result, VaultEntry, operations::system, series::*};
+//! The workload CA is sealed under the leader scope. Member transport
+//! keys belong to individual participants and stay on their machines.
+use crate::{Engine, Error, Mutation, Result, operations::system, series::*};
 use datamodel::entities::core::*;
 
 #[derive(Debug, Clone, Copy)]
 pub enum Slot {
-    CaCert,
-    CaKey,
-    PrimaryCert,
-    PrimaryKey,
     WorkloadCaCert,
     WorkloadCaKey,
 }
 
 impl Slot {
-    fn name(self) -> FileName {
-        FileName(
-            match self {
-                Self::CaCert => "internal.cluster.ca.cert",
-                Self::CaKey => "internal.cluster.ca.key",
-                Self::PrimaryCert => "internal.cluster.primary.cert",
-                Self::WorkloadCaCert => "internal.workload.ca.cert",
-                Self::WorkloadCaKey => "internal.workload.ca.key",
-                Self::PrimaryKey => "internal.cluster.primary.key",
-            }
-            .into(),
-        )
+    pub fn purpose(self) -> SystemSecretPurpose {
+        match self {
+            Self::WorkloadCaCert => SystemSecretPurpose::WorkloadCaCertificate,
+            Self::WorkloadCaKey => SystemSecretPurpose::WorkloadCaKey,
+        }
     }
 }
 
@@ -38,47 +27,45 @@ pub enum EnrollmentState {
 }
 
 impl Engine {
-    /// Trusted provisioning. The host seals each value against the allocated
-    /// secret ID. A partial or pre-existing identity must never be replaced.
-    pub fn bootstrap_cluster(
+    /// Trusted provisioning. The first epochs of the ingress scope and of
+    /// the leader scope are reserved here. The host mints the returned key
+    /// of the leader scope next, and seals the cluster secrets to it after
+    /// that.
+    pub fn bootstrap_cluster(&mut self, now: i64) -> Result<CustodialKey> {
+        self.write(now, |w| {
+            w.prepare_custody(crate::custody::Changes {
+                founding: true,
+                ..Default::default()
+            })?;
+            w.current_custodial_key(datamodel::custody::Scope::Leader)?
+                .expect("the founding reserves the leader scope")
+                .to_owned_record()
+                .map_err(Into::into)
+        })
+    }
+
+    /// The host seals each value against the allocated secret ID, to the
+    /// key of the leader scope. A partial or pre-existing identity must
+    /// never be replaced.
+    pub fn seal_cluster(
         &mut self,
         now: i64,
-        primary: Node,
-        local_custodian: bool,
-        mut seal: impl FnMut(Slot, u64) -> Result<SecretSealed>,
+        mut seal: impl FnMut(Slot, u64) -> Result<CustodialSealed>,
     ) -> Result<()> {
         self.write(now, |w| {
-            let header = w.primary_header(system::BOOTSTRAP_CLUSTER);
-            assert!(
-                primary.unredacted.id == header.author
-                    && primary.unredacted.status == NodeLifecycleStatus::MemberActive,
-                "bootstrap the cluster with the configured primary member"
-            );
+            let header = w.leader_header(system::BOOTSTRAP_CLUSTER);
             let mut changes = Vec::new();
-            if let Some(saved) = w.view().latest::<Node>(primary.unredacted.id)? {
-                assert!(
-                    saved.unredacted.reported.identifier == primary.unredacted.reported.identifier
-                        && saved.unredacted.signing_public_key
-                            == primary.unredacted.signing_public_key,
-                    "bootstrap the cluster with the primary of its control genesis"
-                );
-            } else {
-                changes.push(Mutation::Create(primary.into()));
-            }
             let first = w.next_id(SECRET);
-            for (i, slot) in [
-                Slot::CaCert,
-                Slot::CaKey,
-                Slot::PrimaryCert,
-                Slot::PrimaryKey,
-                Slot::WorkloadCaCert,
-                Slot::WorkloadCaKey,
-            ]
-            .into_iter()
-            .enumerate()
+            for (i, slot) in [Slot::WorkloadCaCert, Slot::WorkloadCaKey]
+                .into_iter()
+                .enumerate()
             {
                 assert!(
-                    w.view().vault_entry(&(None, None, slot.name())).is_none(),
+                    w.view()
+                        .laws()
+                        .files
+                        .internal_secret(slot.purpose(), None)
+                        .is_none(),
                     "bootstrap the cluster of a tenant once"
                 );
                 let id = first
@@ -88,33 +75,23 @@ impl Engine {
                     Secret::from(LogicalSecret {
                         id,
                         space_id: None,
-                        key: slot.name(),
-                        directory_id: None,
+                        purpose: Some(slot.purpose()),
+                        ingress_hostname: None,
                         sealed: Some(seal(slot, id)?),
-                        value: None,
                     })
                     .into(),
                 ));
             }
             let delta = w.prepare_changes(changes)?;
-            let leader = header.author;
             w.apply(header, None, delta)?;
-            w.prepare_custody(crate::custody::Changes {
-                system: true,
-                admitted: if local_custodian {
-                    vec![leader]
-                } else {
-                    vec![]
-                },
-                ..Default::default()
-            })
+            Ok(())
         })
     }
 
     /// Give a new installation a workspace separate from the internal secrets.
     pub fn provision_defaults(&mut self, now: i64) -> Result<()> {
         self.write(now, |w| {
-            let header = w.primary_header(system::BOOTSTRAP_CLUSTER);
+            let header = w.leader_header(system::BOOTSTRAP_CLUSTER);
             let space = Space {
                 id: SpaceNumber(1),
                 name: Label("global".into()),
@@ -137,28 +114,14 @@ impl Engine {
                     },
                 },
             };
-            let ingress = SpaceDomainPolicy {
-                id: 1,
-                name: Name("default_ingress_domains".into()),
-                disabled: false,
-                rule: SpaceDomainRule {
-                    effect: SpaceDomainEffect::Allow,
-                    selector: SpaceDomainSelector {
-                        spaces: SpaceDomainSelectorSpaces::AuthzAllSpaces(AuthzAllSpaces {}),
-                        domains: SpaceDomainSelectorDomains::AllDomains(AllDomains {
-                            excluding: vec![],
-                        }),
-                    },
-                },
-            };
-            let [cluster, space_admin] = crate::builtin::templates();
+            let cluster = crate::builtin::cluster_admin();
+            let space_admin = crate::builtin::space_admin();
             let delta = w.prepare_changes([
                 Mutation::Create(cluster.into()),
                 Mutation::Create(space_admin.into()),
                 Mutation::Create(crate::builtin::user_visibility().into()),
                 Mutation::Create(space.into()),
                 Mutation::Create(placement.into()),
-                Mutation::Create(ingress.into()),
             ])?;
             w.apply(header, None, delta)?;
             w.prepare_custody(crate::custody::Changes {
@@ -168,82 +131,53 @@ impl Engine {
         })
     }
 
-    /// Trusted maintenance. Leave both keys and the CA unchanged.
-    pub fn renew_primary_certificate(
-        &mut self,
-        now: i64,
-        issue: impl FnOnce(u64, &str) -> Result<SecretSealed>,
-    ) -> Result<()> {
-        self.write(now, |w| {
-            let header = w.primary_header(system::RENEW_PRIMARY_CERTIFICATE);
-            let view = w.view();
-            let primary = view.require::<Node>(header.author)?;
-            let Some(VaultEntry::Secret(id)) =
-                view.vault_entry(&(None, None, Slot::PrimaryCert.name()))
-            else {
-                return Err(Error::Unavailable);
-            };
-            let mut cert = view.require::<Secret>(id)?;
-            cert.redacted.sealed = Some(issue(id, &primary.unredacted.reported.identifier)?);
-            let delta = w.prepare_changes([w.put(cert)?])?;
-            w.apply(header, None, delta)?;
-            Ok(())
-        })
+    pub fn cluster_secret(&self, slot: Slot) -> Result<(u64, CustodialSealed)> {
+        let id = self.cluster_slot_id(slot).ok_or(Error::Unavailable)?;
+        let secret = self
+            .latest_view::<Secret>(id)?
+            .and_then(|v| v.value)
+            .ok_or(Error::Unavailable)?;
+        let sealed = secret
+            .redacted()
+            .sealed()
+            .ok_or(Error::Unavailable)?
+            .to_owned_record()?;
+        Ok((id, sealed))
     }
 
-    pub fn adopt_node_key(&mut self, now: i64, name: &str, identifier: &str) -> Result<()> {
+    pub(crate) fn cluster_slot_id(&self, slot: Slot) -> Option<u64> {
+        self.indexes()
+            .laws
+            .files
+            .internal_secret(slot.purpose(), None)
+    }
+
+    pub fn enrollment_state(&self, tls_key_fingerprint: &[u8; 32]) -> Result<EnrollmentState> {
         use NodeLifecycleStatus::*;
-        self.write(now, |w| {
-            let header = w.primary_header(system::ADOPT_NODE_KEY);
-            let view = w.view();
-            let id = view
-                .laws()
-                .names
-                .node_identifier(name)
-                .ok_or(Error::Denied)?;
-            let mut node = view.require::<Node>(id)?;
-            if crate::validation::key_identifier(name)
-                || !node.unredacted.worker()
-                || !matches!(node.unredacted.status, MemberActive | MemberDraining)
-            {
-                return Err(Error::Denied);
-            }
-            node.unredacted.reported.identifier = identifier.into();
-            let delta = w.prepare_changes([w.put(node)?])?;
-            w.apply(header, None, delta)?;
-            Ok(())
-        })
-    }
-
-    pub fn cluster_secret(&self, slot: Slot) -> Result<(u64, SecretSealed)> {
-        let Some(&VaultEntry::Secret(id)) =
-            self.indexes()
-                .laws
-                .files
-                .vault
-                .get(&(None, None, slot.name()))
-        else {
-            return Err(Error::Unavailable);
-        };
-        let secret = self.latest::<Secret>(id)?.unwrap().value.unwrap();
-        Ok((id, secret.redacted.sealed.unwrap()))
-    }
-
-    pub fn enrollment_state(&self, identifier: &str) -> Result<EnrollmentState> {
-        use NodeLifecycleStatus::*;
-        let Some(&id) = self.indexes().laws.names.node_identifiers.get(identifier) else {
+        let Some(&id) = self.indexes().laws.names.tls_keys.get(tls_key_fingerprint) else {
             return Ok(EnrollmentState::Unknown);
         };
-        let node = self.latest::<Node>(id)?.unwrap().value.unwrap();
-        if !node.unredacted.worker() {
+        let member = self.latest_view::<Node>(id)?.unwrap().value.unwrap();
+        let node = member.unredacted();
+        let principal = self
+            .control()
+            .and_then(|c| crate::validation::node_principal(&c.state, &node).map(|p| (p, c)));
+        // A local worker on the leader does not collect a remote enrolment.
+        if principal.is_some_and(|(p, c)| ::control::leader(&c.state).id == p) {
             return Ok(EnrollmentState::Rejected);
         }
-        Ok(match node.unredacted.status {
+        // A control-only standby has an enrolled TLS key but no containers.
+        if node.capabilities().containers().is_none()
+            && !principal.is_some_and(|(p, c)| ::control::standby_assignment(&c.state, p).is_some())
+        {
+            return Ok(EnrollmentState::Rejected);
+        }
+        Ok(match node.status() {
             EnrollmentRequested => EnrollmentState::Pending,
             EnrollmentCancelled | MemberEvicted => EnrollmentState::Rejected,
             MemberActive | MemberDraining => EnrollmentState::Member {
                 id,
-                name: node.unredacted.operator.name.0,
+                name: node.operator().name().to_owned(),
             },
         })
     }

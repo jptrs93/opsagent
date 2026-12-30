@@ -12,7 +12,7 @@ use datamodel::{
         self as p,
         SubscriptionMode::{self, *},
     },
-    wire::CoreStreamFrame,
+    wire::{ControlSequence, CoreStreamFrame},
 };
 use std::{
     collections::VecDeque,
@@ -36,10 +36,12 @@ pub struct Delivery {
 }
 
 pub enum Data {
+    Connectivity(datamodel::wire::ClusterConnectivity),
     Replay(Arc<p::ReplayBatch>),
     CaughtUp(u64),
     Full(Arc<Block>),
-    Projection(projection::NodeFrame, Option<Arc<CoreStreamFrame>>),
+    Projection(projection::NodeFrame),
+    Core(Arc<CoreStreamFrame>),
     EntitySnapshot(p::EntityFrame),
     EntityUpdate(p::EntityFrame, Arc<CoreStreamFrame>),
 }
@@ -47,10 +49,12 @@ pub enum Data {
 impl std::fmt::Debug for Data {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Connectivity(_) => f.write_str("Connectivity"),
             Self::Replay(b) => write!(f, "Replay({}..={})", b.first, b.through),
             Self::CaughtUp(h) => write!(f, "CaughtUp({h})"),
             Self::Full(b) => write!(f, "Full({})", b.block_seq.0),
-            Self::Projection(frame, _) => write!(f, "Projection({})", frame.block_seq),
+            Self::Core(frame) => write!(f, "Core({})", frame.block_seq),
+            Self::Projection(frame) => write!(f, "Projection({})", frame.block_seq),
             Self::EntitySnapshot(frame) => write!(f, "EntitySnapshot({})", frame.block_seq),
             Self::EntityUpdate(frame, _) => write!(f, "EntityUpdate({})", frame.block_seq),
         }
@@ -58,17 +62,16 @@ impl std::fmt::Debug for Data {
 }
 
 impl Data {
-    pub fn message(self) -> p::messages::Connect {
-        use p::messages::Connect as C;
+    pub fn message(self) -> p::messages::ClusterSubscribe {
+        use p::messages::ClusterSubscribe as C;
         match self {
+            Self::Connectivity(routes) => C::Connectivity(routes),
             Self::Replay(b) => C::Replay(Arc::unwrap_or_clone(b)),
             Self::CaughtUp(h) => C::CaughtUp(h),
             Self::Full(b) => C::Full(b),
-            Self::Projection(f, _) if f.snapshot => C::Snapshot(f.into()),
-            Self::Projection(f, core) => C::Update(Box::new(p::NodeUpdate {
-                projection: f.into(),
-                core: core.map(Arc::unwrap_or_clone),
-            })),
+            Self::Projection(f) if f.snapshot => C::Snapshot(f.into()),
+            Self::Projection(f) => C::Update(f.into()),
+            Self::Core(frame) => C::Core(Arc::unwrap_or_clone(frame)),
             Self::EntitySnapshot(entities) => C::EntitySnapshot(entities),
             Self::EntityUpdate(entities, core) => C::EntityUpdate(Box::new(p::EntityUpdate {
                 entities,
@@ -96,6 +99,7 @@ impl Read {
         let mut through = self.after;
         let mut data = Vec::new();
         let mut bytes = 0;
+        let mut pending: Option<CoreStreamFrame> = None;
         // Never split a record. The last one may exceed the byte budget.
         while through < self.target && through - self.after < READ_BLOCKS && bytes < READ_BYTES {
             through += 1;
@@ -104,13 +108,30 @@ impl Read {
             match self.mode {
                 // The log already contains the canonical Block bytes.
                 Full => codec::put_len_prefixed(&mut data, r.payload()),
-                Redacted | Entities => {
+                Core | Entities => {
                     let b = Block::decode(r.payload()).map_err(|_| io::ErrorKind::InvalidData)?;
+                    // Every control decision must be first in its block.
+                    // Preserve the preceding seal so the reader can prove it.
+                    if let Some(previous) = pending.take()
+                        && b.writes.first().is_some_and(|w| {
+                            w.header.operation_id == engine::control::APPLY_CONTROL
+                        })
+                    {
+                        codec::put_len_prefixed(&mut data, &previous.encoded());
+                    }
                     let frame = CoreStreamFrame::from_block(&b);
-                    codec::put_len_prefixed(&mut data, &frame.encoded());
+                    if frame.events.is_empty() && through != 1 {
+                        pending = Some(frame);
+                    } else {
+                        codec::put_len_prefixed(&mut data, &frame.encoded());
+                    }
                 }
                 Projection => unreachable!(),
             }
+        }
+        // Every batch ends at a real seal the subscriber can resume from.
+        if let Some(last) = pending {
+            codec::put_len_prefixed(&mut data, &last.encoded());
         }
         Ok(p::ReplayBatch {
             first: self.after + 1,
@@ -131,15 +152,15 @@ pub(super) struct CheckCursor {
     pub tenant: TenantId,
     pub connection: ConnectionId,
     pub id: RequestId,
-    pub hello: p::NodeHello,
+    pub hello: p::SubscriptionRequest,
 }
 
 impl CheckCursor {
     fn matches(&self, reader: &Reader) -> io::Result<bool> {
         let cursor = self.hello.full_through.as_ref().unwrap();
-        let record = reader.get(self.tenant, cursor.block_seq.0)?;
+        let record = reader.get(self.tenant, cursor.block_seq)?;
         let block = Block::decode(record.payload()).map_err(|_| io::ErrorKind::InvalidData)?;
-        Ok(engine::control::reference(block.epoch, block.block_seq, &block.seal) == *cursor)
+        Ok(engine::control::reference(block.block_seq.0, &block.seal) == *cursor)
     }
 }
 
@@ -222,11 +243,11 @@ impl<'a> Publication<'a> {
             .clone()
     }
 
-    // A buffered publication is still history until the handoff. Use the
-    // exact same list encoding as disk replay, including reported-only blocks.
+    // Each buffered publication is its own replay batch, so it always
+    // carries its final seal, including on reported-only blocks.
     fn tail(&self, mode: SubscriptionMode) -> Arc<p::ReplayBatch> {
         let slot = match mode {
-            Redacted | Entities => &self.redacted_tail,
+            Core | Entities => &self.redacted_tail,
             Full => &self.full_tail,
             Projection => unreachable!(),
         };
@@ -234,7 +255,7 @@ impl<'a> Publication<'a> {
             let seq = self.block.block_seq.0;
             let mut data = Vec::new();
             match mode {
-                Redacted | Entities => {
+                Core | Entities => {
                     codec::put_len_prefixed(&mut data, &self.redacted().encoded());
                 }
                 Full => codec::put_len_prefixed(&mut data, &self.block.encoded()),
@@ -269,6 +290,11 @@ pub(super) struct Subscription {
     pub connection: ConnectionId,
     pub request: RequestId,
     pub mode: SubscriptionMode,
+    pub requested_entities: bool,
+    pub delegated: bool,
+    pub routes: datamodel::wire::ClusterConnectivity,
+    /// What the snapshot of a projection stream carries, from its welcome.
+    pub control: Option<ControlSequence>,
     through: u64,
     phase: Phase,
     reading: bool,
@@ -289,6 +315,10 @@ impl Subscription {
             connection,
             request,
             mode,
+            requested_entities: false,
+            delegated: false,
+            routes: Default::default(),
+            control: None,
             through,
             phase: Self::phase(through, head),
             reading: false,
@@ -308,8 +338,12 @@ impl Subscription {
             }
         }
     }
+    pub(super) fn live(&self) -> bool {
+        matches!(self.phase, Phase::Live)
+    }
+
     pub(super) fn projecting(&self) -> bool {
-        matches!(self.phase, Phase::Live) && self.mode != Full
+        self.live() && self.mode == Projection && !self.delegated
     }
 
     fn capacity(&self) -> bool {
@@ -353,18 +387,22 @@ impl Subscription {
         &mut self,
         tenant: TenantId,
         head: u64,
-        snapshot: impl FnOnce() -> Data,
+        snapshot: impl FnOnce(Option<ControlSequence>) -> Data,
         out: &mut VecDeque<Output>,
     ) -> Option<Read> {
         if self.reading || matches!(self.phase, Phase::Live) {
             return None;
         }
+        if self.delegated {
+            self.phase = Phase::Live;
+            return None;
+        }
         while self.capacity() {
             if self.mode == Projection || self.through == head {
-                let data = if self.mode == Full {
+                let data = if matches!(self.mode, Full | Core) {
                     Data::CaughtUp(head)
                 } else {
-                    snapshot()
+                    snapshot(self.control.take())
                 };
                 // One cutover frame per connection, independently bounded
                 // by SERVER_LIMIT. It uses a frame slot, no replay bytes.
@@ -412,6 +450,29 @@ impl Subscription {
     }
     /// Live overflow ends the subscription. Replaying consumers can always
     /// fall back to the durable log from the last queued sequence.
+    pub(super) fn update_routes(
+        &mut self,
+        routes: &datamodel::wire::ClusterConnectivity,
+        out: &mut VecDeque<Output>,
+    ) -> bool {
+        if self.routes == *routes {
+            return true;
+        }
+        if !self.capacity() {
+            return false;
+        }
+        self.routes = routes.clone();
+        self.queue(
+            Box::new(Delivery {
+                credit: None,
+                charge: routes.encoded().len(),
+                data: Data::Connectivity(routes.clone()),
+            }),
+            out,
+        );
+        true
+    }
+
     pub(super) fn published(
         &mut self,
         publication: &Publication<'_>,
@@ -419,6 +480,9 @@ impl Subscription {
         entities: impl FnOnce() -> p::EntityFrame,
         out: &mut VecDeque<Output>,
     ) -> bool {
+        if self.delegated {
+            return true;
+        }
         let seq = publication.block.block_seq.0;
         match &mut self.phase {
             Phase::Replaying { .. } => {}
@@ -442,8 +506,8 @@ impl Subscription {
                             .get_or_init(|| Arc::new(publication.block.clone()))
                             .clone(),
                     ),
-                    Projection => Data::Projection(frame.unwrap(), None),
-                    Redacted => Data::Projection(frame.unwrap(), Some(publication.redacted())),
+                    Projection => Data::Projection(frame.unwrap()),
+                    Core => Data::Core(publication.redacted()),
                     Entities => Data::EntityUpdate(entities(), publication.redacted()),
                 };
                 // The transport also accounts for actual encoded live bytes.

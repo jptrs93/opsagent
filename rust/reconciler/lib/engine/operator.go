@@ -429,6 +429,14 @@ func (op DeploymentOperator) prepareImage(ctx context.Context, instanceID uint64
 		Inputs: apigen.InputsStatus_INPUTS_STATUS_READY,
 		Image:  started,
 	})
+	if !isNetproxy(dep) {
+		assignment := githubcredentials.Assignment{InstanceID: instanceID, DeploymentID: dep.Deployment.ID, Version: dep.Version()}
+		if op.GithubCredentials == nil || op.GithubCredentials.CheckSource(ctx, assignment) != nil {
+			log.Error("source unavailable for this assignment")
+			return prepare.StatusUpdate{Inputs: apigen.InputsStatus_INPUTS_STATUS_READY, Image: apigen.ImageStatus_IMAGE_STATUS_FAILED}
+		}
+		ctx = githubcredentials.ForAssignment(ctx, assignment)
+	}
 	artifact, status := run(ctx, dep, log)
 	return prepare.StatusUpdate{
 		Artifact: artifact,

@@ -1,9 +1,13 @@
-//! Unsigned inner custody suites shared by the writer, keeper, holders
+//! Unsigned inner custody suites shared by the writer, secret guard, holders
 //! and recipient. Standard custody decrypts at a holder. Threshold custody
 //! combines two proved partials at the recipient.
 mod join;
-pub use join::{accepts, confirm_mint, join_offer, mint_offer, transfer_request};
+pub use join::{
+    accepts, confirm_mint, join_offer, mint_offer, minted, transfer_request, valid_pair,
+};
+mod envelope;
 mod proof;
+mod recovery;
 use chacha20poly1305::{
     KeyInit, XChaCha20Poly1305,
     aead::{Aead, Payload},
@@ -14,15 +18,21 @@ use curve25519_dalek::{
 use datamodel::entities::core::CustodySuite::{self, Standard, Tdh2a};
 use datamodel::{
     Record,
-    entities::core::{CustodialKey, NonEmptyBytes, PositiveU64, SpaceNumber},
+    custody::Scope,
+    entities::core::{CustodialKey, NonEmptyBytes, PositiveU64},
     protocols::*,
 };
+pub use envelope::{Receiver, seal_transfer};
 use hkdf::Hkdf;
+pub use recovery::{
+    RecoverySecret, guard_commitment, guard_copy_context, recovery_copy, rewrap_guard_copy,
+    rewrap_key_copy, scope_copy_context, seal_copy, seal_guard_copy, seal_share_copy, valid_key,
+};
 use sha2::{Digest, Sha256, Sha512};
 use zeroize::Zeroizing;
 
 type Hash = [u8; 32];
-const SUITE: &[u8] = b"OpenDeploy/custody/ristretto255-xchacha20poly1305/v3";
+const SUITE: &[u8] = b"OpenDeploy/custody/ristretto255-xchacha20poly1305/v4";
 fn hash(domain: &[u8], parts: &[&[u8]]) -> Hash {
     let mut h = Sha256::new();
     h.update(SUITE);
@@ -115,15 +125,15 @@ impl Share {
     }
     pub fn context(
         &self,
-        primary: Option<&Share>,
+        leader: Option<&Share>,
         cluster: Hash,
         id: u64,
-        space_id: Option<SpaceNumber>,
+        scope: Scope,
         epoch: u64,
     ) -> Option<CustodyKeyContext> {
         let mut u = point(self.public())?;
-        match (self.suite, primary) {
-            (Tdh2a, Some(p)) if p.suite == Tdh2a => u += point(p.public())?,
+        match (self.suite, leader) {
+            (Tdh2a, Some(l)) if l.suite == Tdh2a => u += point(l.public())?,
             (Standard, None) => {}
             _ => return None,
         }
@@ -135,7 +145,7 @@ impl Share {
             suite: self.suite,
             key: CustodialKey {
                 id,
-                space_id,
+                scope: scope.into(),
                 epoch: PositiveU64(epoch),
                 state: datamodel::entities::core::CustodialKeyState::Established(
                     datamodel::entities::core::Established {
@@ -146,14 +156,45 @@ impl Share {
         })
     }
 
+    /// A holder of the whole key opens a value itself: with the private key
+    /// under Standard, and under TDH2a with the leader share beside its own.
+    pub fn open(
+        &self,
+        leader: Option<&Share>,
+        parts: &CustodialWriteParts,
+    ) -> Option<Zeroizing<Vec<u8>>> {
+        if self.suite != parts.custody.suite {
+            return None;
+        }
+        let v = proof::checked(parts)?;
+        let mut key = point(self.public())?;
+        let mut partial = proof::dot(&self.secret, &v);
+        match (self.suite, leader) {
+            (Standard, None) => {}
+            (Tdh2a, Some(l)) if l.suite == Tdh2a => {
+                key += point(l.public())?;
+                partial += proof::dot(&l.secret, &v);
+            }
+            _ => return None,
+        }
+        if encode(key) != parts.custody.key.public_key()? {
+            return None;
+        }
+        open_value(parts, partial)
+    }
+
+    /// `sign` signs the digest of the contribution with the Ed25519 key of
+    /// the principal `author`.
     pub fn contribute(
         &self,
         role: ShareRole,
         source: CustodySource,
+        author: u32,
         request: &ReleaseRequest,
         parts: &CustodialWriteParts,
-    ) -> Option<EncryptedContribution> {
-        if (self.suite == Standard) != matches!(source, CustodySource::CustodyAssignmentId(_))
+        sign: impl FnOnce(&Hash) -> [u8; 64],
+    ) -> Option<ReleaseContribution> {
+        if (self.suite == Tdh2a) != of_pair(&source)
             || self.suite != parts.custody.suite
             || !bound(request, parts)
         {
@@ -174,26 +215,23 @@ impl Share {
         } else {
             proof::partial(self, &v, &aad)?
         };
-        Some(EncryptedContribution {
+        let mut contribution = ReleaseContribution {
             request_hash,
             source,
             role,
             ephemeral,
             verification,
             ciphertext: seal(&encryption, &aad, &answer)?,
-            signature: None,
-        })
+            author,
+            signature: [0; 64],
+        };
+        contribution.signature = sign(&contribution_digest(&contribution));
+        Some(contribution)
     }
 }
 
-fn source_bytes(source: CustodySource) -> [u8; 9] {
-    let (tag, id) = match source {
-        CustodySource::CustodyAssignmentId(id) => (1, id),
-        CustodySource::CustodianPairId(id) => (2, id),
-    };
-    let mut bytes = [tag; 9];
-    bytes[1..].copy_from_slice(&id.to_be_bytes());
-    bytes
+fn of_pair(source: &CustodySource) -> bool {
+    matches!(source.holder, CustodySourceHolder::CustodianPairId(_))
 }
 fn contribution_context(
     request: &Hash,
@@ -206,7 +244,7 @@ fn contribution_context(
         b"contribution",
         &[
             request,
-            &source_bytes(*source),
+            &source.encoded(),
             &(role as u32).to_be_bytes(),
             ephemeral,
             verification,
@@ -214,10 +252,7 @@ fn contribution_context(
     )
 }
 pub fn request_digest(request: &ReleaseRequest) -> Hash {
-    hash(
-        b"release",
-        &[&request.context.encoded(), &request.recipient.encoded()],
-    )
+    request.digest()
 }
 pub fn wrap_hash(parts: &CustodialWriteParts) -> Hash {
     Sha256::digest(parts.wrap.encoded()).into()
@@ -226,30 +261,41 @@ pub fn content_hash(key_id: u64, value: &[u8], wrap_hash: Hash) -> Hash {
     let [key, value, wrap] = datamodel::signing::part_hashes(key_id, value, wrap_hash);
     hash(b"content", &[&key, &value, &wrap])
 }
-pub fn contribution_digest(c: &EncryptedContribution) -> Hash {
+pub fn contribution_digest(c: &ReleaseContribution) -> Hash {
     hash(
-        b"contribution result",
+        b"contribution signature",
         &[
-            &contribution_context(
-                &c.request_hash,
-                &c.source,
-                c.role,
-                &c.ephemeral,
-                &c.verification,
-            ),
+            &c.request_hash,
+            &c.source.encoded(),
+            &(c.role as u32).to_be_bytes(),
+            &c.author.to_be_bytes(),
+            &c.ephemeral,
+            &c.verification,
             &c.ciphertext,
         ],
     )
 }
+/// What a party that cannot open a contribution checks of it: the request,
+/// the source and the role that it answers, and through `signed` the
+/// signature over its digest under the key of the author that the source
+/// and the role call for, for the key that the release is under.
+pub fn valid_contribution(
+    c: &ReleaseContribution,
+    request: &ReleaseRequest,
+    key: &CustodyKeyContext,
+    source: CustodySource,
+    role: ShareRole,
+    signed: impl FnOnce(&CustodyKeyContext, &ReleaseContribution, &Hash) -> bool,
+) -> bool {
+    c.request_hash == request_digest(request)
+        && c.source == source
+        && c.role == role
+        && signed(key, c, &contribution_digest(c))
+}
 fn bound(request: &ReleaseRequest, parts: &CustodialWriteParts) -> bool {
-    request.context.custodial
-        && request.context.cluster == parts.custody.cluster
-        && request.context.content_hash
-            == content_hash(
-                parts.custody.key.id,
-                &parts.encrypted_value.0,
-                wrap_hash(parts),
-            )
+    // Custodians check the pinned version against their own history.
+    // The requester need not know the ciphertext before requesting it.
+    request.context.cluster == parts.custody.cluster
 }
 fn wrap_context(key: &CustodyKeyContext, value: &[u8], w: &DataKeyWrap) -> Hash {
     hash(
@@ -300,23 +346,23 @@ impl Recipient {
         let scalar = fresh()?;
         let destination = ReleaseRecipient {
             public_key: public(&scalar),
-            request_id: random()?,
         };
         Some(Self {
             scalar,
             destination,
         })
     }
+    /// Build the digest input. Sign it before sending the request to the leader.
     pub fn request(&self, context: ReleaseContext) -> ReleaseRequest {
         ReleaseRequest {
             context,
             recipient: self.destination.clone(),
-            signature: None,
+            signature: [0; 64],
         }
     }
     fn answer(
         &self,
-        c: &EncryptedContribution,
+        c: &ReleaseContribution,
         digest: &Hash,
         role: ShareRole,
     ) -> Option<(Hash, Zeroizing<Vec<u8>>)> {
@@ -329,41 +375,49 @@ impl Recipient {
     }
     /// A workload node holding the matching customer material can compute
     /// its own partial directly. No reverse call to itself is necessary.
+    /// `signed` checks the signature of the leader's contribution as in
+    /// `decrypt`.
     pub fn open_input(
         &self,
         context: ReleaseContext,
         input: LocalInput,
         holder: &Share,
+        signed: impl Fn(&CustodyKeyContext, &ReleaseContribution, &Hash) -> bool,
     ) -> Option<Vec<u8>> {
         let LocalInput {
             parts,
-            primary,
+            leader,
             source,
         } = input;
         let request = self.request(context);
-        if holder.suite != parts.custody.suite || !bound(&request, &parts) {
+        if holder.suite != parts.custody.suite
+            || !bound(&request, &parts)
+            || leader
+                .as_ref()
+                .is_some_and(|l| !signed(&parts.custody, l, &contribution_digest(l)))
+        {
             return None;
         }
         let v = proof::checked(&parts)?;
         let w = proof::dot(&holder.secret, &v);
         let mut value = if holder.suite == Standard {
-            if primary.is_some()
-                || !matches!(source, CustodySource::CustodyAssignmentId(_))
+            if leader.is_some()
+                || of_pair(&source)
                 || holder.public() != parts.custody.key.public_key()?
             {
                 return None;
             }
             open_value(&parts, w)?
         } else {
-            let primary = primary?;
-            if primary.source != source {
+            let leader = leader?;
+            if leader.source != source {
                 return None;
             }
             self.combine(
                 &parts,
                 &v,
                 &request_digest(&request),
-                &primary,
+                &leader,
                 holder.public(),
                 w,
             )?
@@ -376,28 +430,40 @@ impl Recipient {
         parts: &CustodialWriteParts,
         v: &proof::Bases,
         digest: &Hash,
-        primary: &EncryptedContribution,
+        leader: &ReleaseContribution,
         holder: Hash,
         partial: Point,
     ) -> Option<Zeroizing<Vec<u8>>> {
-        let b = point(primary.verification)?;
-        if encode(point(holder)? + b) != parts.custody.key.public_key()?
-            || !matches!(primary.source, CustodySource::CustodianPairId(_))
+        let b = point(leader.verification)?;
+        if encode(point(holder)? + b) != parts.custody.key.public_key()? || !of_pair(&leader.source)
         {
             return None;
         }
-        let (aad, answer) = self.answer(primary, digest, ShareRole::Primary)?;
+        let (aad, answer) = self.answer(leader, digest, ShareRole::Leader)?;
         let other = proof::check_partial(v, b, &aad, &answer)?;
         open_value(parts, partial + other)
     }
-    pub fn decrypt(&self, context: ReleaseContext, result: CustodialRelease) -> Option<Vec<u8>> {
+    /// `signed` checks the signature of a contribution over its digest:
+    /// it verifies under the Ed25519 key of the author, and the author is
+    /// the principal that the source and the role call for, for the key
+    /// that the release is under.
+    pub fn decrypt(
+        &self,
+        context: ReleaseContext,
+        result: CustodialRelease,
+        signed: impl Fn(&CustodyKeyContext, &ReleaseContribution, &Hash) -> bool,
+    ) -> Option<Vec<u8>> {
         let request = self.request(context);
         let CustodialRelease {
             parts,
-            primary,
+            leader,
             custodian,
         } = result;
-        if !bound(&request, &parts) {
+        if !bound(&request, &parts)
+            || std::iter::once(&custodian)
+                .chain(&leader)
+                .any(|c| !signed(&parts.custody, c, &contribution_digest(c)))
+        {
             return None;
         }
         let v = proof::checked(&parts)?;
@@ -405,54 +471,24 @@ impl Recipient {
         let (aad, answer) = self.answer(&custodian, &digest, ShareRole::Custodian)?;
         let suite = parts.custody.suite;
         let mut value = if suite == Standard {
-            if primary.is_some()
-                || !matches!(custodian.source, CustodySource::CustodyAssignmentId(_))
+            if leader.is_some()
+                || of_pair(&custodian.source)
                 || custodian.verification != parts.custody.key.public_key()?
             {
                 return None;
             }
             answer
         } else {
-            let primary = primary?;
-            if primary.source != custodian.source {
+            let leader = leader?;
+            if leader.source != custodian.source {
                 return None;
             }
             let wa = proof::check_partial(&v, point(custodian.verification)?, &aad, &answer)?;
-            self.combine(&parts, &v, &digest, &primary, custodian.verification, wa)?
+            self.combine(&parts, &v, &digest, &leader, custodian.verification, wa)?
         };
         Some(std::mem::take(&mut value))
     }
 }
 
-pub fn primary_hash(sealed: &[u8]) -> Hash {
-    hash(b"primary", &[sealed])
-}
-
 #[cfg(test)]
 mod tests;
-
-/// The request digest binds the tenant, both members, item and fresh recipient.
-pub fn encrypt_primary(
-    recipient: &ReleaseRecipient,
-    digest: &[u8; 32],
-    bytes: &[u8],
-) -> Option<PrimaryMaterialTransfer> {
-    let r = fresh()?;
-    let key = shared(*r * point(recipient.public_key)?, digest)?;
-    Some(PrimaryMaterialTransfer {
-        request_hash: *digest,
-        ephemeral: public(&r),
-        ciphertext: NonEmptyBytes(seal(&key, digest, bytes)?),
-        signature: None,
-    })
-}
-
-impl Recipient {
-    pub fn open_primary(&self, transfer: &PrimaryMaterialTransfer) -> Option<Zeroizing<Vec<u8>>> {
-        let key = shared(
-            *self.scalar * point(transfer.ephemeral)?,
-            &transfer.request_hash,
-        )?;
-        open(&key, &transfer.request_hash, &transfer.ciphertext.0)
-    }
-}

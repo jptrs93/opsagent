@@ -38,7 +38,10 @@ membership separately before passing a member identity.
 
 Each listener calls `Gateway::accept` when a socket arrives and keeps the
 result until the socket closes. A host with its own listener does the
-same before `serve_http`. See the [admission limits](../../../docs/engineering/primary-networking.md#admission-limits).
+same before `serve_http`. A request for `/tunnel` gets 503 while the
+tenant or the address block of the client has its full count of tunnels
+without a session. The runtime closes such a tunnel after a minute
+without a message. See the [admission limits](../../../docs/engineering/primary-networking.md#admission-limits).
 
 ```rust,no_run
 use std::sync::Arc;
@@ -53,7 +56,7 @@ async fn listen(gateway: Gateway, tls: TlsAcceptor, names: Arc<Names>) -> std::i
 }
 ```
 
-[`Names`](src/names.rs) maps a hostname to its tenant for both listeners.
+[`Names`](src/names.rs) maps a configured hostname to its tenant.
 A tenant has one name. A primary with several tenants gives each tenant a
 subdomain and serves them under one wildcard certificate. A self-hosted
 primary sets its tenant as the default, which answers any name and a
@@ -79,13 +82,13 @@ concurrent transfers. See [asset storage](../../../docs/engineering/primary-asse
 
 ## Member listener
 
-Workers connect to a second [listener](src/cluster.rs) over HTTP/2 with
-cluster mutual TLS. The server name of the client hello selects the
-tenant through the same `Names`. The verified leaf names the node. A
-connection for a name without a tenant is dropped before the handshake.
-The [worker client](../client/src/http2/member.rs) sends the hostname of
-its cluster as the server name. It checks the certificate as `primary`
-under its cluster authority whatever name it sent.
+The [member listener](src/cluster.rs) uses HTTP/2 over mutual TLS.
+The [worker client](../client/src/http2/member.rs) sends a server name
+derived from its cluster ID. The server uses that ID or a configured
+tenant name to select the tenant before accepting the handshake. The
+client pins the known leader and standbys, then verifies the current
+leader through the member greeting. The server identifies the connecting
+worker or standalone participant by its authenticated public key.
 
 ```rust,no_run
 use std::sync::Arc;
@@ -105,13 +108,14 @@ async fn listen(
 
 Call `Directory::refresh` without changes before starting the runtime,
 and with the changes of each block from `Host::published`. It reloads
-the members when a node changed and the TLS configuration when the
-primary certificate changed.
+the member list and leader fingerprint on node and control changes.
+Retiring a key ends existing connections that used it. Only the public
+listener offers `ReadControl`. A member without a reachable known key
+can also [import a signed export](../../../docs/engineering/primary-networking.md#participant-routes).
 
 | Path | Request | Result |
 | --- | --- | --- |
 | `/tunnel` | POST by a member | One tunnel with streaming bodies. 410 for an evicted key, 403 for other nonmembers. |
-| `/renewal` | POST by a node with a valid certificate | One tunnel that serves certificate renewal alone |
 | `/transfer` | PUT or GET with a transfer bearer | As on the public listener |
 
 Each body carries messages as a 32-bit big-endian count and the inner

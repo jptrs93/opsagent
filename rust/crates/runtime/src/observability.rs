@@ -27,6 +27,11 @@ pub use datamodel::protocols::{
     MetricResultsData as MetricData, MetricResultsLatest as Latest, MetricResultsRange as Range,
     MetricSource, MetricSourceInstance as Instance, Sample, Series, Stats, Volume,
 };
+pub use datamodel::views::protocols::{CompressedPayloadView, LogResultsView, MetricResultsView};
+use datamodel::views::{
+    Buffer, Items, Joined, Listed,
+    protocols::{MetricResultsDataView as MetricDataView, MetricResultsRangeView as RangeView},
+};
 
 #[derive(Clone, Debug, Default)]
 pub struct LogQuery {
@@ -67,6 +72,7 @@ pub enum Observation {
 pub enum NodeQuery {
     Transfer(Box<datamodel::protocols::TransferRequest>),
     Contribute(Box<datamodel::protocols::ContributionRequest>),
+    Rewrap(Box<datamodel::protocols::RewrapRequest>),
     QueryLogs(LogQuery),
     QueryMetrics(MetricsQuery),
     PrepareOutput(DeploymentRef),
@@ -74,11 +80,12 @@ pub enum NodeQuery {
 #[derive(Debug)]
 pub enum NodeReply {
     Transfer(datamodel::protocols::CustodyTransfer),
-    Contribution(datamodel::protocols::EncryptedContribution),
-    Logs(LogResults),
-    CompressedLogs(datamodel::protocols::CompressedPayload),
-    Metrics(MetricResults),
-    Chunk(Vec<u8>),
+    Contribution(datamodel::protocols::ReleaseContribution),
+    Rewrap(Box<datamodel::protocols::ProposedWrite>),
+    Logs(LogResultsView),
+    CompressedLogs(CompressedPayloadView),
+    Metrics(MetricResultsView),
+    Chunk(Buffer),
     Finished,
     Failed,
 }
@@ -94,6 +101,12 @@ pub enum ServerRequest {
         connection: ConnectionId,
         id: ExchangeId,
     },
+    Answer {
+        connection: ConnectionId,
+        id: ExchangeId,
+        result:
+            std::result::Result<datamodel::protocols::NodeReceipt, datamodel::wire::OperationError>,
+    },
 }
 
 impl NodeQuery {
@@ -101,6 +114,7 @@ impl NodeQuery {
         match self {
             Self::Contribute(_) => cluster::CONTRIBUTE,
             Self::Transfer(..) => cluster::TRANSFER_CUSTODY,
+            Self::Rewrap(_) => cluster::REWRAP_CUSTODY,
             Self::QueryLogs(_) => cluster::QUERY_LOGS,
             Self::QueryMetrics(_) => cluster::QUERY_METRICS,
             Self::PrepareOutput(_) => cluster::PREPARE_OUTPUT,
@@ -204,20 +218,21 @@ impl Observation {
 impl Plan {
     pub(super) fn finish(self, replies: BTreeMap<u64, NodeReply>) -> Result<Reply> {
         if let NodeQuery::QueryMetrics(q) = self.query {
-            return combine(q.mode, replies).map(|rows| Reply::Metrics(Box::new(rows)));
+            return combine(q.mode, replies).map(Reply::Metrics);
         }
         let result = replies.into_values().next().unwrap();
         if let Completion::Report(mut r) = self.completion {
             if let NodeReply::Logs(rows) = result {
-                r.warnings.extend(rows.warnings);
-                for row in rows.records.into_iter().take(20).rev() {
-                    let line = match row.raw.filter(|v| !v.is_empty()) {
-                        Some(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-                        None => row.message,
+                r.warnings.extend(rows.warnings().map(String::from));
+                let lines = rows.records().take(20).map(|row| {
+                    let line = match row.raw().filter(|v| !v.is_empty()) {
+                        Some(bytes) => String::from_utf8_lossy(bytes),
+                        None => row.message().into(),
                     };
-                    r.log_lines
-                        .push(line.trim_end_matches(['\r', '\n']).to_owned());
-                }
+                    line.trim_end_matches(['\r', '\n']).to_owned()
+                });
+                r.log_lines
+                    .extend(lines.collect::<Vec<_>>().into_iter().rev());
             } else {
                 r.warnings
                     .push(format!("logs unavailable on node {}", r.node_id));
@@ -225,11 +240,9 @@ impl Plan {
             return Ok(Reply::RunReport(Box::new(r)));
         }
         match (self.query, result) {
-            (NodeQuery::QueryLogs(_), NodeReply::Logs(rows)) => {
-                Ok(Reply::DeploymentLogs(Box::new(rows)))
-            }
+            (NodeQuery::QueryLogs(_), NodeReply::Logs(rows)) => Ok(Reply::DeploymentLogs(rows)),
             (NodeQuery::QueryLogs(q), NodeReply::CompressedLogs(payload))
-                if q.accept_compression == Some(payload.algorithm) =>
+                if q.accept_compression == Some(payload.algorithm()) =>
             {
                 Ok(Reply::CompressedDeploymentLogs(payload))
             }
@@ -239,37 +252,83 @@ impl Plan {
     }
 }
 
+enum Warning<'a> {
+    Stated(String),
+    Reported(Items<'a, String>),
+}
+
 // Merge in node order. Never place samples from different time grids in the same bucket.
-fn combine(mode: Mode, replies: BTreeMap<u64, NodeReply>) -> Result<MetricResults> {
-    let mut data = None;
+fn combine(mode: Mode, replies: BTreeMap<u64, NodeReply>) -> Result<MetricResultsView> {
+    let mut first = None;
+    let mut latest = vec![];
+    let mut ranges = vec![];
     let mut warnings = vec![];
-    for (node, result) in replies {
+    for (node, result) in &replies {
         let NodeReply::Metrics(rows) = result else {
-            warnings.push(format!("metrics unavailable on node {node}"));
+            warnings.push(Warning::Stated(format!(
+                "metrics unavailable on node {node}"
+            )));
             continue;
         };
-        match (&mut data, rows.data, mode) {
-            (None, d @ MetricData::Latest(_), Mode::Latest)
-            | (None, d @ MetricData::Range(_), Mode::Range { .. }) => data = Some(d),
-            (Some(MetricData::Latest(out)), MetricData::Latest(v), _) => {
-                out.samples.extend(v.samples);
-                out.volumes.extend(v.volumes);
-            }
-            (Some(MetricData::Range(out)), MetricData::Range(v), _)
-                if (out.start, out.step_ms, out.buckets) == (v.start, v.step_ms, v.buckets) =>
+        match (rows.data(), mode) {
+            (MetricDataView::Latest(v), Mode::Latest) if ranges.is_empty() => latest.push(v),
+            (MetricDataView::Range(v), Mode::Range { .. })
+                if latest.is_empty()
+                    && ranges.first().is_none_or(|out: &RangeView<&[u8]>| {
+                        (out.start(), out.step_ms(), out.buckets())
+                            == (v.start(), v.step_ms(), v.buckets())
+                    }) =>
             {
-                out.series.extend(v.series);
-                out.scanned_rows = out.scanned_rows.saturating_add(v.scanned_rows);
-                out.took_ms = out.took_ms.max(v.took_ms);
+                ranges.push(v)
             }
-            _ => warnings.push(format!("incompatible metrics on node {node}")),
+            _ => {
+                warnings.push(Warning::Stated(format!(
+                    "incompatible metrics on node {node}"
+                )));
+                warnings.push(Warning::Reported(rows.warnings()));
+                continue;
+            }
         }
-        warnings.extend(rows.warnings);
+        first.get_or_insert(rows);
+        warnings.push(Warning::Reported(rows.warnings()));
     }
-    Ok(MetricResults {
-        data: data.ok_or(Error::Unavailable)?,
-        warnings,
-    })
+    let first = first.ok_or(Error::Unavailable)?;
+    if let [Warning::Reported(_)] = warnings.as_slice() {
+        return Ok(first.clone());
+    }
+    let warnings = Listed(
+        warnings
+            .into_iter()
+            .flat_map(|w| -> Box<dyn Iterator<Item = String>> {
+                match w {
+                    Warning::Stated(text) => Box::new(std::iter::once(text)),
+                    Warning::Reported(texts) => Box::new(texts.map(String::from)),
+                }
+            }),
+    );
+    let merged = if let Some(out) = ranges.first() {
+        let scanned = ranges.iter().map(|v| v.scanned_rows());
+        let range = out.with(|e| {
+            e.series(Joined(ranges.iter().map(|v| v.series())));
+            e.scanned_rows(scanned.fold(0u64, u64::saturating_add));
+            e.took_ms(ranges.iter().map(|v| v.took_ms()).max().unwrap_or(0));
+        })?;
+        first.with(|e| {
+            e.data(MetricDataView::Range(range.as_ref()));
+            e.warnings(warnings);
+        })?
+    } else {
+        let out = latest.first().expect("a first result of either mode");
+        let samples = out.with(|e| {
+            e.samples(Joined(latest.iter().map(|v| v.samples())));
+            e.volumes(Joined(latest.iter().map(|v| v.volumes())));
+        })?;
+        first.with(|e| {
+            e.data(MetricDataView::Latest(samples.as_ref()));
+            e.warnings(warnings);
+        })?
+    };
+    Ok(merged)
 }
 
 #[cfg(test)]
@@ -279,7 +338,7 @@ mod tests {
     #[test]
     fn range_merge_preserves_gaps_and_reports_incompatible_sources() -> Result<()> {
         let reply = |node_id, step_ms| {
-            NodeReply::Metrics(MetricResults {
+            NodeReply::Metrics(datamodel::views::of(&MetricResults {
                 data: MetricData::Range(Range {
                     start: 0,
                     step_ms,
@@ -297,7 +356,7 @@ mod tests {
                     took_ms: node_id as u32,
                 }),
                 warnings: vec![],
-            })
+            }))
         };
         let mode = Mode::Range {
             time: TimeRange {
@@ -309,7 +368,8 @@ mod tests {
         let results = combine(
             mode,
             BTreeMap::from([(2, reply(2, 10)), (1, reply(1, 10)), (3, reply(3, 20))]),
-        )?;
+        )?
+        .to_owned_record()?;
         let MetricData::Range(data) = results.data else {
             panic!()
         };

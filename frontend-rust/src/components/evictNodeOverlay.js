@@ -10,7 +10,7 @@ export function pinnedUserDeployments(deployments, nodeId) {
 export function evictNodeOverlay({machine, pinned, evict, close}) {
     const saving = van.state(false);
     const error = van.state('');
-    const name = machine.name || machine.identifier;
+    const name = machine.name || `Node ${machine.id}`;
     const blocked = pinned.length > 0;
 
     const confirm = async () => {

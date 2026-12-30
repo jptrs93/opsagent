@@ -12,6 +12,7 @@ import (
 	"github.com/jptrs93/opsagent/rust/reconciler/apigen"
 	"github.com/jptrs93/opsagent/rust/reconciler/lib/metrics"
 	"github.com/jptrs93/opsagent/rust/reconciler/lib/network"
+	"github.com/jptrs93/opsagent/rust/reconciler/lib/nodecapacity"
 	"github.com/jptrs93/opsagent/rust/reconciler/lib/runtimebin"
 )
 
@@ -31,17 +32,20 @@ type HostDesired struct {
 // ContainersReady states that the machine holds what the containers
 // capability runs on.
 type HostStatus struct {
-	NodeVersion     uint32                    `json:"node_version"`
-	MissingAccounts []string                  `json:"missing_accounts"`
-	Failures        []apigen.ReconcileFailure `json:"failures"`
-	RuntimeVersions string                    `json:"runtime_versions"`
-	ContainersReady bool                      `json:"containers_ready"`
+	NodeVersion                   uint32                   `json:"node_version"`
+	MissingAccounts               []string                 `json:"missing_accounts"`
+	Failures                      apigen.ReconcileFailures `json:"failures"`
+	RuntimeVersions               apigen.RuntimeVersions   `json:"runtime_versions"`
+	ContainersReady               bool                     `json:"containers_ready"`
+	NvidiaDriverVersion           string                   `json:"nvidia_driver_version,omitempty"`
+	NvidiaContainerToolkitVersion string                   `json:"nvidia_container_toolkit_version,omitempty"`
 }
 
 type HostConfig struct {
 	DataDir         string
 	UnderlayAddress string
 	UnderlayTarget  string
+	WgPublicKey     apigen.WgPublicKey
 	Facts           func(apigen.NodeFacts)
 	Status          func(HostStatus)
 	NodeMetrics     metrics.NodeConsumer
@@ -64,11 +68,14 @@ type Host struct {
 	wanted  HostDesired
 	// runtime is the outcome of the last attempt at the container runtime,
 	// and runtimeDone whether the wanted capabilities have one.
-	runtimeDone    bool
-	runtimeFailure string
-	kick           chan struct{}
-	observeNow     chan struct{}
-	reported       *HostStatus
+	runtimeDone   bool
+	runtimeCause  runtimebin.Cause
+	nvidiaRead    bool
+	nvidiaDriver  string
+	nvidiaToolkit string
+	kick          chan struct{}
+	observeNow    chan struct{}
+	reported      *HostStatus
 }
 
 // StartHost reports the facts of the machine. It changes nothing on the
@@ -78,7 +85,7 @@ func StartHost(ctx context.Context, cfg HostConfig) *Host {
 	h := &Host{
 		ctx:        ctx,
 		cfg:        cfg,
-		observer:   &Observer{DataDir: cfg.DataDir, UnderlayAddress: cfg.UnderlayAddress, UnderlayTarget: cfg.UnderlayTarget},
+		observer:   &Observer{DataDir: cfg.DataDir, UnderlayAddress: cfg.UnderlayAddress, UnderlayTarget: cfg.UnderlayTarget, WgPublicKey: cfg.WgPublicKey},
 		kick:       make(chan struct{}, 1),
 		observeNow: make(chan struct{}, 1),
 	}
@@ -86,6 +93,7 @@ func StartHost(ctx context.Context, cfg HostConfig) *Host {
 	go h.runFacts(ctx)
 	go h.profiles.run(ctx, network.HostAddressPollInterval)
 	go h.runRuntime(ctx)
+	go h.runNvidia(ctx, nodecapacity.Host)
 	return h
 }
 
@@ -93,7 +101,7 @@ func (h *Host) Apply(d HostDesired) {
 	h.mu.Lock()
 	capabilities := !h.started || h.wanted.Containers != d.Containers
 	if capabilities {
-		h.runtimeDone, h.runtimeFailure = false, ""
+		h.runtimeDone, h.runtimeCause = false, 0
 	}
 	first := !h.started
 	h.started, h.wanted = true, d
@@ -149,19 +157,42 @@ func (h *Host) runRuntime(ctx context.Context) {
 		h.mu.Lock()
 		containers := h.wanted.Containers
 		h.mu.Unlock()
-		failure := ""
+		var cause runtimebin.Cause
 		if containers {
 			if err := h.cfg.Runtime(ctx); err != nil {
 				slog.ErrorContext(ctx, "installing the container runtime failed", "err", err)
-				failure = fmt.Sprintf("The container runtime could not be installed: %v", err)
+				cause = runtimebin.CauseOf(err)
 				retry = time.After(runtimeRetry)
 			}
 		}
 		h.mu.Lock()
 		if h.wanted.Containers == containers {
-			h.runtimeDone, h.runtimeFailure = true, failure
+			h.runtimeDone, h.runtimeCause = true, cause
 		}
 		h.mu.Unlock()
+		h.report()
+	}
+}
+
+func (h *Host) runNvidia(ctx context.Context, reader nodecapacity.Reader) {
+	for {
+		h.readNvidia(ctx, reader)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(capacityInterval):
+		}
+	}
+}
+
+// The host reports no status before the first read.
+func (h *Host) readNvidia(ctx context.Context, reader nodecapacity.Reader) {
+	driver, toolkit := reader.NvidiaSoftware(ctx)
+	h.mu.Lock()
+	changed := !h.nvidiaRead || driver != h.nvidiaDriver || toolkit != h.nvidiaToolkit
+	h.nvidiaRead, h.nvidiaDriver, h.nvidiaToolkit = true, driver, toolkit
+	h.mu.Unlock()
+	if changed {
 		h.report()
 	}
 }
@@ -172,7 +203,7 @@ func (h *Host) runRuntime(ctx context.Context) {
 func (h *Host) report() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if !h.started || !h.runtimeDone {
+	if !h.started || !h.runtimeDone || !h.nvidiaRead {
 		return
 	}
 	of, sshFailure, sudoFailure, settled := h.profiles.outcome()
@@ -182,17 +213,12 @@ func (h *Host) report() {
 	status := HostStatus{
 		NodeVersion:     h.wanted.NodeVersion,
 		MissingAccounts: of.Value.MissingAccounts,
-		RuntimeVersions: runtimebin.InstalledSummary(),
-		ContainersReady: h.wanted.Containers && h.runtimeFailure == "",
-	}
-	if sshFailure != "" {
-		status.Failures = append(status.Failures, apigen.ReconcileFailure{Part: apigen.ReconcilePart_RECONCILE_PART_PROFILE_SSH, Reason: sshFailure})
-	}
-	if sudoFailure != "" {
-		status.Failures = append(status.Failures, apigen.ReconcileFailure{Part: apigen.ReconcilePart_RECONCILE_PART_PROFILE_SUDO, Reason: sudoFailure})
-	}
-	if h.runtimeFailure != "" {
-		status.Failures = append(status.Failures, apigen.ReconcileFailure{Part: apigen.ReconcilePart_RECONCILE_PART_DEPENDENCIES, Reason: h.runtimeFailure})
+		Failures:        apigen.ReconcileFailures{ProfileSsh: uint32(sshFailure), ProfileSudo: uint32(sudoFailure), Dependencies: uint32(h.runtimeCause)},
+		RuntimeVersions: runtimebin.Stated(),
+		ContainersReady: h.wanted.Containers && h.runtimeCause == 0,
+
+		NvidiaDriverVersion:           h.nvidiaDriver,
+		NvidiaContainerToolkitVersion: h.nvidiaToolkit,
 	}
 	if h.reported != nil && sameHostStatus(*h.reported, status) {
 		return
@@ -203,6 +229,6 @@ func (h *Host) report() {
 
 func sameHostStatus(a, b HostStatus) bool {
 	return a.NodeVersion == b.NodeVersion && a.RuntimeVersions == b.RuntimeVersions && a.ContainersReady == b.ContainersReady &&
-		slices.Equal(a.MissingAccounts, b.MissingAccounts) &&
-		slices.EqualFunc(a.Failures, b.Failures, func(x, y apigen.ReconcileFailure) bool { return x.Part == y.Part && x.Reason == y.Reason })
+		a.NvidiaDriverVersion == b.NvidiaDriverVersion && a.NvidiaContainerToolkitVersion == b.NvidiaContainerToolkitVersion &&
+		slices.Equal(a.MissingAccounts, b.MissingAccounts) && a.Failures == b.Failures
 }

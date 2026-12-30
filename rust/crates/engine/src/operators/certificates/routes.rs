@@ -1,5 +1,5 @@
 use super::*;
-use crate::{Entity, delta::Delta, placement_node, publishes};
+use crate::{EntityView, delta::Delta, ingress::publishes};
 
 impl WriteContext<'_> {
     pub(super) fn current_publisher(
@@ -10,13 +10,18 @@ impl WriteContext<'_> {
         let Some(id) = view.laws().names.ingress(name) else {
             return Ok(None);
         };
-        let i = view.require::<Ingress>(id)?;
+        let i = view.require_view::<Ingress>(id)?;
+        let i = i.as_ref();
         let (Some(method), Some(target)) = (i.acme_method(), i.deployment_id()) else {
             return Ok(None);
         };
-        let d = view.require::<Deployment>(target)?;
-        let node = view.require::<Node>(placement_node(&d))?;
-        Ok(publishes(&i, &node.unredacted).then_some((method, node.unredacted.id)))
+        let d = view.require_view::<Deployment>(target)?;
+        for id in view.listener_nodes(&d.unredacted())? {
+            if publishes(&i, &view.require_view::<Node>(id)?.unredacted()) {
+                return Ok(Some((method, id)));
+            }
+        }
+        Ok(None)
     }
 
     fn collect_publications(
@@ -25,9 +30,9 @@ impl WriteContext<'_> {
         names: &mut BTreeSet<Hostname>,
     ) -> Result<()> {
         for id in view.laws().ingresses_on(node) {
-            let i = view.require::<Ingress>(id)?;
-            if i.acme_method().is_some() {
-                names.insert(i.hostname);
+            let i = view.require_view::<Ingress>(id)?;
+            if i.as_ref().acme_method().is_some() {
+                names.insert(Hostname(i.hostname().to_owned()));
             }
         }
         Ok(())
@@ -37,17 +42,28 @@ impl WriteContext<'_> {
         let mut names = BTreeSet::new();
         for item in &delta.items {
             match (&item.before, &item.value) {
-                (_, Some(Entity::Ingress(i))) | (Some(Entity::Ingress(i)), None) => {
-                    names.insert(i.hostname.clone());
+                (_, Some(EntityView::Ingress(i))) | (Some(EntityView::Ingress(i)), None) => {
+                    names.insert(Hostname(i.hostname().to_owned()));
                 }
-                (Some(Entity::Node(old)), Some(Entity::Node(new)))
-                    if old.unredacted.status != new.unredacted.status
-                        || old.unredacted.reported.host_addresses
-                            != new.unredacted.reported.host_addresses =>
+                (_, Some(EntityView::Instance(i)))
+                    if (i.state() == InstanceTarget::RunServing)
+                        != matches!(&item.before, Some(EntityView::Instance(old)) if old.state() == InstanceTarget::RunServing) =>
+                {
+                    let view = self.view_of(delta);
+                    for id in view.laws().ingresses_for(i.deployment().deployment_id()) {
+                        names.insert(Hostname(
+                            view.require_view::<Ingress>(id)?.hostname().to_owned(),
+                        ));
+                    }
+                }
+                (Some(EntityView::Node(old)), Some(EntityView::Node(new)))
+                    if old.unredacted().status() != new.unredacted().status()
+                        || old.unredacted().reported().host_addresses()
+                            != new.unredacted().reported().host_addresses() =>
                 {
                     Self::collect_publications(
                         &self.view_of(delta),
-                        new.unredacted.id,
+                        new.unredacted().id(),
                         &mut names,
                     )?;
                 }
@@ -84,35 +100,41 @@ impl Engine {
         node: u64,
         mut add: impl FnMut(SecretRef, Option<Vec<u8>>),
     ) -> Result<()> {
-        let Some(member) = self.latest::<Node>(node)?.and_then(|row| row.value) else {
+        let Some(member) = self.latest_view::<Node>(node)?.and_then(|row| row.value) else {
             return Ok(());
         };
+        let public = member.unredacted();
         for id in self.indexes().laws.ingresses_on(node) {
-            let Some(i) = self.latest::<Ingress>(id)?.and_then(|row| row.value) else {
+            let Some(i) = self.latest_view::<Ingress>(id)?.and_then(|row| row.value) else {
                 continue;
             };
-            if !publishes(&i, &member.unredacted) {
+            let i = i.as_ref();
+            if !publishes(&i, &public) {
                 continue;
             }
             if let Some(pin) = i.certificate_secret() {
-                add(pin.clone(), None);
+                add(pin.owned(), None);
                 continue;
             }
             if i.acme_method().is_none() {
                 continue;
             }
-            let Some(host) = self.certificates.hosts.get(&i.hostname) else {
+            let name = Hostname(i.hostname().to_owned());
+            let Some(host) = self.certificates.hosts.get(&name) else {
                 continue;
             };
             for &id in host.attempts.iter().rev() {
                 let a = self
-                    .latest::<AcmeIssuanceAttempt>(id)?
+                    .latest_view::<AcmeIssuanceAttempt>(id)?
                     .unwrap()
                     .value
                     .unwrap();
-                if a.state == Issued {
-                    let cert = a.certificate.unwrap();
-                    add(cert.secret, Some(cert.certificate_chain));
+                if a.state() == Issued {
+                    let cert = a.certificate().unwrap();
+                    add(
+                        cert.secret().to_owned_record()?,
+                        Some(cert.certificate_chain().to_vec()),
+                    );
                     break;
                 }
             }

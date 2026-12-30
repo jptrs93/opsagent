@@ -12,7 +12,7 @@ import (
 func stageDep(dep runtimebin.Component, arch, tmp string) (runtimebin.Staged, error) {
 	dir := filepath.Join(tmp, "runtime-"+dep.Name)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return runtimebin.Staged{}, err
+		return runtimebin.Staged{}, runtimebin.Failed(runtimebin.InstallFailed, err)
 	}
 	return runtimebin.Fetch(context.Background(), dep, arch, dir, info)
 }
@@ -34,10 +34,10 @@ func applyRuntime(deps []runtimebin.Staged) error {
 	}
 
 	if err := ensureDir(containerdRoot, 0o700); err != nil {
-		return err
+		return runtimebin.Failed(runtimebin.InstallFailed, err)
 	}
 	if err := ensureDir(volumesDir, 0o700); err != nil {
-		return err
+		return runtimebin.Failed(runtimebin.InstallFailed, err)
 	}
 
 	config := []byte(renderContainerdConfig())
@@ -45,17 +45,17 @@ func applyRuntime(deps []runtimebin.Staged) error {
 		changed = true
 	}
 	if err := writeFile(runtimeConfig, config, 0o644); err != nil {
-		return err
+		return runtimebin.Failed(runtimebin.InstallFailed, err)
 	}
 
 	if err := writeFile(containerdUnitPath, unitContainerd, 0o644); err != nil {
-		return err
+		return runtimebin.Failed(runtimebin.InstallFailed, err)
 	}
 	if err := systemctl("daemon-reload"); err != nil {
-		return err
+		return runtimebin.Failed(runtimebin.InstallFailed, err)
 	}
 	if err := systemctl("enable", containerdService); err != nil {
-		return err
+		return runtimebin.Failed(runtimebin.InstallFailed, err)
 	}
 
 	// Start if down; if already running and the active binaries or config.toml
@@ -64,12 +64,19 @@ func applyRuntime(deps []runtimebin.Staged) error {
 	switch {
 	case !unitActive(containerdService):
 		info("starting %s", containerdService)
-		return systemctl("start", containerdService)
+		return startFailed(systemctl("start", containerdService))
 	case changed:
 		info("restarting %s (runtime binaries or config updated)", containerdService)
-		return systemctl("restart", containerdService)
+		return startFailed(systemctl("restart", containerdService))
 	default:
 		info("%s already current", containerdService)
 		return nil
 	}
+}
+
+func startFailed(err error) error {
+	if err != nil {
+		return runtimebin.Failed(runtimebin.StartFailed, err)
+	}
+	return nil
 }

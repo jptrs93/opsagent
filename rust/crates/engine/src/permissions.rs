@@ -5,7 +5,10 @@ use crate::{
 };
 use datamodel::{
     block::{AuthorKind, EventHeader, EventHeaderSession, MutationHeader},
+    control::WriteTrust,
     entities::{core::*, reported::*},
+    protocols::SessionKind,
+    views::{ViewRecord, core::ServiceAccountRefAccountView},
 };
 pub mod account;
 pub mod builtin;
@@ -18,15 +21,10 @@ mod writes;
 pub(crate) use index::GrantIndex;
 pub(crate) use index::Subject;
 pub use rules::Permissions;
-pub(crate) use rules::{Spaces, rule_spaces};
-pub(crate) use writes::Write;
+pub(crate) use rules::Spaces;
 
 pub(crate) fn granted(held: bool) -> Result<()> {
     if held { Ok(()) } else { Err(Error::Denied) }
-}
-
-pub(crate) fn internal_secret(secret: &Secret) -> bool {
-    secret.unredacted.space_id.is_none() && secret.unredacted.key.0.starts_with("internal.")
 }
 
 /// Trusted input from credential verification, independent of the request header.
@@ -37,8 +35,9 @@ pub enum Caller {
     AgentSession(u64),
     InstanceSession(u64),
     Node(u64),
-    UserInvite(u64),
+    ControlPrincipal(u32),
     NodeInvite(u64),
+    /// The registered copy that authenticated the request intent.
     AgentSessionInvite(u64),
 }
 
@@ -46,8 +45,12 @@ pub enum Caller {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Identity {
     pub caller: Caller,
+    pub kind: SessionKind,
     pub principal_id: u64,
     pub expires_at: i64,
+    pub cluster: [u8; 32],
+    pub write_trust: WriteTrust,
+    pub observed_block: u64,
 }
 
 pub(crate) enum State<'a> {
@@ -64,56 +67,107 @@ impl State<'_> {
         .ok_or(Error::Denied)
     }
 
-    fn require<T: EntityRecord>(&self, id: u64) -> Result<T> {
+    pub(crate) fn require<T: EntityRecord>(&self, id: u64) -> Result<T> {
         self.latest(id)?.value.ok_or(Error::Denied)
     }
 
-    fn session(&self, caller: Caller, now: i64) -> Result<(Subject, i64)> {
+    fn latest_view<T: EntityRecord + ViewRecord>(&self, id: u64) -> Result<Version<T::View>> {
+        match self {
+            Self::Committed(e) => e.latest_view::<T>(id)?,
+            Self::Writer(w) => w.latest_view::<T>(id)?,
+        }
+        .ok_or(Error::Denied)
+    }
+
+    pub(crate) fn require_view<T: EntityRecord + ViewRecord>(&self, id: u64) -> Result<T::View> {
+        self.latest_view::<T>(id)?.value.ok_or(Error::Denied)
+    }
+
+    pub(crate) fn verified(&self) -> &::control::Verified {
+        match self {
+            Self::Committed(e) => e.verified(),
+            Self::Writer(w) => w.verified(),
+        }
+    }
+
+    pub(crate) fn tenant(&self) -> [u8; 32] {
+        self.verified().cluster_id
+    }
+
+    pub(crate) fn session(&self, caller: Caller, now: i64) -> Result<(Subject, i64)> {
         let (subject, expiry) = match caller {
             Caller::UserSession(id) => {
-                let s = self.require::<UserSession>(id)?;
-                if s.unredacted.revoked_at.is_some() {
-                    return Err(Error::Denied);
-                }
-                (Subject::User(s.unredacted.user_id), s.unredacted.expires_at)
-            }
-            Caller::AgentSession(id) => {
-                let s = self.require::<AgentSession>(id)?;
-                if s.unredacted.status != AgentSessionStatus::Approved {
+                let row = self.latest_view::<UserSession>(id)?;
+                let session = row.value.ok_or(Error::Denied)?;
+                let s = session.unredacted();
+                if s.status() == UserSessionStatus::Revoked {
                     return Err(Error::Denied);
                 }
                 (
-                    Subject::User(s.unredacted.user_id),
-                    s.unredacted.token.ok_or(Error::Denied)?.expires_at,
+                    Subject::User(s.user_id()),
+                    row.metadata.acceptance.time.saturating_add(s.lifetime()),
+                )
+            }
+            Caller::AgentSession(id) => {
+                let row = self.latest_view::<AgentSession>(id)?;
+                let session = row.value.ok_or(Error::Denied)?;
+                let s = session.unredacted();
+                if s.status() != AgentSessionStatus::Active {
+                    return Err(Error::Denied);
+                }
+                (
+                    Subject::User(s.user_id()),
+                    datamodel::authority::agent_expires_at(
+                        row.metadata.acceptance.time,
+                        s.token().ok_or(Error::Denied)?.lifetime(),
+                    ),
                 )
             }
             Caller::InstanceSession(id) => {
-                let row = self.latest::<InstanceSession>(id)?;
-                let s = row.value.ok_or(Error::Denied)?;
-                let instance = self.require::<Instance>(s.unredacted.instance_id)?;
-                if instance.node_id != s.unredacted.node_id
+                let row = self.latest_view::<InstanceSession>(id)?;
+                let session = row.value.ok_or(Error::Denied)?;
+                let s = session.unredacted();
+                let instance = self.require_view::<Instance>(s.instance_id())?;
+                if instance.node_id() != s.node_id()
                     || matches!(
-                        instance.state,
+                        instance.state(),
                         InstanceTarget::Pending | InstanceTarget::Finalized
                     )
                 {
                     return Err(Error::Denied);
                 }
-                self.require::<Node>(s.unredacted.node_id)?;
-                self.require::<ServiceAccount>(s.unredacted.service_account_id)?;
-                let d = instance.deployment;
+                crate::resources::member_status(
+                    self.require_view::<Node>(s.node_id())?
+                        .unredacted()
+                        .status(),
+                )?;
+                let account = s.service_account();
+                match account.account() {
+                    ServiceAccountRefAccountView::SpaceServiceAccountId(id) => {
+                        self.require_view::<SpaceServiceAccount>(id)?;
+                    }
+                    ServiceAccountRefAccountView::ClusterServiceAccountId(id) => {
+                        self.require_view::<ClusterServiceAccount>(id)?;
+                    }
+                }
+                let d = instance.deployment();
                 let record = match self {
-                    Self::Committed(e) => e.version::<Deployment>(d.deployment_id, d.version.0)?,
-                    Self::Writer(w) => w.version::<Deployment>(d.deployment_id, d.version.0)?,
+                    Self::Committed(e) => {
+                        e.version_view::<Deployment>(d.deployment_id(), d.version().0)?
+                    }
+                    Self::Writer(w) => {
+                        w.version_view::<Deployment>(d.deployment_id(), d.version().0)?
+                    }
                 };
                 let deployment = record.and_then(|v| v.value).ok_or(Error::Denied)?;
-                if deployment.unredacted.spec.as_container().service_account
-                    != Some(s.unredacted.service_account_id)
-                {
+                let public = deployment.unredacted();
+                let datamodel::views::unredacted::DeploymentSpecView::ContainerSpec(spec) =
+                    public.spec();
+                if spec.service_account() != Some(account) {
                     return Err(Error::Denied);
                 }
                 (
-                    Subject::ServiceAccount(s.unredacted.service_account_id),
+                    Subject::from(account),
                     row.metadata.acceptance.time.saturating_add(12 * 3_600_000),
                 )
             }
@@ -123,7 +177,7 @@ impl State<'_> {
             return Err(Error::Denied);
         }
         if let Subject::User(id) = subject
-            && self.require::<User>(id)?.unredacted.status != UserStatus::Active
+            && self.require_view::<User>(id)?.unredacted().status() != UserStatus::Active
         {
             return Err(Error::Denied);
         }
@@ -132,16 +186,47 @@ impl State<'_> {
 }
 
 impl Engine {
-    /// Repository validation requires deployment creation in a live space.
-    pub fn authorize_repository(&self, caller: Caller, now: i64) -> Result<()> {
-        let state = State::Committed(self);
-        let (subject, _) = state.session(caller, now)?;
-        let permissions =
-            Permissions::load(&state, subject, matches!(caller, Caller::AgentSession(_)))?;
+    /// Check the exact origin before initiating discovery. A deployment
+    /// editor cannot redirect the credential to an arbitrary repository.
+    pub fn authorize_repository(
+        &self,
+        caller: Caller,
+        now: i64,
+        check: &datamodel::protocols::SourceCheck,
+    ) -> Result<Option<(u64, CustodialSealed)>> {
+        use datamodel::protocols::SourceCheckSource;
+        let space = check.space_id;
+        let permissions = self.permissions(caller, now)?;
+        let pin = &check.definition;
         granted(
-            self.live(crate::series::SPACE)
-                .any(|id| permissions.deployment(AuthzDeploymentPermission::Write, id, None)),
-        )
+            permissions.deployment(AuthzDeploymentPermission::Write, space.0, None)
+                && permissions.source(AuthzSourcePermission::Use, space.0, pin.source_id),
+        )?;
+        let record = self.latest::<Source>(pin.source_id)?.ok_or(Error::Denied)?;
+        let source = record.value.ok_or(Error::Denied)?;
+        granted(
+            record.metadata.authorship.version == pin.version
+                && crate::sources::available(&source, space)
+                && match (&source.origin, &check.source) {
+                    (SourceOrigin::SourceRepository(r), SourceCheckSource::Repository(input)) => {
+                        r.repo.0 == input.url
+                    }
+                    (SourceOrigin::SourceImage(i), SourceCheckSource::Image(input)) => {
+                        i.image.0 == input.image
+                    }
+                    _ => false,
+                },
+        )?;
+        self.discovery_credential(&source)
+    }
+
+    /// Only a cluster repository may use the leader's dedicated credential.
+    /// Local credentials remain under the custody of their space.
+    fn discovery_credential(&self, source: &Source) -> Result<Option<(u64, CustodialSealed)>> {
+        if source.space_id.is_some() || matches!(source.origin, SourceOrigin::SourceImage(_)) {
+            return Ok(None);
+        }
+        self.source_secret(source)
     }
 
     /// Only changes to records consulted by session() can invalidate a connection
@@ -158,7 +243,8 @@ impl Engine {
                         | INSTANCE_SESSION
                         | INSTANCE
                         | NODE
-                        | SERVICE_ACCOUNT
+                        | SPACE_SERVICE_ACCOUNT
+                        | CLUSTER_SERVICE_ACCOUNT
                 )
         })
     }
@@ -166,15 +252,13 @@ impl Engine {
     /// Resolve the principal in the same committed read as the session checks.
     pub fn session_identity(&self, caller: Caller, now: i64) -> Result<Identity> {
         let (subject, expires_at) = State::Committed(self).session(caller, now)?;
-        let principal_id = match subject {
-            Subject::User(id) | Subject::ServiceAccount(id) => id,
-            Subject::AllUsers => unreachable!("a session has one principal"),
-        };
-        Ok(Identity {
+        Ok(bind_session(
+            self.verified(),
             caller,
-            principal_id,
+            subject,
             expires_at,
-        })
+            self.head().map_or(0, |h| h.block_seq.0),
+        ))
     }
 
     /// Authenticated session ceiling for connections reading the committed head.
@@ -182,6 +266,41 @@ impl Engine {
         State::Committed(self)
             .session(caller, now)
             .map(|(_, expiry)| expiry)
+    }
+}
+
+fn session_principal(caller: Caller, subject: Subject) -> (SessionKind, u64) {
+    match (caller, subject) {
+        (Caller::UserSession(_), Subject::User(id)) => (SessionKind::User, id),
+        (Caller::AgentSession(_), Subject::User(id)) => (SessionKind::Agent, id),
+        (Caller::InstanceSession(_), Subject::SpaceServiceAccount(id)) => {
+            (SessionKind::Instance, id)
+        }
+        (Caller::InstanceSession(_), Subject::ClusterServiceAccount(id)) => {
+            (SessionKind::ClusterInstance, id)
+        }
+        _ => unreachable!("a session binds one subject of its kind"),
+    }
+}
+
+/// Give a newly bound client enough context to make a release request
+/// without first asking the leader to construct the message to sign.
+pub(crate) fn bind_session(
+    control: &::control::Verified,
+    caller: Caller,
+    subject: Subject,
+    expires_at: i64,
+    observed_block: u64,
+) -> Identity {
+    let (kind, principal_id) = session_principal(caller, subject);
+    Identity {
+        kind,
+        caller,
+        principal_id,
+        expires_at,
+        cluster: control.cluster_id,
+        write_trust: control.state.verification.value.write_trust,
+        observed_block,
     }
 }
 
@@ -200,17 +319,41 @@ impl WriteContext<'_> {
             }
         };
         let session = match caller {
-            Caller::UserSession(id) => UserSessionId(id),
-            Caller::AgentSession(id) => AgentSessionId(id),
-            Caller::InstanceSession(id) => InstanceSessionId(id),
-            Caller::UserInvite(id) => {
-                return invite(AuthorKind::UserInvite, id, ACCEPT_INVITE);
-            }
+            Caller::UserSession(_) | Caller::AgentSession(_) => None,
+            Caller::InstanceSession(id) => Some(InstanceSessionId(id)),
             Caller::NodeInvite(id) => {
-                return invite(AuthorKind::NodeInvite, id, ENROLLMENT_REQUEST);
+                invite(AuthorKind::NodeInvite, id, ENROLLMENT_REQUEST)?;
+                return self.verify_node_invite(op);
             }
-            Caller::AgentSessionInvite(id) => {
-                return invite(AuthorKind::AgentSessionInvite, id, REQUEST_AGENT_SESSION);
+            Caller::AgentSessionInvite(copy_id) => {
+                let copy = state.require::<AgentSessionInviteKey>(copy_id)?;
+                invite(
+                    AuthorKind::AgentSessionInvite,
+                    copy.invite_id,
+                    REQUEST_AGENT_SESSION,
+                )?;
+                return state.check_copy_issuer(&datamodel::authority::CopyKey::Agent(copy));
+            }
+            Caller::ControlPrincipal(id) => {
+                if !matches!(
+                    h.operation_id,
+                    ACME_ATTEMPT_FAILURE
+                        | datamodel::operation_id::cluster::REPORT_INVENTORY
+                        | datamodel::operation_id::cluster::PUBLISH_CONNECTIVITY
+                ) {
+                    return Err(Error::Denied);
+                }
+                let control = &self.verified().state;
+                return crate::verifier::proof::require(
+                    h.session.is_none()
+                        && h.author_kind == AuthorKind::ControlPrincipal
+                        && h.author == u64::from(id)
+                        && (h.operation_id
+                            == datamodel::operation_id::cluster::PUBLISH_CONNECTIVITY
+                            && ::control::is_distributor(control, id)
+                            || ::control::is_member(control, id)
+                            || ::control::entitlement(control, id).is_some()),
+                );
             }
             Caller::Node(id) => {
                 if h.session.is_some()
@@ -222,52 +365,89 @@ impl WriteContext<'_> {
                             | NODE_STATUS
                             | CREATE_INSTANCE_SESSION
                             | INSTANCE_STATUSES
-                            | ACME_ATTEMPT_FAILURE
                             | ACME_ATTEMPT_REPORT
                             | ACME_ATTEMPT_CERTIFICATE
                     )
                 {
                     return Err(Error::Denied);
                 }
-                return crate::resources::member(&state.require::<Node>(id)?);
+                return crate::resources::member_status(
+                    state.require_view::<Node>(id)?.unredacted().status(),
+                );
             }
         };
-        if h.session.as_ref() != Some(&session) {
+        let (subject, _) = state.session(caller, self.now.max(self.time()))?;
+        let (kind, id) = session_principal(caller, subject);
+        if (h.author_kind, h.author, &h.session) != (kind.author_kind(), id, &session) {
             return Err(Error::Denied);
         }
-        let (subject, _) = state.session(caller, self.now)?;
-        match subject {
-            Subject::User(id) if h.author_kind == AuthorKind::User && id == h.author => {}
-            Subject::ServiceAccount(id)
-                if h.author_kind == AuthorKind::ServiceAccount && id == h.author => {}
-            _ => return Err(Error::Denied),
+        if let Caller::AgentSession(session) = caller
+            && h.operation_id == REVOKE_AGENT_SESSION
+            && !matches!(op.changes.as_slice(), [crate::Change::Update { entity: crate::EntityView::AgentSession(s), .. }] if s.unredacted().id() == session)
+        {
+            return Err(Error::Denied);
         }
         Permissions::load(&state, subject, matches!(caller, Caller::AgentSession(_)))?
             .authorize(self, op)
     }
-
-    pub(crate) fn administrator(&self, user: u64) -> Result<bool> {
-        Ok(Permissions::load(&State::Writer(self), Subject::User(user), false)?.is_cluster_admin())
-    }
 }
 
 impl Engine {
+    pub(crate) fn signing_heads(
+        &self,
+        owner: u64,
+    ) -> Result<Vec<datamodel::protocols::AuthorisationHead>> {
+        let permissions = Permissions::load(&State::Committed(self), Subject::User(owner), false)?;
+        let mut heads = vec![self.authorisation_head(0)];
+        for space in self.live(series::SPACE) {
+            if permissions.space_visible(space) {
+                heads.push(self.authorisation_head(space));
+            }
+        }
+        Ok(heads)
+    }
+
     pub fn permissions(&self, caller: Caller, now: i64) -> Result<Permissions> {
         let state = State::Committed(self);
         let (subject, _) = state.session(caller, now)?;
         Permissions::load(&state, subject, matches!(caller, Caller::AgentSession(_)))
     }
 
-    pub fn deployment_source(&self, caller: Caller, now: i64, id: u64) -> Result<ContainerSource> {
-        let deployment = State::Committed(self).require::<Deployment>(id)?;
-        granted(self.permissions(caller, now)?.deployment(
-            AuthzDeploymentPermission::View,
-            deployment.unredacted.space_id.0,
-            Some(id),
-        ))?;
-        let datamodel::partitions::redacted::DeploymentSpec::ContainerSpec(container) =
-            deployment.redacted.spec;
-        Ok(container.container.source)
+    pub fn deployment_source(
+        &self,
+        caller: Caller,
+        now: i64,
+        id: u64,
+    ) -> Result<(ContainerSource, Option<(u64, CustodialSealed)>)> {
+        let deployment = State::Committed(self).require_view::<Deployment>(id)?;
+        let space = deployment.unredacted().space_id();
+        let source_id = deployment
+            .unredacted()
+            .spec()
+            .as_container()
+            .source_ref()
+            .source_id();
+        let permissions = self.permissions(caller, now)?;
+        granted(
+            permissions.deployment(AuthzDeploymentPermission::View, space.0, Some(id))
+                && permissions.source(AuthzSourcePermission::Use, space.0, source_id),
+        )?;
+        let input = deployment
+            .redacted()
+            .spec()
+            .as_container()
+            .container()
+            .source()
+            .to_owned_record()?;
+        let source = self
+            .latest::<Source>(source_id)?
+            .and_then(|v| v.value)
+            .ok_or(Error::Denied)?;
+        granted(
+            crate::sources::available(&source, space)
+                && crate::sources::matches_origin(&source.origin, &input),
+        )?;
+        Ok((input, self.discovery_credential(&source)?))
     }
 
     /// Each accepted request advances one repository's reset version, even
@@ -280,29 +460,11 @@ impl Engine {
     ) -> Result<Vec<MutationHeader>> {
         self.write(now, |w| {
             let state = State::Writer(w);
-            let (subject, _) = state.session(caller, now)?;
+            let user = state.human(caller, now)?;
             granted(
-                Permissions::load(&state, subject, matches!(caller, Caller::AgentSession(_)))?
+                Permissions::load(&state, Subject::User(user), false)?
                     .cluster(AuthzClusterPermission::Configure),
             )?;
-            let (author_kind, author, session) = match (subject, caller) {
-                (Subject::User(user), Caller::UserSession(id)) => (
-                    AuthorKind::User,
-                    user,
-                    EventHeaderSession::UserSessionId(id),
-                ),
-                (Subject::User(user), Caller::AgentSession(id)) => (
-                    AuthorKind::User,
-                    user,
-                    EventHeaderSession::AgentSessionId(id),
-                ),
-                (Subject::ServiceAccount(service), Caller::InstanceSession(id)) => (
-                    AuthorKind::ServiceAccount,
-                    service,
-                    EventHeaderSession::InstanceSessionId(id),
-                ),
-                _ => unreachable!("session resolves its own subject"),
-            };
             let repo = repo.trim();
             let id = w
                 .view()
@@ -317,10 +479,11 @@ impl Engine {
             let delta = w.prepare_changes([w.put(reset)?])?;
             w.apply(
                 EventHeader {
-                    author_kind,
-                    author,
-                    session: Some(session),
+                    author_kind: AuthorKind::User,
+                    author: user,
+                    session: None,
                     author_time: now,
+                    nonce: None,
                     operation_id: datamodel::operation_id::client::RESET_NIX_STORE,
                 },
                 None,
@@ -336,24 +499,31 @@ impl Engine {
             .ok_or(Error::Denied)?;
         granted(
             self.permissions(caller, now)?
-                .asset(AuthzAssetPermission::View, asset.unredacted.space_id.0),
+                .asset(AuthzAssetPermission::View, asset.space_id.0),
         )?;
         Ok(asset)
     }
 
-    pub fn reveal_secret(&self, caller: Caller, now: i64, r: SecretRef) -> Result<SecretSealed> {
+    pub fn reveal_secret(&self, caller: Caller, now: i64, r: SecretRef) -> Result<CustodialSealed> {
         let secret = self
-            .version::<Secret>(r.secret_id, r.version.0)?
+            .version_view::<Secret>(r.secret_id, r.version.0)?
             .and_then(|v| v.value)
             .ok_or(Error::Denied)?;
+        let visible = secret.unredacted();
         granted(
-            !internal_secret(&secret)
+            !visible
+                .purpose()
+                .is_some_and(SystemSecretPurpose::is_internal)
                 && self.permissions(caller, now)?.secret(
                     AuthzSecretPermission::Reveal,
-                    secret.unredacted.space_id.map(|s| s.0),
+                    visible.space_id().map(|s| s.0),
                 ),
         )?;
-        secret.redacted.sealed.ok_or(Error::Denied)
+        Ok(secret
+            .redacted()
+            .sealed()
+            .ok_or(Error::Denied)?
+            .to_owned_record()?)
     }
 }
 
@@ -368,7 +538,7 @@ impl State<'_> {
         };
         for space in engine.live(series::SPACE) {
             if permissions.asset(AuthzAssetPermission::Write, space)
-                && self.latest::<Space>(space)?.value.is_some()
+                && self.latest_view::<Space>(space)?.value.is_some()
             {
                 return Ok(expiry);
             }

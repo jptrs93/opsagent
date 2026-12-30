@@ -17,7 +17,17 @@ it against the same workload before adding a distribution tier.
 A proposed [verifier](signed-writes-and-verification.md#verifier-nodes)
 would verify core history and derive a view for each worker it serves.
 A worker would read from a trusted distributor and submit writes to the
-primary. This leaves open how to detect withholding, recover after a
+leader. A [distributor assignment](../../datamodel/control/policy.dm)
+in the control state names the principal of a distributor, and the root
+or a holder of `ManageDistributors` makes it. No node acts on the
+assignment. The set of workers that a distributor serves is not
+modelled. Each worker could verify the assignment from the control
+sequence and trust the projection without deriving it independently.
+The assignment confers no authority over leadership, CA rotation or
+other workers.
+Routing and endpoint discovery would remain separate.
+
+This leaves open how to detect withholding, recover after a
 distributor fails and revoke access on an active subscription.
 
 ## Scale

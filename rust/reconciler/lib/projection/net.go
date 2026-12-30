@@ -11,7 +11,7 @@ import (
 
 	"github.com/jptrs93/opsagent/rust/reconciler/apigen"
 	"github.com/jptrs93/opsagent/rust/reconciler/lib/network"
-	"github.com/jptrs93/opsagent/rust/reconciler/lib/wgkey"
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
 
 func ClusterPrefix(t *Tree) (network.Prefix, error) {
@@ -24,7 +24,7 @@ func ClusterPrefix(t *Tree) (network.Prefix, error) {
 
 type netPeer struct {
 	underlay netip.Addr
-	wgKey    string
+	wgKey    wgtypes.Key
 	wgPort   uint16
 }
 
@@ -36,14 +36,10 @@ func readPeer(leaf []byte, id uint64) (netPeer, *apigen.ProjectionPeer, error) {
 	if wire.NodeID != id {
 		return netPeer{}, nil, fmt.Errorf("the peer leaf of node %d names node %d", id, wire.NodeID)
 	}
-	key, err := wgkey.ValidatePublic(wire.WgPublicKey)
-	if err != nil {
-		return netPeer{}, nil, fmt.Errorf("node %d has invalid WireGuard public key: %w", id, err)
-	}
 	if wire.WgListenPort < 1 || wire.WgListenPort > 65535 {
 		return netPeer{}, nil, fmt.Errorf("node %d has invalid WireGuard listen port %d", id, wire.WgListenPort)
 	}
-	peer := netPeer{wgKey: key, wgPort: uint16(wire.WgListenPort)}
+	peer := netPeer{wgKey: wgtypes.Key(wire.WgPublicKey), wgPort: uint16(wire.WgListenPort)}
 	if underlay := strings.TrimSpace(wire.UnderlayAddress); underlay != "" {
 		addr, err := netip.ParseAddr(underlay)
 		if err != nil || addr.Zone() != "" {
@@ -110,26 +106,31 @@ func addrText(a netip.Addr) string {
 // node hosts itself are left out: the container lifecycle installs those. An
 // error means the tree states something the node cannot program, and nothing
 // is returned.
-func ReadNet(t *Tree, nodeID uint64, scope []Path, blockSeq int64) (*apigen.NodeNet, error) {
+//
+// The underlay address of a remote node is what that node reports. A remote
+// node whose address is of another family than the address of this node is
+// left out with its routes and returned in unreachable, so that one node
+// cannot stop the network of its peers.
+func ReadNet(t *Tree, nodeID uint64, scope []Path, blockSeq int64) (_ *apigen.NodeNet, unreachable []int32, _ error) {
 	local, err := nodeIDFromWire(nodeID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	prefix, err := ClusterPrefix(t)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	selfLeaf, ok := t.Leaf(Path{BranchNodeExclusive, nodeID, NodeSelf})
 	if !ok {
-		return nil, fmt.Errorf("projection tree has no entry for node %d", nodeID)
+		return nil, nil, fmt.Errorf("projection tree has no entry for node %d", nodeID)
 	}
 	self, selfWire, err := readPeer(selfLeaf, nodeID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	publish, err := readPublish(selfWire.IngressPublish)
 	if err != nil {
-		return nil, fmt.Errorf("node %d ingress publish: %w", nodeID, err)
+		return nil, nil, fmt.Errorf("node %d ingress publish: %w", nodeID, err)
 	}
 
 	var failure error
@@ -139,6 +140,7 @@ func ReadNet(t *Tree, nodeID uint64, scope []Path, blockSeq int64) (*apigen.Node
 		}
 	}
 	routed := make(map[netip.Prefix]struct{})
+	placements := make(map[network.PolicyPeer]int32)
 	hosts := make(map[int32]struct{})
 	routes := []network.RemoteRoute{}
 	services := []apigen.ProjectionDnsService{}
@@ -152,6 +154,11 @@ func ReadNet(t *Tree, nodeID uint64, scope []Path, blockSeq int64) (*apigen.Node
 				served := err == nil && len(at) == 6 && at[3] == RouteServing
 				if !placed && !served {
 					fail(at, "decoding route", cmp.Or(err, fmt.Errorf("path has %d elements", len(at))))
+					return
+				}
+				if at[1] > uint64(network.MaxSpaceID) || at[2] > uint64(network.MaxDeploymentID) ||
+					route.Ordinal > uint32(network.MaxOrdinal) || at[4] > 1<<31-1 {
+					fail(at, "route address", fmt.Errorf("identity outside address range"))
 					return
 				}
 				space, deployment := int32(at[1]), int32(at[2])
@@ -175,6 +182,11 @@ func ReadNet(t *Tree, nodeID uint64, scope []Path, blockSeq int64) (*apigen.Node
 					return
 				}
 				routed[logical] = struct{}{}
+				if placed {
+					placements[network.PolicyPeer{
+						SpaceID: space, DeploymentID: deployment, InstanceID: int32(at[4]), Ordinal: int32(route.Ordinal),
+					}] = host
+				}
 				if host == local {
 					return
 				}
@@ -205,7 +217,7 @@ func ReadNet(t *Tree, nodeID uint64, scope []Path, blockSeq int64) (*apigen.Node
 		}
 	}
 	if failure != nil {
-		return nil, failure
+		return nil, nil, failure
 	}
 
 	topology := network.Topology{Prefix: prefix, LocalNodeID: local, LocalWGPort: self.wgPort, Routes: routes}
@@ -216,36 +228,46 @@ func ReadNet(t *Tree, nodeID uint64, scope []Path, blockSeq int64) (*apigen.Node
 		return cmp.Compare(a.NodeID, b.NodeID)
 	})
 	if len(hosts) > 0 && !self.underlay.IsValid() {
-		return nil, fmt.Errorf("local node %d has no underlay address", nodeID)
+		return nil, nil, fmt.Errorf("local node %d has no underlay address", nodeID)
 	}
 	for _, host := range slices.Sorted(maps.Keys(hosts)) {
 		leaf, ok := peerLeaf(t, scope, uint64(host))
 		if !ok {
-			return nil, fmt.Errorf("remote node %d is in no peer group the node takes", host)
+			return nil, nil, fmt.Errorf("remote node %d is in no peer group the node takes", host)
 		}
 		remote, _, err := readPeer(leaf, uint64(host))
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if !remote.underlay.IsValid() {
-			return nil, fmt.Errorf("remote node %d has no underlay address", host)
+			return nil, nil, fmt.Errorf("remote node %d has no underlay address", host)
 		}
 		if self.underlay.BitLen() != remote.underlay.BitLen() {
-			return nil, fmt.Errorf("remote node %d underlay family differs from local node", host)
+			unreachable = append(unreachable, host)
+			continue
 		}
 		topology.Peers = append(topology.Peers, network.Peer{NodeID: host, Endpoint: remote.underlay, WGKey: remote.wgKey, WGPort: remote.wgPort})
 	}
+	topology.Routes = slices.DeleteFunc(topology.Routes, func(r network.RemoteRoute) bool {
+		return slices.Contains(unreachable, r.NodeID)
+	})
 
 	wireRules := make([]apigen.NetPolicyRule, 0, len(ruleByPolicy))
 	for _, id := range slices.Sorted(maps.Keys(ruleByPolicy)) {
-		wireRules = append(wireRules, ruleByPolicy[id])
-	}
-	slices.SortStableFunc(wireRules, compareRules)
-	for i := range wireRules {
-		if _, err := network.PolicyRuleFromWire(&wireRules[i]); err != nil {
-			return nil, fmt.Errorf("policy rule: %w", err)
+		rule := ruleByPolicy[id]
+		permission, err := network.PolicyRuleFromWire(&rule)
+		if err != nil {
+			return nil, nil, fmt.Errorf("policy rule: %w", err)
+		}
+		host, ok := placements[permission.Source]
+		if !ok {
+			return nil, nil, fmt.Errorf("missing source placement for policy rule %d", id)
+		}
+		if !slices.Contains(unreachable, host) {
+			wireRules = append(wireRules, rule)
 		}
 	}
+	slices.SortStableFunc(wireRules, compareRules)
 	slices.SortFunc(services, func(a, b apigen.ProjectionDnsService) int {
 		if c := cmp.Compare(a.SpaceID, b.SpaceID); c != 0 {
 			return c
@@ -266,7 +288,7 @@ func ReadNet(t *Tree, nodeID uint64, scope []Path, blockSeq int64) (*apigen.Node
 		Services:    services,
 	}
 	for _, p := range topology.Peers {
-		net.Peers = append(net.Peers, apigen.NodeNetPeer{NodeID: uint64(p.NodeID), UnderlayAddress: apigen.AddrOf(p.Endpoint), WgPublicKey: p.WGKey, WgListenPort: uint32(p.WGPort)})
+		net.Peers = append(net.Peers, apigen.NodeNetPeer{NodeID: uint64(p.NodeID), UnderlayAddress: apigen.AddrOf(p.Endpoint), WgPublicKey: apigen.WgPublicKey(p.WGKey), WgListenPort: uint32(p.WGPort)})
 	}
 	for _, r := range topology.Routes {
 		net.Routes = append(net.Routes, apigen.NodeNetRoute{Prefix: apigen.PrefixOf(r.Prefix), NodeID: uint64(r.NodeID)})
@@ -278,7 +300,7 @@ func ReadNet(t *Tree, nodeID uint64, scope []Path, blockSeq int64) (*apigen.Node
 		}
 		net.Publish = append(net.Publish, entry)
 	}
-	return net, nil
+	return net, unreachable, nil
 }
 
 func compareRules(a, b apigen.NetPolicyRule) int {
@@ -309,5 +331,11 @@ func comparePeers(a, b apigen.NetPolicyPeer) int {
 	if c := cmp.Compare(a.SpaceID, b.SpaceID); c != 0 {
 		return c
 	}
-	return cmp.Compare(a.DeploymentID, b.DeploymentID)
+	if c := cmp.Compare(a.DeploymentID, b.DeploymentID); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(a.Ordinal, b.Ordinal); c != 0 {
+		return c
+	}
+	return cmp.Compare(a.InstanceID, b.InstanceID)
 }

@@ -1,4 +1,5 @@
 import {formatDate, formatDateTime} from './date.js';
+import {acmeFailureReasonText} from './reconcileFailure.js';
 
 export const ACME_REQUESTED = 1, ACME_CHALLENGE_POSTED = 2, ACME_CHALLENGE_READY = 3, ACME_ISSUED = 4, ACME_FAILED = 5;
 export const ACME_TLS_ALPN_01 = 2;
@@ -71,7 +72,7 @@ export function describeAcmeStatus(status, opts = {}) {
         } else if (state === ACME_FAILED) {
             const retryAfter = millis(last.failure?.retryAfter);
             const next = retryAfter > now ? `next attempt ${formatDateTime(new Date(retryAfter))}` : 'next attempt due';
-            parts.push(`${label} failed: ${last.failure?.reason || 'no reason given'}; ${next}`);
+            parts.push(`${label} failed: ${acmeFailureReasonText(last.failure?.reason)}; ${next}`);
             tone = 'attention';
         }
     } else if (!last) {

@@ -17,12 +17,12 @@ pub(crate) const SECRET: u32 = 4;
 pub(crate) const PLAIN_VALUE: u32 = 5;
 pub(crate) const ASSET: u32 = 6;
 
-/// The Go primary moved a pin on only when the content changed. The new
-/// history pins the version of the entity that first held the content.
+/// Both models count content changes independently of changes to the
+/// name. Record which source versions changed the content.
 #[derive(Debug, Default)]
 pub(crate) struct Pins {
     last: Vec<u8>,
-    versions: Vec<u32>,
+    pub(crate) versions: Vec<u32>,
     /// The plain value of each pin.
     pub(crate) plain: Vec<String>,
     last_version: u32,
@@ -130,10 +130,10 @@ impl Converter<'_> {
         if t == ASSET && pins.is_some_and(|p| p.versions.len() == 1 && n > 1 && n <= p.last_version)
         {
             self.report.repeated_asset_pins += 1;
-            return Ok(PositiveU32(n));
+            return Ok(PositiveU32(1));
         }
         match pins.and_then(|p| p.versions.get((n as usize).wrapping_sub(1))) {
-            Some(version) => Ok(PositiveU32(*version)),
+            Some(_) => Ok(PositiveU32(n)),
             None => Err(format!("missing pin for type {t} id {id} version {n}").into()),
         }
     }
@@ -374,29 +374,56 @@ impl Converter<'_> {
             });
         }
         let uses_host_mounts = !runtime.host_mounts.is_empty();
+        let input = match source.source.and_then(|s| s.value) {
+            Some(Source::NixImageBuild(n)) => ContainerSource::NixImageBuild(NixImageBuild {
+                repo: NonEmptyString(n.repo),
+                flake: n.flake,
+                target: nonzero(n.target).map(NixTarget),
+                version: version.map(NixCommit),
+            }),
+            Some(Source::RemoteImage(image)) => ContainerSource::RemoteImage(RemoteImage {
+                image: NonEmptyString(image.image),
+                version: version.map(NonEmptyString),
+            }),
+            None => return Err("a container of no source".into()),
+        };
+        let origin = match &input {
+            ContainerSource::NixImageBuild(v) => SourceOrigin::SourceRepository(SourceRepository {
+                repo: v.repo.clone(),
+            }),
+            ContainerSource::RemoteImage(v) => SourceOrigin::SourceImage(SourceImage {
+                image: v.image.clone(),
+            }),
+        };
+        let source_id = self.sources.len() as u64 + 1;
+        self.sources.push(datamodel::entities::core::Source {
+            id: source_id,
+            space_id: Some(SpaceNumber(d.space_id)),
+            name: Label(format!("import-{source_id}")),
+            available_to: vec![],
+            origin,
+            verification: SourceVerification::PinnedInput(PinnedInput {}),
+            credential: None,
+        });
         Ok(LogicalDeployment {
             id,
             name: DeploymentName(d.name),
             space_id: SpaceNumber(d.space_id),
             spec: DeploymentSpec::ContainerSpec(ContainerSpec {
+                source_ref: SourceRef {
+                    source_id,
+                    version: PositiveU32(1),
+                },
+                artifact_sha256: None,
+                input_signature: None,
+                input_digest: ring::digest::digest(
+                    &ring::digest::SHA256,
+                    &datamodel::Record::encoded(&input),
+                )
+                .as_ref()
+                .try_into()?,
                 container: Container {
-                    source: match source.source.and_then(|s| s.value) {
-                        Some(Source::NixImageBuild(n)) => {
-                            ContainerSource::NixImageBuild(NixImageBuild {
-                                repo: NonEmptyString(n.repo),
-                                flake: n.flake,
-                                target: nonzero(n.target).map(NixTarget),
-                                version: version.map(NixCommit),
-                            })
-                        }
-                        Some(Source::RemoteImage(image)) => {
-                            ContainerSource::RemoteImage(RemoteImage {
-                                image: NonEmptyString(image.image),
-                                version: version.map(NonEmptyString),
-                            })
-                        }
-                        None => return Err("a container of no source".into()),
-                    },
+                    source: input,
                     runtime,
                 },
                 upgrade_strategy: match old::ContainerUpgradeStrategy::try_from(
@@ -417,10 +444,11 @@ impl Converter<'_> {
                     _ => return Err("a container of no upgrade strategy".into()),
                 },
                 networking: NetworkingConfig {
+                    connects_to: vec![],
                     mode: case!(networking.mode, NetworkingMode { Virtual, Host }),
                     port_forwarding,
                 },
-                service_account: spec.service_account,
+                service_account: spec.service_account.map(ServiceAccountRef::space),
                 uses_host_mounts,
             }),
             scheduling: Scheduling {

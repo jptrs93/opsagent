@@ -50,24 +50,32 @@ in the index, each with a page at /agent/type/<name>.txt.
 Paths
 
 A path is a list of numbers: the tag of a field, then for a list the id of
-the element. state.name(path) spells it.
+the element. state.name(path) spells a path of the core tree, and
+state.name(path, "reported") spells a path of the reported tree. Without
+"reported", a path of the reported tree is spelled with the names of the
+core tree: the result is wrong and no error is raised.
 
-    Core tree
+    Core tree: state.name(path)
     cluster/system_config
     cluster/nodes/<node id>
-    cluster/grants/<id>          cluster/grant_templates/<id>
-    cluster/node_profiles/<id>   cluster/service_accounts/<id>
+    cluster/cluster_grants/<id>  cluster/cluster_grant_templates/<id>
+    cluster/node_profiles/<id>   cluster/cluster_service_accounts/<id>
     spaces/<space id>/space
+    spaces/<space id>/service_accounts/<id>
+    spaces/<space id>/grants/<id>   spaces/<space id>/grant_templates/<id>
     spaces/<space id>/deployments/<id>/versions/<version>
     spaces/<space id>/deployments/<id>/instances/<instance id>
     spaces/<space id>/secrets/<id>/versions/<version>
+    spaces/<space id>/secrets/<id>/placement
     spaces/<space id>/plain_values/<id>/versions/<version>
+    spaces/<space id>/plain_values/<id>/placement
     spaces/<space id>/assets/<id>/versions/<version>
+    spaces/<space id>/assets/<id>/placement
     spaces/<space id>/ingress/<id>
     users/<id>
     counts/...
 
-    Reported tree
+    Reported tree: state.name(path, "reported")
     spaces/<space id>/deployments/<id>/instance_statuses/<instance id>/versions/<version>
     node_observed_statuses/<node id>/versions/<version>
     node_reported_statuses/<node id>/versions/<version>
@@ -75,6 +83,17 @@ the element. state.name(path) spells it.
 The whole layout is under "tree" in /agent/schema.json. A deployment shows
 its current version and each version a live instance still runs. A secret
 shows its metadata and never its value.
+
+Use the resource ID to look up its current SecretPlacement,
+PlainValuePlacement or AssetPlacement. The placement has its own
+version for the name and folder. Pin the content version in a
+deployment. Internal secrets have no placement.
+
+User holds the account status, invitation reference and WebAuthn handle.
+UserProfile holds the name and email under the same user ID. A rename
+advances only the profile version.
+Each permanent public credential is a separate UserKey. A read
+session and a delegated signing key have independent lifetimes.
 
 On the wire
 

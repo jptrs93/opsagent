@@ -10,10 +10,12 @@ struct Link<'a> {
     server: Tunnel,
     driver: Driver,
 }
-fn wire(frame: Frame) -> Frame {
-    let encoded = frame.encode();
-    let decoded = Frame::decode(&encoded).unwrap();
-    assert_eq!(decoded, frame);
+fn wire(frame: impl Into<protocol::Sent>) -> Frame {
+    let frame = frame.into();
+    let decoded = Frame::decode(&frame.encode()).unwrap();
+    if let protocol::Sent::Frame(frame) = frame {
+        assert_eq!(decoded, frame);
+    }
     decoded
 }
 impl Link<'_> {
@@ -50,7 +52,7 @@ impl Link<'_> {
 fn client_login_publication_and_viewer_converge() -> Result<()> {
     let (_dir, mut rt, worker) = single("external-client", Default::default())?;
     let app = rt.application(0);
-    let server = Tunnel::new(app.connect(A)?);
+    let server = Tunnel::new(app.connect(*A)?);
     let (client, driver) = Client::connect();
     let mut link = Link {
         app,
@@ -67,7 +69,7 @@ fn client_login_publication_and_viewer_converge() -> Result<()> {
     let identity = link
         .call(
             client.resume_session(p::Credential {
-                secret: vec![A[0], 1],
+                secret: vec![tag(&A), 1],
             }),
             1,
         )
@@ -88,7 +90,8 @@ fn client_login_publication_and_viewer_converge() -> Result<()> {
     state.apply_block(Arc::unwrap_or_clone(snapshot)).unwrap();
     let write = |name: &str| {
         identity.write(
-            1,
+            submission::ENTITY_WRITES,
+            0,
             [Mutation::Create(
                 Space {
                     id: SpaceNumber(0),
@@ -145,31 +148,27 @@ fn client_login_publication_and_viewer_converge() -> Result<()> {
         block_on(stream.next()),
         Ok(msg::SubscribeState::Stopped(_))
     ));
-    link.call(
-        client.change_password(p::PasswordChange {
-            current: None,
-            next: "fixture password".into(),
-        }),
-        1,
-    )
-    .unwrap();
     link.call(client.logout(), 1).unwrap();
-    let signed = link
-        .call(
-            client.password_login(p::PasswordCredentials {
-                username: "alice".into(),
-                password: "fixture password".into(),
-            }),
-            1,
-        )
+    let mut login = client.key_login().unwrap();
+    link.send();
+    link.receive();
+    let msg::KeyLogin::Challenge(challenge) = block_on(login.next()).unwrap() else {
+        panic!()
+    };
+    assert_eq!(challenge.tenant, *A);
+    login
+        .send(msg::KeyLogin::Proof(p::KeyAssertion {
+            username: "alice".into(),
+            public_key: vec![0; 32],
+            signature: vec![0; 64],
+        }))
         .unwrap();
-    assert_eq!(signed.session.principal_id, 9);
-    link.call(client.logout(), 1).unwrap();
-    assert_eq!(
-        link.call(client.resume_session(signed.credential), 1)
-            .unwrap(),
-        signed.session
-    );
+    link.send();
+    link.receive();
+    assert!(matches!(
+        block_on(login.next()),
+        Ok(msg::KeyLogin::Refused(_))
+    ));
     rt.shutdown()?;
     worker.join().unwrap();
     Ok(())
@@ -181,7 +180,7 @@ fn client_uploads_claims_and_reads_a_pinned_asset() -> Result<()> {
     let gateway = rt.gateway();
     let app = rt.application(0);
     let (client, driver) = Client::connect();
-    let server = Tunnel::new(app.connect(A)?);
+    let server = Tunnel::new(app.connect(*A)?);
     let mut link = Link {
         app,
         server,
@@ -190,7 +189,7 @@ fn client_uploads_claims_and_reads_a_pinned_asset() -> Result<()> {
     let session = link
         .call(
             client.resume_session(p::Credential {
-                secret: vec![A[0], 1],
+                secret: vec![tag(&A), 1],
             }),
             1,
         )
@@ -200,11 +199,20 @@ fn client_uploads_claims_and_reads_a_pinned_asset() -> Result<()> {
         name: Label("files".into()),
     };
     link.call(
-        client.entity_writes(session.write(1, [Mutation::Create(space.into())])),
+        client.entity_writes(session.write(
+            submission::ENTITY_WRITES,
+            0,
+            [Mutation::Create(space.into())],
+        )),
         1,
     )
     .unwrap();
 
+    link.call(
+        client.entity_writes(session.write(submission::ENTITY_WRITES, 0, [recover_space(1)])),
+        1,
+    )
+    .unwrap();
     let mut upload = || {
         let mut exchange = client.upload_asset(4).unwrap();
         link.send();
@@ -223,23 +231,22 @@ fn client_uploads_claims_and_reads_a_pinned_asset() -> Result<()> {
     let second = upload();
     assert_eq!(first.sha256, second.sha256);
     assert_ne!(first.content_id, second.content_id);
-    let asset = Asset::from(LogicalAsset {
-        id: 0,
-        space_id: SpaceNumber(1),
-        key: FileName("config".into()),
-        directory_id: None,
-        content_id: first.content_id,
-    });
+    let asset = files::create_asset(
+        SpaceNumber(1),
+        FileName("config".into()),
+        None,
+        first.content_id,
+    );
     link.call(
-        client.entity_writes(session.write(2, [Mutation::Create(asset.into())])),
+        client.entity_writes(session.write(submission::ENTITY_WRITES, 0, asset)),
         1,
     )
     .unwrap();
-    let state = Viewer::snapshot(link.call(client.state_snapshot(), 1).unwrap()).unwrap();
+    let mut state = Viewer::snapshot(link.call(client.state_snapshot(), 1).unwrap()).unwrap();
     let Some(CoreStateLeafValue::AssetViewWrapper(row)) = state.latest(EntityType::Asset, 1) else {
         panic!()
     };
-    assert_eq!(row.value.asset.unredacted.content_id, first.content_id);
+    assert_eq!(row.value.asset.content_id, first.content_id);
     assert_eq!(row.value.sha256, first.sha256);
     assert_eq!(row.value.size_bytes, 4);
     assert!(
@@ -247,6 +254,38 @@ fn client_uploads_claims_and_reads_a_pinned_asset() -> Result<()> {
             .latest(EntityType::AssetContent, first.content_id)
             .is_none()
     );
+    let Some(CoreStateLeafValue::AssetPlacementWrapper(entry)) =
+        state.latest(EntityType::AssetPlacement, 1)
+    else {
+        panic!("an asset has its own directory entry")
+    };
+    let mut placement = entry.value.clone();
+    assert_eq!(placement.redacted.key.0, "config");
+    placement.redacted.key = FileName("renamed".into());
+    let receipt = link
+        .call(
+            client.entity_writes(session.write(
+                submission::ENTITY_WRITES,
+                0,
+                [Mutation::Update {
+                    entity: placement.into(),
+                    version: 2,
+                }],
+            )),
+            1,
+        )
+        .unwrap();
+    state.receipt(receipt).unwrap();
+    let Some((2, CoreStateLeafValue::AssetPlacementWrapper(entry))) =
+        state.edit_base(EntityType::AssetPlacement, 1)
+    else {
+        panic!("only the placement advances on rename")
+    };
+    assert_eq!(entry.value.redacted.key.0, "renamed");
+    assert!(matches!(
+        state.edit_base(EntityType::Asset, 1),
+        Some((1, _))
+    ));
     let mut download = client
         .download_asset(AssetRef {
             asset_id: 1,

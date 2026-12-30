@@ -1054,84 +1054,9 @@ func (m *RunnerStatus) validate(seen map[any]bool) error {
 	return nil
 }
 
-func (m *Secret) Validate() error { return m.validate(make(map[any]bool)) }
-func (m *Secret) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	{
-		value := &m.Fs
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "fs")
-			}
-		}
-		_ = value
-	}
-	{
-		v, present := m.Sealed.Value, m.Sealed.Present
-		var value *SealedSecret
-		if present {
-			value = &v
-		}
-		if value != nil {
-			if err := value.validate(seen); err != nil {
-				return wrapValidationError(err, "sealed")
-			}
-		}
-		_ = value
-	}
-	return nil
-}
-
-func (m *SecretFs) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	if utf8.RuneCountInString(m.Key) < 1 {
-		return newValidationError([]string{"key"}, "must be at least 1 character")
-	}
-	if utf8.RuneCountInString(m.Key) > 255 {
-		return newValidationError([]string{"key"}, "must be at most 255 characters")
-	}
-	{
-		v, present := m.DirectoryID.Value, m.DirectoryID.Present
-		var value *uint64
-		if present {
-			value = &v
-		}
-		_ = value
-	}
-	return nil
-}
-
-func (m *SealedSecret) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	if !(m.SmkVersion >= 1) {
-		return newValidationError([]string{"smk_version"}, "must be at least 1")
-	}
-	if len(m.Ciphertext) < 1 {
-		return newValidationError([]string{"ciphertext"}, "must be at least 1 byte")
-	}
-	if len(m.Nonce) < 1 {
-		return newValidationError([]string{"nonce"}, "must be at least 1 byte")
+func (m *Secret) Validate() error {
+	if m == nil || len(m.Value) == 0 {
+		return newValidationError([]string{"value"}, "missing certificate bundle")
 	}
 	return nil
 }
@@ -1432,12 +1357,6 @@ func (m *NodeReportedStatus) validate(seen map[any]bool) error {
 		}
 		_ = value
 	}
-	for i, item := range m.Failures {
-		_ = i
-		if err := item.validate(seen); err != nil {
-			return wrapValidationError(err, fmt.Sprintf("failures[%d]", i))
-		}
-	}
 	{
 		v, present := m.Proxy.Value, m.Proxy.Present
 		var value *ProxyStatus
@@ -1450,26 +1369,6 @@ func (m *NodeReportedStatus) validate(seen map[any]bool) error {
 			}
 		}
 		_ = value
-	}
-	return nil
-}
-
-func (m *ReconcileFailure) validate(seen map[any]bool) error {
-	if m == nil {
-		return newValidationError(nil, "message is nil")
-	}
-	if seen[m] {
-		return newValidationError(nil, "cyclic message graph cannot be encoded")
-	}
-	seen[m] = true
-	defer delete(seen, m)
-	switch int32(m.Part) {
-	case 0, 1, 2, 3, 4:
-	default:
-		return newValidationError([]string{"part"}, "must be a defined enum value")
-	}
-	if slices.Contains([]int32{0}, int32(m.Part)) {
-		return newValidationError([]string{"part"}, "must not be one of the disallowed values")
 	}
 	return nil
 }
@@ -1891,6 +1790,16 @@ func (m *AppliedProfile) validate(seen map[any]bool) error {
 	return nil
 }
 
+func (m ServiceAccountRef) Validate() error {
+	if m.Kind != "space" && m.Kind != "cluster" {
+		return newValidationError([]string{"kind"}, "expected space or cluster")
+	}
+	if m.ID == 0 {
+		return newValidationError([]string{"id"}, "must be at least 1")
+	}
+	return nil
+}
+
 func (m *InstanceSession) Validate() error { return m.validate(make(map[any]bool)) }
 func (m *InstanceSession) validate(seen map[any]bool) error {
 	if m == nil {
@@ -1901,8 +1810,8 @@ func (m *InstanceSession) validate(seen map[any]bool) error {
 	}
 	seen[m] = true
 	defer delete(seen, m)
-	if !(m.ServiceAccountID >= 1) {
-		return newValidationError([]string{"service_account_id"}, "must be at least 1")
+	if err := m.ServiceAccount.Validate(); err != nil {
+		return wrapValidationError(err, "service_account")
 	}
 	if !(m.InstanceID >= 1) {
 		return newValidationError([]string{"instance_id"}, "must be at least 1")
@@ -1963,6 +1872,9 @@ func (m *InstanceSessionGranted) validate(seen map[any]bool) error {
 	}
 	seen[m] = true
 	defer delete(seen, m)
+	if err := m.ServiceAccount.Validate(); err != nil {
+		return wrapValidationError(err, "service_account")
+	}
 	return nil
 }
 

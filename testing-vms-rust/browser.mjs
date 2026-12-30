@@ -41,13 +41,18 @@ for (const binary of ['node', 'reconciler']) {
 }
 const node = join(binaries, 'opendeploy-node');
 const signed = process.argv[2] === '--signed';
-// The self-hosted flow makes its first administrator with the root key
+// The self-hosted flow makes its first administrator with the root phrase
 // alone, which a cluster of verified writes refuses.
-const key = execFileSync(node, ['init', '--custody', process.env.OPD_TEST_CUSTODY || 'standard',
-  ...(signed ? [] : ['--write-trust', 'trusted-primary']),
+const printed = execFileSync(node, ['init', '--custody', process.env.OPD_TEST_CUSTODY || 'standard',
+  ...(signed ? [] : ['--write-trust', 'trusted-leader']),
   '--data', join(dir, 'primary'), '--web', web, '--http', '127.0.0.1:' + port,
   '--cluster', '127.0.0.1:' + clusterPort, '--origin', origin, '--releases', releases,
-], {encoding: 'utf8'}).trim().split('Root key: ')[1];
+], {encoding: 'utf8'});
+// The installer prints the phrase once. The flows read it from a file.
+const phrase = /^Root phrase: (.+)$/m.exec(printed)?.[1];
+if (!phrase) throw new Error('The installer printed no root phrase');
+const phraseFile = join(dir, 'root-phrase');
+await writeFile(phraseFile, phrase + '\n', {mode: 0o600});
 const env = {...process.env};
 if (signed) {
   execFileSync('cargo', ['build', '--locked', '-p', 'worker_store', '--example', 'worker-state'], {
@@ -59,8 +64,6 @@ if (signed) {
   const genesis = files.find(file => /^[0-9a-f]{64}\.mat$/.test(file));
   if (!genesis) throw new Error('Missing genesis database');
   env.OPENDEPLOY_TRUSTED_GENESIS = genesis.slice(0, 64);
-  env.OPENDEPLOY_AUTH_ORIGIN = origin;
-  env.OPENDEPLOY_VERIFY_INVITES = '1';
 }
 const primary = spawn(node, ['run', '--observe-only', '--data', join(dir, 'primary')],
   {env, stdio: ['ignore', 'pipe', 'pipe']});
@@ -85,14 +88,14 @@ try {
     if (line.startsWith('Cluster listening on ')) cluster = line.slice('Cluster listening on '.length);
     if (line.startsWith('Listening on http://')) break;
   }
-  if (!key || !cluster) throw new Error('Primary stopped before bootstrap');
+  if (!cluster) throw new Error('Primary stopped before bootstrap');
   clearTimeout(deadline);
   const spec = signed ? 'signed-authority.spec.js' : 'self-hosted.spec.js';
   tests = spawn(runner, ['test', spec, '--workers=1', ...process.argv.slice(signed ? 3 : 2)], {
     stdio: 'inherit',
     cwd: join(root, 'e2e'),
     env: {
-      ...process.env, OPD_BASE_URL: origin, OPD_ROOT_KEY: key, OPD_BIN_DIR: binaries,
+      ...process.env, OPD_BASE_URL: origin, OPD_ROOT_PHRASE_FILE: phraseFile, OPD_BIN_DIR: binaries,
       OPD_WORKER_PROBE: resolve(root, '../rust/target/debug/examples/worker-state'),
       OPD_CLUSTER_ADDR: cluster, OPD_SELF_HOSTED_DIR: dir, OPD_INSTALL_VERSION: '',
     },

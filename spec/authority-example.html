@@ -34,7 +34,7 @@ h1 { margin: 4px 0 15px; font-size: clamp(23px, 4vw, 29px); font-weight: 630; le
   <ol aria-label="Signing authority by block">
     <li>
       <span class="block">Block 1</span>
-      <span class="entity"><b>RootKey(1)</b></span>
+      <span class="entity"><b>RootSigning</b> signers</span>
       <ol>
         <li>
           <span class="block">Block 8</span>
@@ -42,11 +42,11 @@ h1 { margin: 4px 0 15px; font-size: clamp(23px, 4vw, 29px); font-weight: 630; le
           <ol>
             <li class="write">
               <span class="block">Block 16</span>
-              <span class="entity"><span class="action">creates</span>ServiceAccount(6) v1 · ci</span>
+              <span class="entity"><span class="action">creates</span>SpaceServiceAccount(6) v1 · ci</span>
             </li>
             <li class="write">
               <span class="block">Block 24</span>
-              <span class="entity">AuthzGrant(7) v1</span>
+              <span class="entity">SpaceGrant(7) v1</span>
             </li>
             <li class="session">
               <span class="block">Block 47</span>
@@ -82,11 +82,11 @@ h1 { margin: 4px 0 15px; font-size: clamp(23px, 4vw, 29px); font-weight: 630; le
             </li>
             <li class="node">
               <span class="block">Block 117</span>
-              <span class="entity"><span class="action">enrols</span><b>Node(3).signing_public_key</b></span>
+              <span class="entity"><span class="action">enrols</span><b>Node(3).signing_key</b></span>
               <ol>
                 <li class="session">
                   <span class="block">Block 125</span>
-                  <span class="entity"><span class="action">signs creation of</span><b>InstanceSession(7)</b> <span class="account">for ServiceAccount(6)</span></span>
+                  <span class="entity"><span class="action">signs creation of</span><b>InstanceSession(7)</b> <span class="account">for SpaceServiceAccount(6)</span></span>
                   <ol>
                     <li class="write">
                       <span class="block">Block 131</span>
@@ -115,7 +115,7 @@ h1 { margin: 4px 0 15px; font-size: clamp(23px, 4vw, 29px); font-weight: 630; le
       </ol>
     </li>
   </ol>
-  <figcaption><strong>Figure 2.</strong> Alice grants the CI service account permission to update the web application. Her agent pins a new configuration value in the runner’s deployment. The node signs the runner’s instance session, then the runner signs the update to the web application’s image. Any number of blocks may intervene.</figcaption>
+  <figcaption><strong>Figure 3.</strong> Alice grants the CI service account permission to update the web application. Her agent pins a new configuration value in the runner’s deployment. The node signs the runner’s instance session, then the runner signs the update to the web application’s image. Any number of blocks may intervene.</figcaption>
 </figure>
 </body>
 </html>

@@ -1,4 +1,4 @@
-import {accessEditor, chooseTemplate, startRule} from '../helpers/access.js';
+import {accessEditor, grantSpaceAdmin, startRule} from '../helpers/access.js';
 import {observeTunnel} from '../helpers/tunnel.js';
 import {expect, test} from '@playwright/test';
 import {installVirtualAuthenticator} from '../helpers/webauthn.js';
@@ -9,17 +9,15 @@ import {
   bootstrapFirstUser,
   createAsset,
   createExplorerFolder,
-  createNetworkPolicy,
+  checkDestinationPolicyAccess,
   createNixDockerDeployment,
   createValueInSelection,
   deleteDeployment,
   deleteExplorerSelection,
-  deleteNetworkPolicy,
   expectDeletedDeploymentListed,
   expectDeletedDeploymentReadable,
   expectDeploymentNetworkingModeDenied,
   expectDeploymentOutput,
-  expectNetworkPolicyCount,
   expectDeploymentRunning,
   expectExplorerPath,
   moveExplorerSelection,
@@ -30,6 +28,7 @@ import {
   selectExplorerRow,
   stopDeployment,
   updateNixDockerDeployment,
+  workerMachineID,
 } from '../helpers/ui.js';
 
 const LONG_UI_TIMEOUT = 15_000;
@@ -41,12 +40,6 @@ const RESTRICTED_SECRET = 'e2e.restricted.secret';
 const RESTRICTED_PLAIN_VALUE = 'e2e.restricted.config';
 const RESTRICTED_ASSET = 'e2e-restricted-asset.txt';
 const RESTRICTED_FOLDER = 'e2e-restricted-values';
-
-function requiredEnv(name) {
-  const value = process.env[name]?.trim();
-  if (!value) throw new Error(`${name} is required`);
-  return value;
-}
 
 function restrictedPage(ctx) {
   if (!ctx.restricted?.page) throw new Error('restricted user session is not open');
@@ -69,19 +62,6 @@ function templateRow(page, templateName) {
 
 function overlayCard(page, titleText) {
   return page.locator('.fixed.inset-0.z-50').filter({hasText: titleText});
-}
-
-async function grantSpaceAdmin(page, userName, spaceName) {
-  await page.getByTestId('nav-users').click();
-  const row = userRow(page, userName);
-  await expect(row).toBeVisible({timeout: LONG_UI_TIMEOUT});
-  await row.getByRole('button', {name: `Grant access to ${userName}`, exact: true}).click();
-
-  const overlay = accessEditor(page);
-  await chooseTemplate(page, 'space_admin', spaceName);
-  await overlay.getByRole('button', {name: 'Create grant', exact: true}).click();
-  await expect(overlay).toBeHidden({timeout: LONG_UI_TIMEOUT});
-  await expect(row.getByText('space_admin')).toBeVisible({timeout: LONG_UI_TIMEOUT});
 }
 
 async function expectHiddenAdminContent(page) {
@@ -120,7 +100,7 @@ export const accessEnforcementCases = [
   {
     id: 'access-restricted-user-created',
     title: 'create restricted user in a second session',
-    description: 'Creates a second cluster admin with the root key in an isolated browser context: the key the first administrator rotated to creates the user and signs it in, with its own passkey, and nobody is asked to rotate again.',
+    description: 'Creates a second cluster admin with the root phrase in an isolated browser context: the phrase creates the user, who signs in with a signing phrase and a passkey of its own.',
     requires: ['bootstrap', 'worker-enrolled', 'nix-docker-baseline', 'plain-value-created', 'secret-created', 'small-asset-created'],
     async run(ctx) {
       const browser = ctx.page.context().browser();
@@ -133,7 +113,7 @@ export const accessEnforcementCases = [
       page.setDefaultTimeout(5_000);
       page.setDefaultNavigationTimeout(10_000);
       await installVirtualAuthenticator(page);
-      await bootstrapFirstUser(page, {username: RESTRICTED_USER, expectRotation: false});
+      await bootstrapFirstUser(page, {username: RESTRICTED_USER});
       ctx.restricted = {context, page};
       await expect(page.locator('tr').filter({hasText: 'nixdockerbuild1'}).first()).toBeVisible({timeout: LONG_UI_TIMEOUT});
     },
@@ -147,7 +127,7 @@ export const accessEnforcementCases = [
       await ctx.page.getByTestId('nav-users').click();
       const row = userRow(ctx.page, RESTRICTED_USER);
       await expect(row).toBeVisible({timeout: LONG_UI_TIMEOUT});
-      await row.getByRole('button', {name: `Revoke cluster_admin from ${RESTRICTED_USER}`, exact: true}).click();
+      await row.getByRole('button', {name: `Revoke cluster_admin · Cluster from ${RESTRICTED_USER}`, exact: true}).click();
 
       // Revoking cluster_admin asks first; the admin's own grant, and the last
       // one in the cluster, are not offered at all.
@@ -157,7 +137,7 @@ export const accessEnforcementCases = [
       await expect(row.getByText('cluster_admin')).toBeHidden({timeout: LONG_UI_TIMEOUT});
 
       const ownRow = userRow(ctx.page, ADMIN_USER);
-      await expect(ownRow.getByRole('button', {name: `Revoke cluster_admin from ${ADMIN_USER}`, exact: true}))
+      await expect(ownRow.getByRole('button', {name: `Revoke cluster_admin · Cluster from ${ADMIN_USER}`, exact: true}))
         .toHaveCount(0);
     },
   },
@@ -184,13 +164,13 @@ export const accessEnforcementCases = [
         await expect(page.locator('[data-testid^="machine-row-"]')).toHaveCount(0);
       });
 
-      await test.step('users page shows the full roster, templates, and only the grant that selects this user', async () => {
+      await test.step('the roster and default visibility grant remain visible without administrative templates', async () => {
         await page.getByTestId('nav-users').click();
         await expect(userRow(page, RESTRICTED_USER)).toBeVisible({timeout: LONG_UI_TIMEOUT});
         await expect(userRow(page, ADMIN_USER)).toBeVisible();
         await page.getByTestId('users-tab-templates').click();
-        await expect(templateRow(page, 'cluster_admin')).toBeVisible();
-        await expect(templateRow(page, 'space_admin')).toBeVisible();
+        await expect(templateRow(page, 'cluster_admin')).toHaveCount(0);
+        await expect(templateRow(page, 'space_admin')).toHaveCount(0);
         await page.getByTestId('users-tab-grants').click();
         // A user without access management sees the grants that select it:
         // here the built-in grant for all users, and not the admin's own.
@@ -206,8 +186,8 @@ export const accessEnforcementCases = [
   {
     id: 'access-restricted-space-granted',
     title: 'create a space and grant space_admin on it',
-    description: 'The admin creates a dedicated space and grants the restricted user the space_admin template bound to it.',
-    requires: ['access-restricted-user-reduced'],
+    description: 'The operator creates a space and explicitly grants space_admin to both participants.',
+    requires: ['access-restricted-blank-slate'],
     async run(ctx) {
       await ctx.page.getByTestId('nav-spaces').click();
       await ctx.page.getByRole('button', {name: 'Add space'}).click();
@@ -215,6 +195,7 @@ export const accessEnforcementCases = [
       await ctx.page.getByRole('button', {name: 'Save', exact: true}).click();
       await expect(spaceRow(ctx.page, RESTRICTED_SPACE)).toBeVisible({timeout: LONG_UI_TIMEOUT});
 
+      await grantSpaceAdmin(ctx.page, ADMIN_USER, RESTRICTED_SPACE);
       await grantSpaceAdmin(ctx.page, RESTRICTED_USER, RESTRICTED_SPACE);
     },
   },
@@ -234,7 +215,7 @@ export const accessEnforcementCases = [
 
       await test.step('nodes become visible through the spaces they may run', async () => {
         await page.getByTestId('nav-cluster').click();
-        const workerRow = page.getByTestId(`machine-row-${requiredEnv('OPD_WORKER_1_MACHINE_ID')}`);
+        const workerRow = page.getByTestId(`machine-row-${await workerMachineID(1)}`);
         await expect(workerRow).toBeVisible({timeout: LONG_UI_TIMEOUT});
         await expect(workerRow).toContainText('connected', {timeout: LONG_UI_TIMEOUT});
       });
@@ -438,7 +419,7 @@ export const accessEnforcementCases = [
   {
     id: 'access-restricted-denied-actions',
     title: 'verify cluster-level actions are denied for the space admin',
-    description: 'Space creation, grant management, and node renames are rejected with an access denied error for the space admin.',
+    description: 'Space creation, cluster grant management, and node renames are rejected with an access denied error for the space admin.',
     requires: ['access-restricted-space-visible'],
     async run(ctx) {
       const page = restrictedPage(ctx);
@@ -452,22 +433,21 @@ export const accessEnforcementCases = [
         await page.getByRole('button', {name: 'Discard', exact: true}).click();
       });
 
-      await test.step('granting access is denied', async () => {
+      await test.step('granting cluster access is denied', async () => {
         await page.getByTestId('nav-users').click();
         const row = userRow(page, RESTRICTED_USER);
         await expect(row).toBeVisible({timeout: LONG_UI_TIMEOUT});
         await row.getByRole('button', {name: `Grant access to ${RESTRICTED_USER}`, exact: true}).click();
         const overlay = accessEditor(page);
-        const rule = await startRule(page, overlay, 'cluster.view');
-        await rule.getByRole('button', {name: 'Add rule', exact: true}).click();
+        await startRule(page, overlay, 'cluster.view');
         await overlay.getByRole('button', {name: 'Create grant', exact: true}).click();
         await expect(overlay.getByText('Access denied')).toBeVisible({timeout: LONG_UI_TIMEOUT});
-        await overlay.getByRole('button', {name: 'Cancel', exact: true}).click();
+        await overlay.getByRole('button', {name: 'Close', exact: true}).click();
         await expect(overlay).toBeHidden({timeout: LONG_UI_TIMEOUT});
       });
 
       await test.step('node rename is denied', async () => {
-        const machineID = requiredEnv('OPD_WORKER_1_MACHINE_ID');
+        const machineID = await workerMachineID(1);
         await page.getByTestId('nav-cluster').click();
         const row = page.getByTestId(`machine-row-${machineID}`);
         await expect(row).toBeVisible({timeout: LONG_UI_TIMEOUT});
@@ -483,26 +463,12 @@ export const accessEnforcementCases = [
     },
   },
   {
-    id: 'access-restricted-network-policy-hidden',
-    title: 'verify a space admin sees no network policy',
-    description: 'The network policy permissions cover the cluster and name no space. A space admin holds neither, so a rule the admin points at its space stays hidden from it.',
+    id: 'access-restricted-network-policy-destination',
+    title: 'a space administrator manages policies owned by the destination',
+    description: 'Reversing a policy changes which space owns it. A source reference alone grants no visibility.',
     requires: ['access-restricted-space-visible', 'network-policy-kernel-check-state'],
     async run(ctx) {
-      const page = restrictedPage(ctx);
-      await test.step('no policy is visible', () => expectNetworkPolicyCount(page, 0));
-
-      const policyId = await test.step('admin writes a rule into the restricted space', () => createNetworkPolicy(ctx.page, {
-        sourceKind: 'space',
-        source: 'global',
-        destinationKind: 'space',
-        destination: RESTRICTED_SPACE,
-        ports: 'tcp/8080',
-      }));
-
-      await test.step('the admin sees the rule', () => expectNetworkPolicyCount(ctx.page, 1));
-      await test.step('the space admin still sees none', () => expectNetworkPolicyCount(page, 0));
-      await test.step('the admin removes it', () => deleteNetworkPolicy(ctx.page, policyId));
-      await test.step('the admin session sees the deletion', () => expectNetworkPolicyCount(ctx.page, 0));
+      await checkDestinationPolicyAccess(ctx.page, restrictedPage(ctx), RESTRICTED_SPACE);
     },
   },
   ...serviceAccountAccessCases,
@@ -510,7 +476,7 @@ export const accessEnforcementCases = [
     id: 'access-restricted-session-closed',
     title: 'close the restricted session and verify the admin view',
     description: 'Closes the restricted browser context and confirms the admin session still sees the full global-space state.',
-    requires: ['access-restricted-denied-actions', 'access-restricted-values-managed', 'service-account-run-as-required'],
+    requires: ['access-restricted-denied-actions', 'access-restricted-values-managed', 'access-restricted-network-policy-destination', 'service-account-run-as-required'],
     async run(ctx) {
       await ctx.restricted.context.close();
       ctx.restricted = null;

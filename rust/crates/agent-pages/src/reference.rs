@@ -23,7 +23,7 @@ type AccessRejection {
         text: r####"type AccessRejection.AccessRejectionItem {
     mutation@1: u32
     paths@2: []Path
-    permission@3: oneof { AuthzDeploymentPermission@1: AuthzDeploymentPermission | AuthzSecretPermission@2: AuthzSecretPermission | AuthzPlainValuePermission@3: AuthzPlainValuePermission | AuthzAssetPermission@4: AuthzAssetPermission | AuthzNetworkPolicyPermission@5: AuthzNetworkPolicyPermission | AuthzServiceAccountPermission@6: AuthzServiceAccountPermission | AuthzNodePermission@7: AuthzNodePermission | AuthzSpacePermission@8: AuthzSpacePermission | AuthzNodeAccessPolicyPermission@9: AuthzNodeAccessPolicyPermission | AuthzSpaceDomainPolicyPermission@10: AuthzSpaceDomainPolicyPermission | AuthzClusterPermission@11: AuthzClusterPermission | AuthzUserPermission@12: AuthzUserPermission | AuthzAccessPermission@13: AuthzAccessPermission }
+    permission@3: oneof { AuthzDeploymentPermission@1: AuthzDeploymentPermission | AuthzSecretPermission@2: AuthzSecretPermission | AuthzPlainValuePermission@3: AuthzPlainValuePermission | AuthzAssetPermission@4: AuthzAssetPermission | AuthzNetworkPolicyPermission@5: AuthzNetworkPolicyPermission | AuthzServiceAccountPermission@6: AuthzServiceAccountPermission | AuthzNodePermission@7: AuthzNodePermission | AuthzSpacePermission@8: AuthzSpacePermission | AuthzNodeAccessPolicyPermission@9: AuthzNodeAccessPolicyPermission | AuthzDomainAllocationPermission@10: AuthzDomainAllocationPermission | AuthzClusterPermission@11: AuthzClusterPermission | AuthzUserPermission@12: AuthzUserPermission | AuthzClusterAccessPermission@13: AuthzClusterAccessPermission | AuthzCustodyPermission@14: AuthzCustodyPermission | AuthzSpaceAccessPermission@15: AuthzSpaceAccessPermission | AuthzClusterCustodyPermission@16: AuthzClusterCustodyPermission | AuthzClusterSourcePermission@17: AuthzClusterSourcePermission | AuthzSpaceSourcePermission@18: AuthzSpaceSourcePermission | AuthzSourcePermission@19: AuthzSourcePermission | AuthzSpaceAdministrationPermission@20: AuthzSpaceAdministrationPermission | AuthzClusterServiceAccountPermission@21: AuthzClusterServiceAccountPermission }
 }
 "####,
         holds: &[
@@ -37,10 +37,18 @@ type AccessRejection {
             "AuthzNodePermission",
             "AuthzSpacePermission",
             "AuthzNodeAccessPolicyPermission",
-            "AuthzSpaceDomainPolicyPermission",
+            "AuthzDomainAllocationPermission",
             "AuthzClusterPermission",
             "AuthzUserPermission",
-            "AuthzAccessPermission",
+            "AuthzClusterAccessPermission",
+            "AuthzCustodyPermission",
+            "AuthzSpaceAccessPermission",
+            "AuthzClusterCustodyPermission",
+            "AuthzClusterSourcePermission",
+            "AuthzSpaceSourcePermission",
+            "AuthzSourcePermission",
+            "AuthzSpaceAdministrationPermission",
+            "AuthzClusterServiceAccountPermission",
         ],
     },
     Type {
@@ -52,7 +60,6 @@ type AccessRejection {
     user_id@1: u64
     name@2: ?string
     email@3: ?string
-    has_password@4: bool
     // One for each live WebAuthn UserKey of the user.
     passkeys@5: []AccountView.AccountPasskey
     status@6: User.UserStatus
@@ -147,7 +154,7 @@ type AccessRejection {
 // own (wire, OperationRule 80 to 82). The certificate is an operation
 // of its own (wire, OperationRule 90 to 92): the secret of the hostname, which
 // supplies encrypted private-key parts, and the attempt as Issued.
-// The keeper seals the inner wrap.
+// The secret guard seals the inner wrap.
 // - Requested goes straight to Issued when the CA still holds a valid
 // authorisation for the account and sets no challenge.
 // - attempt is 1 for a hostname with no failure since its last certificate
@@ -202,7 +209,7 @@ type AcmeIssuanceAttempt {
     law fixed_after_creation (Instance)
     law one_open_attempt (Entity)
     law internal_certificate (Global): The certificate pins a system secret
-        whose key begins with internal.
+        with purpose IngressCertificate and the same hostname.
     law permissions (Access): Viewing an AcmeIssuanceAttempt requires
         deployment.view on every target of the current Ingress claiming its
         hostname for ACME.
@@ -247,9 +254,18 @@ type AcmeIssuanceAttempt {
         linked: false,
         split: false,
         text: r####"type AcmeIssuanceAttempt.AcmeIssuanceFailure {
-    reason@1: string
+    reason@1: AcmeIssuanceAttempt.AcmeIssuanceFailure.AcmeFailureReason
     retry_after@2: i64
 }
+"####,
+        holds: &["AcmeIssuanceAttempt.AcmeIssuanceFailure.AcmeFailureReason"],
+    },
+    Type {
+        name: "AcmeIssuanceAttempt.AcmeIssuanceFailure.AcmeFailureReason",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"enum AcmeIssuanceAttempt.AcmeIssuanceFailure.AcmeFailureReason { Unknown=1, HostnameUnclaimed=2, PublisherChanged=3, DeadlineExceeded=4, InitiatorDisconnected=5, OrderLost=6, CaUnreachable=7, RateLimited=8, OrderRefused=9, ChallengeNotOffered=10, ValidationFailed=11 }
 "####,
         holds: &[],
     },
@@ -272,6 +288,7 @@ type AcmeIssuanceAttempt {
     not_after@2: i64
     not_before@3: i64
     certificate_chain@4: bytes
+    law certificate_chain_max (Value)
 }
 "####,
         holds: &["SecretRef"],
@@ -293,30 +310,39 @@ type AcmeIssuanceAttempt {
         entity: None,
         linked: false,
         split: false,
-        text: r####"// Public parameters of the founding administrative key. No root
-// recovery envelopes or private browser credential are sent.
+        text: r####"// The current signing policy, signer keys and control reference a
+// root signer needs to prepare an administrative or recovery write.
+// No recovery copy or private browser credential is sent.
 type AdminContext {
     tenant@1: [32]u8
-    salt@2: bytes
-    public_key@3: [32]u8
+    signing@2: RootSigning
     relying_party_id@4: string
     issued_at@5: i64
+    // The author ID for a root write.
+    control_seq@6: u32
+    // The root write digest binds the proposal to this control head.
+    control_head@7: [32]u8
+    // The principal of each signer of signing, in the same order.
+    signers@8: []ControlPrincipal
 }
 "####,
-        holds: &[],
+        holds: &["RootSigning", "ControlPrincipal"],
     },
     Type {
-        name: "AdminRecovery",
+        name: "AgentAccessIntent",
         entity: None,
         linked: false,
         split: false,
-        text: r####"type AdminRecovery {
-    proof@1: RootProof
-    user_id@2: u64
-    password@3: ?string
+        text: r####"type AgentAccessIntent {
+    invite@1: u64
+    // The agent generates and retains this private key before requesting access.
+    signing_key@2: [32]u8
+    author_time@3: i64
+    nonce@4: [8]u8
+    key_id@5: u64
 }
 "####,
-        holds: &["RootProof"],
+        holds: &[],
     },
     Type {
         name: "AgentAccessRequest",
@@ -324,14 +350,12 @@ type AdminContext {
         linked: false,
         split: false,
         text: r####"type AgentAccessRequest {
-    link@1: string
-    // The agent generates and retains the private key before requesting access.
-    // A primary that is trusted does not record the key: the request is
-    // approved by a plain update and collected without activation.
-    signing_key@2: ?[32]u8
+    intent@1: AgentAccessIntent
+    // Ed25519 over "OpenDeploy/agent-request/v1", cluster ID and canonical intent.
+    signature@2: [64]u8
 }
 "####,
-        holds: &[],
+        holds: &["AgentAccessIntent"],
     },
     Type {
         name: "AgentCollection",
@@ -340,43 +364,28 @@ type AdminContext {
         split: false,
         text: r####"type AgentCollection {
     pickup_secret@1: bytes
-    // Omit on the first poll. After approval, sign the returned key's
-    // activation under the requested key and repeat with this proof.
-    activation@2: ?AuthoredWrite
+    // Omit on the first poll. After approval, propose activation of
+    // the returned key. Sign with that key in either trust mode.
+    activation@2: ?ProposedWrite
 }
 "####,
-        holds: &["AuthoredWrite"],
-    },
-    Type {
-        name: "AgentCredential",
-        entity: None,
-        linked: false,
-        split: false,
-        text: r####"type AgentCredential {
-    session_id@1: u64
-    credential@2: Credential
-    expires_at@3: i64
-}
-"####,
-        holds: &["Credential"],
+        holds: &["ProposedWrite"],
     },
     Type {
         name: "AgentPickup",
         entity: None,
         linked: false,
         split: false,
-        text: r####"type AgentPickup {
+        text: r####"// Approved with pending_key asks the agent to propose activation.
+// Active confirms that the credential returned at request time is usable.
+type AgentPickup {
     status@1: AgentSession.AgentSessionStatus
-    issued@2: ?AgentCredential
     pending_key@3: ?AgentSigningKey
     issued_at@4: i64
+    cluster@7: [32]u8
 }
 "####,
-        holds: &[
-            "AgentSession.AgentSessionStatus",
-            "AgentCredential",
-            "AgentSigningKey",
-        ],
+        holds: &["AgentSession.AgentSessionStatus", "AgentSigningKey"],
     },
     Type {
         name: "AgentRequest",
@@ -388,9 +397,11 @@ type AdminContext {
     approval_code@2: string
     status@3: AgentSession.AgentSessionStatus
     expires_at@4: i64
+    // Store privately on receipt. Invalid until collection succeeds.
+    credential@5: Credential
 }
 "####,
-        holds: &["AgentSession.AgentSessionStatus"],
+        holds: &["AgentSession.AgentSessionStatus", "Credential"],
     },
     Type {
         name: "AgentSession",
@@ -401,8 +412,8 @@ type AdminContext {
 //
 // - An agent requests a session with an agent session invite of the user:
 // the request is the create of a session in the status pending, authored
-// by the invite, and invite names it. A session a user creates for itself
-// is approved from its start and names no invite.
+// by the invite, and invite names it. Only historical sessions can
+// start active without an invite.
 // - A request can be approved for ten minutes, and an approved session can
 // be collected for fifteen. No write closes one that has expired: the
 // time of its write says so, and its status stays as it was written.
@@ -414,24 +425,26 @@ type AgentSession {
     session_id@2: string
     user_id@3: u64
     status@4: AgentSession.AgentSessionStatus
-    approved_at@5: ?i64
     requesting_address@6: string  [redacted partition]
     approval_code@7: ?string  [redacted partition]
+    // Prepared at request time, usable only while Active. Older uncollected
+    // sessions can lack a token and must be requested again.
     token@8: ?AgentSession.AgentToken
     // the invite the request followed
     invite@9: ?u64
-    // Absent for requests without write access. The agent keeps the private key.
+    // Required on new requests. Older sessions can lack this field.
     requested_signing_key@10: ?[32]u8
-    law token_follows_approval (Value)
-    law approved_at_follows_status (Value)
+    // Set on approval. A read-side association for collection and display only.
+    signing_key_id@11: ?u64
+    law token_lifetime (Value)
+    law active_has_token (Value)
     law token_minted_once (Instance)
     law never_deleted (Instance)
     law fixed_after_creation (Instance)
     law agent_session_id (Entity)
-    law owner (Access): An AgentSession is owned by its user. Only that user
-        (themselves and not their agent) views, approves, rejects or revokes
-        it. The one exception is revocation: an agent session also revokes
-        itself.
+    law owner (Access): An AgentSession is owned by its user. That user in
+        person may view, approve, reject or revoke it. An agent may also view
+        and revoke its own session.
 }
 "####,
         holds: &["AgentSession.AgentSessionStatus", "AgentSession.AgentToken"],
@@ -441,7 +454,7 @@ type AgentSession {
         entity: None,
         linked: false,
         split: false,
-        text: r####"enum AgentSession.AgentSessionStatus { Pending=1, Approved=2, Rejected=3, Revoked=4 }
+        text: r####"enum AgentSession.AgentSessionStatus { Pending=1, Approved=2, Rejected=3, Revoked=4, Active=5 }
 "####,
         holds: &[],
     },
@@ -453,7 +466,8 @@ type AgentSession {
         text: r####"type AgentSession.AgentToken {
     hash@1: ?bytes  [redacted partition]
     prefix@2: string
-    expires_at@3: i64
+    // Milliseconds from acceptance of the transition to Active.
+    lifetime@3: i64
 }
 "####,
         holds: &[],
@@ -464,15 +478,13 @@ type AgentSession {
         linked: true,
         split: true,
         text: r####"// A link of a user that an agent which holds it follows to request an agent
-// session of that user. Built on 2026-12-07 without keys. See
+// session of that user. See
 // docs/engineering/auth.md, Agent sessions.
 //
 // - A user creates an invite for itself, as an ordinary write, outside an
-// agent session. Its author makes the key of the link and states it.
-// One invite serves many requests, until it expires, it is revoked or it
-// has made as many requests as it may.
-// - An authorized viewer receives link_key and can reconstruct the link
-// from its kind, ID and key.
+// agent session. Each copy registers
+// an AgentSessionInviteKey. All copies share the invitation's limits.
+// The holder signs a request for a separate agent key. Approval is required.
 // - A request for a session is the create of an agent session in the status
 // pending, authored by the invite. The primary counts the use in its own
 // event of the same block.
@@ -481,13 +493,13 @@ type AgentSession {
 // - max_uses is the budget of the invite: it bounds the requests a holder
 // of the link can open. A request that is rejected stays counted. A
 // create states 1 to 1000, as a rule of the create.
-// - max_uses, expires_at and revoked_at are checked by the rule that accepts
+// - max_uses, expires_at and status are checked by the rule that accepts
 // the create of an agent session, so every holder of core enforces them.
 // - The create of an invite states an expiry at most 366 days after the
 // time of its block. This is a rule of the create, since it reads that
 // time.
-// - A recovery of the user revokes every invite of the user that is open,
-// in the write that replaces its credentials.
+// - On recovery the leader revokes every open invite of the user through
+// System.EndSessions immediately after the credential replacement.
 // - An invite is never deleted. A user that can be deleted, one that awaits
 // its first approval, creates no invite.
 type AgentSessionInvite {
@@ -498,11 +510,9 @@ type AgentSessionInvite {
     // the requests made with the invite
     uses@4: u32
     expires_at@5: i64
-    revoked_at@6: ?i64
+    status@6: AgentSessionInvite.AgentSessionInviteStatus
     // the user whose sessions the invite is for
     user_id@7: u64
-    // Bearer credential presented when requesting admission.
-    link_key@8: string  [redacted partition]
     law uses_within_limit (Value)
     law states_its_expiry (Value)
     law uses_only_grow (Instance)
@@ -512,6 +522,40 @@ type AgentSessionInvite {
     law owner (Access): An AgentSessionInvite is owned by the user who creates
         it. Only that user (themselves and not their agent) views, creates or
         revokes it.
+}
+"####,
+        holds: &["AgentSessionInvite.AgentSessionInviteStatus"],
+    },
+    Type {
+        name: "AgentSessionInvite.AgentSessionInviteStatus",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"enum AgentSessionInvite.AgentSessionInviteStatus { Active=1, Revoked=2 }
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "AgentSessionInviteKey",
+        entity: Some(50),
+        linked: true,
+        split: false,
+        text: r####"// One copy of an AgentSessionInvite link. The issuer registers the public key before sharing the URL.
+// Expiry or revocation of the temporary signing key leaves copies valid.
+// Each use requires the active permanent credential, active user and open parent.
+type AgentSessionInviteKey {
+    id@1: u64
+    invite_id@2: u64
+    issuer_signing_key_id@3: u64
+    public_key@4: [32]u8
+    law issuer (Access): Only the owner's live UserSigningKey can sign this
+        create. Each use rechecks the user’s current authority and the parent
+        policy.
+    law unique_copy (Global): The public key must be unique across
+        UserInviteKey, UserRecoveryKey, NodeInviteKey and
+        AgentSessionInviteKey records, including spent and expired copies.
+    law immutable_key (Instance)
+    law permanent (Instance)
 }
 "####,
         holds: &[],
@@ -546,23 +590,48 @@ type AgentSessionInvite {
         linked: true,
         split: false,
         text: r####"// The owner approves the exact agent key. The agent proves possession
-// at activation. The numeric public association is independent of the
-// reported bearer. Revocation and activation are visible in core.
+// at activation in both modes. Both events are independent of read access.
 type AgentSigningKey {
     id@1: u64
-    agent_session_id@2: u64
-    user_key_id@3: u64
+    // Permanent parent of the approving signing key. Older trusted records may omit it.
+    user_key_id@3: ?u64
     public_key@4: [32]u8
-    expires_at@5: i64
+    // Milliseconds from acceptance of activation.
+    lifetime@5: i64
     user_id@6: u64
-    activated_at@7: ?i64
-    revoked_at@8: ?i64
+    status@7: AgentSigningKey.AgentSigningKeyStatus
+    law lifetime_bound (Value)
     law binding (Instance)
     law permanent (Instance)
     law pending (Instance)
     law transition (Instance): Activate once within fifteen minutes of
         approval, or revoke. Revocation is final.
-    law one_key (Entity)
+    law one_key (Entity): Each agent public key can be approved only once.
+}
+"####,
+        holds: &["AgentSigningKey.AgentSigningKeyStatus"],
+    },
+    Type {
+        name: "AgentSigningKey.AgentSigningKeyStatus",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"enum AgentSigningKey.AgentSigningKeyStatus { AwaitingCollection=1, Active=2, Revoked=3 }
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "AllocationCounters",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type AllocationCounters {
+    principal@1: u32
+    wrapping_recipient@2: u32
+    grant@3: u32
+    standby_assignment@4: u32
+    distributor_assignment@5: u32
+    custody_entitlement@6: u32
 }
 "####,
         holds: &[],
@@ -623,18 +692,14 @@ type AgentSigningKey {
         name: "Asset",
         entity: Some(6),
         linked: true,
-        split: true,
+        split: false,
         text: r####"type Asset {
     id@1: u64
-    key@2: string  [redacted partition]
     space_id@3: u64
-    // A new or changed reference claims one fresh upload. A rename,
-    // directory change or authorized move preserves the existing content.
+    // A new or changed reference claims one fresh upload. An authorised
+    // move preserves the existing content.
     content_id@4: u64
-    directory_id@5: ?u64
     law fixed_after_creation (Instance)
-    law asset_sibling_key (Entity)
-    law directory_in_space (Global)
     law delete_needs_unused (Global): An Asset cannot be deleted while a
         Deployment version in use pins it.
     law permissions (Access): Viewing an Asset requires asset.view. Creating
@@ -777,6 +842,41 @@ type AssetContent {
         holds: &["WriteMetadata", "AssetDirectory"],
     },
     Type {
+        name: "AssetPlacement",
+        entity: Some(65),
+        linked: true,
+        split: true,
+        text: r####"type AssetPlacement {
+    asset_id@1: u64
+    space_id@2: u64
+    key@3: string  [redacted partition]
+    directory_id@4: ?u64
+    law fixed_after_creation (Instance)
+    law asset_sibling_key (Entity)
+    law directory_in_space (Global)
+    law paired (Global): Each Asset has exactly one placement in its own
+        scope. Create the placement immediately after creating or cloning the
+        resource, using its assigned ID. Delete it immediately before deleting
+        the resource. Placement changes leave content versions unchanged.
+    law permissions (Access): The placement uses the access rules of its Asset
+        for each action.
+}
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "AssetPlacementWrapper",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type AssetPlacementWrapper {
+    metadata@1: WriteMetadata
+    value@2: AssetPlacement
+}
+"####,
+        holds: &["WriteMetadata", "AssetPlacement"],
+    },
+    Type {
         name: "AssetRef",
         entity: None,
         linked: false,
@@ -816,88 +916,26 @@ type AssetView {
         holds: &["WriteMetadata", "AssetView"],
     },
     Type {
-        name: "AsymmetricWrap",
-        entity: None,
-        linked: false,
-        split: false,
-        text: r####"// Each contributor encapsulates independently to the root public key.
-// The encapsulation establishes key material for authenticated encryption
-// of one key or share. Authenticate the cluster, root, purpose and version
-// and the additional context specified by the enclosing record.
-type AsymmetricWrap {
-    encapsulation@1: bytes
-    nonce@2: bytes
-    ciphertext@3: bytes
-}
-"####,
-        holds: &[],
-    },
-    Type {
         name: "AuthorKind",
         entity: None,
         linked: false,
         split: false,
-        text: r####"// The principal responsible for a write. The proof identifies its signing key.
-enum AuthorKind { User=1, Node=2, RootKey=3, UserInvite=4, UserRecovery=5, NodeInvite=6, ServiceAccount=7, AgentSessionInvite=8 }
+        text: r####"// The author of the write. The proof identifies its signing key.
+enum AuthorKind { User=1, Node=2, Root=3, UserInvite=4, UserRecovery=5, NodeInvite=6, SpaceServiceAccount=7, AgentSessionInvite=8, Agent=9, ControlPrincipal=10, ClusterServiceAccount=11 }
 "####,
         holds: &[],
     },
     Type {
-        name: "AuthoredWrite",
+        name: "AuthorisationAnchor",
         entity: None,
         linked: false,
         split: false,
-        text: r####"// The operation supplies operation_id. Send native entity payloads.
-// Sign the proposal before acceptance, excluding signature itself.
-// Ordinary core proofs use wire.WriteProof. Cluster.AcquireCustody
-// uses the node signature described in block.StreamBlock.WriteEvent.
-//
-// When the leader allocates an ID, set the create or clone ID to 0
-// in both the header and the entity. Keep the clone's source_id.
-// Where the operation allows a reference to a preceding create or clone,
-// use 2^52 + its zero-based position among all mutations in this write.
-// The target type must match. EntityWrites forbids such references.
-// The leader assigns consecutive IDs per type in order and resolves
-// references. Verify the assignments and reverse them before checking
-// the signature. Other fields change only as the operation specifies.
-type AuthoredWrite {
-    author_kind@1: AuthorKind
-    author@2: u64
-    session@3: ?oneof { UserSessionId@1: u64 | AgentSessionId@2: u64 | InstanceSessionId@3: u64 }
-    author_time@4: i64
-    mutations@5: []StreamBlock.WriteEvent.Mutation
-    signature@6: ?bytes
-}
-"####,
-        holds: &["AuthorKind", "StreamBlock.WriteEvent.Mutation"],
-    },
-    Type {
-        name: "AuthzAccessPermission",
-        entity: None,
-        linked: false,
-        split: false,
-        text: r####"enum AuthzAccessPermission { View=1, Write=2 }
-"####,
-        holds: &[],
-    },
-    Type {
-        name: "AuthzAccessRule",
-        entity: None,
-        linked: false,
-        split: false,
-        text: r####"type AuthzAccessRule {
-    permissions@1: []AuthzAccessPermission
-}
-"####,
-        holds: &["AuthzAccessPermission"],
-    },
-    Type {
-        name: "AuthzAllServiceAccounts",
-        entity: None,
-        linked: false,
-        split: false,
-        text: r####"// Every service account: those that exist and those made later.
-type AuthzAllServiceAccounts {
+        text: r####"// Commitments are ordered by scope. No other scope's grants are included.
+type AuthorisationAnchor {
+    core_history@1: [32]u8
+    retained@2: [32]u8
+    directory@3: [][32]u8
+    block_seq@4: u64
 }
 "####,
         holds: &[],
@@ -907,12 +945,22 @@ type AuthzAllServiceAccounts {
         entity: None,
         linked: false,
         split: false,
-        text: r####"// The spaces of a rule or of a policy are the listed spaces
-// (AuthzSpaceValues) or all spaces (AuthzAllSpaces).
-//
-// All spaces: those that exist and those made later. An exception is a deny
-// rule.
+        text: r####"// Only infrastructure policy can select several spaces, including
+// future spaces. Space grants take their scope from SpaceGrant.space_id.
 type AuthzAllSpaces {
+}
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "AuthzAllUsers",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type AuthzAllUsers {
+    excluding@1: []u64
+    law distinct (Value): No user is excluded twice. Exclusions may name users
+        of any status.
 }
 "####,
         holds: &[],
@@ -922,19 +970,11 @@ type AuthzAllSpaces {
         entity: None,
         linked: false,
         split: false,
-        text: r####"type AuthzAllow {
+        text: r####"// Permission families belong to exactly one kind of grant. Each rule
+// matches only targets in the grant's scope. Delegation here refers to
+// an agent acting for its user.
+type AuthzAllow {
     delegation_allowed@1: bool
-}
-"####,
-        holds: &[],
-    },
-    Type {
-        name: "AuthzArgument",
-        entity: None,
-        linked: false,
-        split: false,
-        text: r####"type AuthzArgument {
-    argument_id@1: u32
 }
 "####,
         holds: &[],
@@ -955,27 +995,53 @@ type AuthzAllSpaces {
         split: false,
         text: r####"type AuthzAssetRule {
     permissions@1: []AuthzAssetPermission
-    spaces@2: oneof { AuthzSpaceValues@1: AuthzSpaceValues | AuthzAllSpaces@2: AuthzAllSpaces }
 }
 "####,
-        holds: &["AuthzAssetPermission", "AuthzSpaceValues", "AuthzAllSpaces"],
+        holds: &["AuthzAssetPermission"],
     },
     Type {
-        name: "AuthzAssetTemplateRule",
+        name: "AuthzClusterAccessPermission",
         entity: None,
         linked: false,
         split: false,
-        text: r####"type AuthzAssetTemplateRule {
-    permissions@1: []AuthzAssetPermission
-    spaces@2: oneof { AuthzArgument@1: AuthzArgument | AuthzSpaceValues@2: AuthzSpaceValues | AuthzAllSpaces@3: AuthzAllSpaces }
+        text: r####"// A cluster admin is an approved user with cluster_access.manage.
+// An agent also needs delegated authority. Manage governs cluster
+// grants, invitations, approval, rejection and user recovery.
+enum AuthzClusterAccessPermission { View=1, Manage=2 }
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "AuthzClusterAccessRule",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type AuthzClusterAccessRule {
+    permissions@1: []AuthzClusterAccessPermission
 }
 "####,
-        holds: &[
-            "AuthzAssetPermission",
-            "AuthzArgument",
-            "AuthzSpaceValues",
-            "AuthzAllSpaces",
-        ],
+        holds: &["AuthzClusterAccessPermission"],
+    },
+    Type {
+        name: "AuthzClusterCustodyPermission",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"// Rotate the ingress and leader custodial keys and the guard key.
+enum AuthzClusterCustodyPermission { Rotate=1 }
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "AuthzClusterCustodyRule",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type AuthzClusterCustodyRule {
+    permissions@1: []AuthzClusterCustodyPermission
+}
+"####,
+        holds: &["AuthzClusterCustodyPermission"],
     },
     Type {
         name: "AuthzClusterPermission",
@@ -998,6 +1064,82 @@ type AuthzAllSpaces {
         holds: &["AuthzClusterPermission"],
     },
     Type {
+        name: "AuthzClusterServiceAccountPermission",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"enum AuthzClusterServiceAccountPermission { View=1, Manage=2, RunAs=3 }
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "AuthzClusterServiceAccountRule",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type AuthzClusterServiceAccountRule {
+    permissions@1: []AuthzClusterServiceAccountPermission
+    targets@2: ?AuthzClusterServiceAccountValues
+}
+"####,
+        holds: &[
+            "AuthzClusterServiceAccountPermission",
+            "AuthzClusterServiceAccountValues",
+        ],
+    },
+    Type {
+        name: "AuthzClusterServiceAccountValues",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type AuthzClusterServiceAccountValues {
+    values@1: []u64
+    law values_not_empty (Value)
+}
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "AuthzClusterSourcePermission",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"enum AuthzClusterSourcePermission { View=1, Manage=2 }
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "AuthzClusterSourceRule",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type AuthzClusterSourceRule {
+    permissions@1: []AuthzClusterSourcePermission
+}
+"####,
+        holds: &["AuthzClusterSourcePermission"],
+    },
+    Type {
+        name: "AuthzCustodyPermission",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"enum AuthzCustodyPermission { Rotate=1 }
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "AuthzCustodyRule",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type AuthzCustodyRule {
+    permissions@1: []AuthzCustodyPermission
+}
+"####,
+        holds: &["AuthzCustodyPermission"],
+    },
+    Type {
         name: "AuthzDeny",
         entity: None,
         linked: false,
@@ -1013,98 +1155,7 @@ type AuthzAllSpaces {
         entity: None,
         linked: false,
         split: false,
-        text: r####"// The terms of the access laws (`laws access`). An access law reads the
-// author of a write, the request and the state before the write. It holds
-// once, when the write is admitted.
-//
-// An access law does not say how the author is known. That is
-// authentication: a session token, a passkey or password proof, a link key,
-// a root key proof, the certificate of a node. No law reads a connection, a
-// credential, a proof, a certificate or a token. The primary establishes the
-// author and writes it into the header of the event; the laws start from
-// there. An operation that only establishes the author (a sign-in, the
-// resume of a session, a logout) has no access law.
-//
-// An operation of the client protocol is for an author who is a user or a
-// service account. An access law states what the operation asks beyond
-// that, or names another kind of author. An operation with no access law
-// asks no permission: every user and every service account may use it. No
-// law names a session. Whether a session is valid (not revoked, not
-// expired) is how the author is known, and is authentication.
-//
-// - The author. One of the kinds of AuthorKind: a user, a service account,
-// a node, a root key, a user invite, a user recovery, a node invite or an
-// agent session invite. A user acts in a user session or through an agent
-// session, and a service account in an instance session of an instance
-// that runs as it. A user is an author only while Active. Two authors of
-// reads have no kind in the log: the requester of an agent session, who
-// made the request and collects its token, and the machine of a node
-// request, which holds the private key the request states.
-// - A permission. A right on one kind of entity, written as the kind, a dot
-// and the verb: deployment.write is Write of AuthzDeploymentPermission.
-// There are no verbs shared by every kind. A kind has the permissions it
-// needs and no others.
-// - A rule. An effect, allow or deny, and the permissions of one kind with
-// the scope that the kind has: spaces or exact deployments for a
-// deployment, spaces for a secret, a plain value and an asset, all
-// accounts or exact accounts for a service account, and nothing for the
-// other kinds, whose permissions are held for the cluster.
-// - The author holds a permission on an entity. A rule of the author allows
-// the permission for the entity and no rule of the author denies it. This
-// is the form of an access law wherever there is an entity to name. How a
-// rule comes to cover an entity is the selector of the grant, and an
-// access law does not state it: one selector may cover every deployment
-// of a space, and the author then holds the permission on each of them.
-// The target of an update or of a delete is the stored entity. A deleted
-// deployment is covered as it was before its deletion.
-// The rules of the author are those of the enabled grants that select it,
-// with each template grant expanded. A rule covers an entity when it
-// names the permission and its scope holds the entity: its spaces include
-// the space of the entity, or its exact deployments or exact service
-// accounts name the entity. Through an agent session the author is delegated: an allow
-// counts only with delegation_allowed, and a deny with delegated_only
-// counts only then. A service account holds service_account.view and
-// service_account.run_as on itself with no grant.
-// - The author holds a permission in a space. The form where there is no
-// entity to name. A create states the space of the new entity, and only a
-// rule that names no exact entities covers it: a grant on one deployment
-// lets its holder write that deployment and create none. An entity with
-// no kind of its own asks a permission of another kind: a directory one
-// of the files of its space, an instance one of its deployment. An
-// Ingress uses the permissions of each existing target deployment,
-// even when the Ingress itself is being created.
-// - The author holds a permission, with no target and no space. The form
-// for a kind whose permissions are held for the cluster, and for the
-// create of a service account, which only a rule that names no exact
-// accounts covers.
-// - A cluster admin. A user who holds access.write, in person or through
-// an agent session. Through an agent session the allow of access.write
-// counts only with delegation_allowed, as for any permission. A service
-// account is no cluster admin.
-// - A system secret. A Secret with no space, held for the cluster. No rule
-// of a secret covers it. It is under the permissions of the cluster, as
-// the access laws of Secret state. There is no space 0.
-// - A space is visible to the author when the author holds, after the
-// denies, any permission on anything in it, present or future, or holds
-// space.manage. A rule with a scope of spaces gives permissions on what
-// is in those spaces and on what is made there later. A rule with a scope
-// of deployments gives them in the space of each deployment it names. A
-// deny that leaves the author no permission in a space hides the space. A
-// deny of space.manage takes space.manage away, as for any permission. A
-// space has no view permission.
-// - A member node has status MemberActive or MemberDraining.
-// - Viewing. What an access law requires for viewing a root decides to whom
-// the state stream shows it. A stream applies it at each block, with the
-// grants of the author at that block. What a law requires for creating,
-// updating or deleting holds once, when the write is admitted.
-// - Requires a permission. The author of the write, or the reader of the
-// stream, holds it in one of the three forms above. A law that names no
-// target means the entity the law is about, and for creating, the space
-// that the new entity states.
-// - A user, themselves and not their agent. The user in a user session,
-// and not through an agent session of that user.
-// - A node is visible to the author as the permissions law of Node states.
-enum AuthzDeploymentPermission { View=1, ViewLogs=2, Write=3, Delete=4, UseHostMounts=5, UseHostNetwork=6, UsePrivilegedPorts=7, ManageIngress=8 }
+        text: r####"enum AuthzDeploymentPermission { View=1, ViewLogs=2, Write=3, Delete=4, UseHostMounts=5, UseHostNetwork=6, UsePrivilegedPorts=7, ManageIngress=8 }
 "####,
         holds: &[],
     },
@@ -1113,42 +1164,13 @@ enum AuthzDeploymentPermission { View=1, ViewLogs=2, Write=3, Delete=4, UseHostM
         entity: None,
         linked: false,
         split: false,
-        text: r####"// The scope of a deployment rule is one of three: all spaces, the listed
-// spaces, or the listed deployments. A scope of spaces covers every
-// deployment in them, those made later too, and a create in them. A scope
-// of deployments covers those deployments alone and no create. A deployment
-// is in one space for life, so a rule that names deployments names no space.
-type AuthzDeploymentRule {
+        text: r####"type AuthzDeploymentRule {
     permissions@1: []AuthzDeploymentPermission
-    scope@2: oneof { AuthzSpaceValues@1: AuthzSpaceValues | AuthzAllSpaces@2: AuthzAllSpaces | AuthzDeploymentValues@3: AuthzDeploymentValues }
+    // Absent covers all applicable targets, including future ones.
+    targets@2: ?AuthzDeploymentValues
 }
 "####,
-        holds: &[
-            "AuthzDeploymentPermission",
-            "AuthzSpaceValues",
-            "AuthzAllSpaces",
-            "AuthzDeploymentValues",
-        ],
-    },
-    Type {
-        name: "AuthzDeploymentTemplateRule",
-        entity: None,
-        linked: false,
-        split: false,
-        text: r####"// The argument of a scope is declared with the kind Space or the kind
-// Deployment, and that kind says which of the two the scope is.
-type AuthzDeploymentTemplateRule {
-    permissions@1: []AuthzDeploymentPermission
-    scope@2: oneof { AuthzArgument@1: AuthzArgument | AuthzSpaceValues@2: AuthzSpaceValues | AuthzAllSpaces@3: AuthzAllSpaces | AuthzDeploymentValues@4: AuthzDeploymentValues }
-}
-"####,
-        holds: &[
-            "AuthzDeploymentPermission",
-            "AuthzArgument",
-            "AuthzSpaceValues",
-            "AuthzAllSpaces",
-            "AuthzDeploymentValues",
-        ],
+        holds: &["AuthzDeploymentPermission", "AuthzDeploymentValues"],
     },
     Type {
         name: "AuthzDeploymentValues",
@@ -1163,66 +1185,44 @@ type AuthzDeploymentTemplateRule {
         holds: &[],
     },
     Type {
-        name: "AuthzGrant",
-        entity: Some(13),
-        linked: true,
-        split: false,
-        text: r####"// The genesis block creates one built-in grant, UserVisibility (id 1): an
-// allow of user.view with delegation, for every user.
-type AuthzGrant {
-    id@1: u64
-    name@2: ?string
-    disabled@3: bool
-    builtin@4: AuthzGrant.AuthzGrantBuiltin
-    // A grant applies to approved users alone: a user that is active or in
-    // recovery. A user who followed an invite and was not approved, a
-    // rejected one among them, holds no grant. AuthzExactUsers names
-    // approved users. AuthzAllUsers is every approved user but the ones it
-    // names, which may be of any status. A grant for service accounts
-    // applies to the accounts it names, and a grant for every user selects
-    // no service account.
-    users@5: oneof { AuthzExactUsers@1: AuthzGrant.AuthzExactUsers | AuthzAllUsers@2: AuthzGrant.AuthzAllUsers | AuthzExactServiceAccounts@3: AuthzGrant.AuthzExactServiceAccounts }
-    grant@6: oneof { AuthzRules@1: AuthzRules | AuthzTemplateGrant@2: AuthzGrant.AuthzTemplateGrant }
-    law builtin_always_enabled (Value)
-    law builtin_reserved (Instance): Outside genesis, a new AuthzGrant has
-        builtin set to None.
-    law builtin_grant_read_only (Instance)
-    law builtin_undeletable (Instance)
-    law fixed_after_creation (Instance)
-    law authz_grant_name (Entity)
-    law write (Access): Creating an AuthzGrant requires access.write. Updating
-        or deleting one requires access.view and access.write.
-    law view (Access): Viewing an AuthzGrant requires access.view. A user or a
-        service account also views each grant that selects it.
-}
-"####,
-        holds: &[
-            "AuthzGrant.AuthzGrantBuiltin",
-            "AuthzGrant.AuthzExactUsers",
-            "AuthzGrant.AuthzAllUsers",
-            "AuthzGrant.AuthzExactServiceAccounts",
-            "AuthzRules",
-            "AuthzGrant.AuthzTemplateGrant",
-        ],
-    },
-    Type {
-        name: "AuthzGrant.AuthzAllUsers",
+        name: "AuthzDomainAllocationPermission",
         entity: None,
         linked: false,
         split: false,
-        text: r####"type AuthzGrant.AuthzAllUsers {
-    excluding@1: []u64
-    law distinct (Value): No user is listed twice.
+        text: r####"enum AuthzDomainAllocationPermission { View=1, Manage=2 }
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "AuthzDomainAllocationRule",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type AuthzDomainAllocationRule {
+    permissions@1: []AuthzDomainAllocationPermission
+}
+"####,
+        holds: &["AuthzDomainAllocationPermission"],
+    },
+    Type {
+        name: "AuthzExactClusterServiceAccounts",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type AuthzExactClusterServiceAccounts {
+    service_accounts@1: []u64
+    law not_empty (Value)
+    law distinct (Value): No cluster service account is listed twice.
 }
 "####,
         holds: &[],
     },
     Type {
-        name: "AuthzGrant.AuthzExactServiceAccounts",
+        name: "AuthzExactServiceAccounts",
         entity: None,
         linked: false,
         split: false,
-        text: r####"type AuthzGrant.AuthzExactServiceAccounts {
+        text: r####"type AuthzExactServiceAccounts {
     service_accounts@1: []u64
     law not_empty (Value)
     law distinct (Value): No service account is listed twice.
@@ -1231,11 +1231,11 @@ type AuthzGrant {
         holds: &[],
     },
     Type {
-        name: "AuthzGrant.AuthzExactUsers",
+        name: "AuthzExactUsers",
         entity: None,
         linked: false,
         split: false,
-        text: r####"type AuthzGrant.AuthzExactUsers {
+        text: r####"type AuthzExactUsers {
     users@1: []u64
     law not_empty (Value)
     law distinct (Value): No user is listed twice.
@@ -1243,170 +1243,6 @@ type AuthzGrant {
 }
 "####,
         holds: &[],
-    },
-    Type {
-        name: "AuthzGrant.AuthzGrantBuiltin",
-        entity: None,
-        linked: false,
-        split: false,
-        text: r####"enum AuthzGrant.AuthzGrantBuiltin { None=1, UserVisibility=2 }
-"####,
-        holds: &[],
-    },
-    Type {
-        name: "AuthzGrant.AuthzTemplateGrant",
-        entity: None,
-        linked: false,
-        split: false,
-        text: r####"type AuthzGrant.AuthzTemplateGrant {
-    template_id@1: u64
-    args@2: []AuthzGrant.AuthzTemplateGrant.AuthzArgumentBinding
-    law every_argument_bound_once (Global)
-    law every_binding_declared (Global)
-    law binding_types_match (Global)
-}
-"####,
-        holds: &["AuthzGrant.AuthzTemplateGrant.AuthzArgumentBinding"],
-    },
-    Type {
-        name: "AuthzGrant.AuthzTemplateGrant.AuthzArgumentBinding",
-        entity: None,
-        linked: false,
-        split: false,
-        text: r####"type AuthzGrant.AuthzTemplateGrant.AuthzArgumentBinding {
-    argument_id@1: u32
-    values@2: oneof { AuthzSpaceValues@1: AuthzSpaceValues | AuthzDeploymentValues@2: AuthzDeploymentValues | AuthzServiceAccountValues@3: AuthzServiceAccountValues }
-}
-"####,
-        holds: &[
-            "AuthzSpaceValues",
-            "AuthzDeploymentValues",
-            "AuthzServiceAccountValues",
-        ],
-    },
-    Type {
-        name: "AuthzGrantTemplate",
-        entity: Some(12),
-        linked: true,
-        split: false,
-        text: r####"// A grant template is a set of rules with arguments. A grant made from it
-// binds each argument, and holds the rules with the bound values in place.
-//
-// The genesis block creates two built-in templates. Each lists its
-// permissions: a permission that is added to a kind later is in neither
-// until the template is changed. A rule for a person allows without
-// delegation, so an agent session does not hold it. A rule for an agent
-// session allows with delegation.
-//
-// - cluster_admin (id 1) has no argument. For a person: every permission of
-// every kind, in every space, with no list of exact entities. For an agent
-// session, in every space: deployment.view, deployment.write and
-// deployment.delete; secret.view and secret.write; every permission of
-// a plain value and of an asset. An agent session holds no
-// permission of a kind that is held for the cluster, so none of a network
-// policy, none of a service account, no logs and no host feature.
-// - space_admin (id 2) has one argument, spaces, of the kind Space. For a
-// person, in those spaces: deployment.view, deployment.view_logs,
-// deployment.write, deployment.delete and deployment.manage_ingress.
-// The person also has every permission of a secret, a plain value and
-// an asset. For an agent session, in those spaces:
-// the rules of an agent session of cluster_admin. A space admin holds no
-// permission of a network policy. Both built-in templates reserve
-// deployment.manage_ingress for a person.
-//
-// An agent session adds a secret and a new value of one, and reads no
-// value: it holds secret.write and not secret.delete or secret.reveal.
-type AuthzGrantTemplate {
-    id@1: u64
-    name@2: string
-    builtin@3: bool
-    spec@4: AuthzGrantTemplate.AuthzGrantTemplateSpec
-    law builtin_reserved (Instance): Outside genesis, a new AuthzGrantTemplate
-        has builtin set to false.
-    law builtin_read_only (Instance)
-    law builtin_undeletable (Instance)
-    law fixed_after_creation (Instance)
-    law authz_template_name (Entity)
-    law delete_needs_unused (Global): An AuthzGrantTemplate cannot be deleted
-        while an AuthzGrant is made from it.
-    law write (Access): Creating, updating or deleting an AuthzGrantTemplate
-        requires access.write.
-    law view (Access): Every session views every AuthzGrantTemplate.
-}
-"####,
-        holds: &["AuthzGrantTemplate.AuthzGrantTemplateSpec"],
-    },
-    Type {
-        name: "AuthzGrantTemplate.AuthzGrantTemplateSpec",
-        entity: None,
-        linked: false,
-        split: false,
-        text: r####"type AuthzGrantTemplate.AuthzGrantTemplateSpec {
-    arguments@1: []AuthzGrantTemplate.AuthzGrantTemplateSpec.AuthzTemplateArgument
-    rules@2: []AuthzTemplateRule
-    law argument_ids_unique (Value)
-    law argument_names_unique (Value)
-    law arguments_declared (Value): Each argument that a rule names is
-        declared with the kind of its place: Space for the spaces of a rule,
-        Space or Deployment for the scope of a deployment rule, ServiceAccount
-        for its exact service accounts.
-    law arguments_used (Value): Each declared argument is named by at least
-        one rule.
-    law rules_not_empty (Value)
-}
-"####,
-        holds: &[
-            "AuthzGrantTemplate.AuthzGrantTemplateSpec.AuthzTemplateArgument",
-            "AuthzTemplateRule",
-        ],
-    },
-    Type {
-        name: "AuthzGrantTemplate.AuthzGrantTemplateSpec.AuthzTemplateArgument",
-        entity: None,
-        linked: false,
-        split: false,
-        text: r####"type AuthzGrantTemplate.AuthzGrantTemplateSpec.AuthzTemplateArgument {
-    id@1: u32
-    name@2: string
-    kind@3: AuthzGrantTemplate.AuthzGrantTemplateSpec.AuthzTemplateArgument.AuthzArgumentKind
-}
-"####,
-        holds: &[
-            "AuthzGrantTemplate.AuthzGrantTemplateSpec.AuthzTemplateArgument.AuthzArgumentKind",
-        ],
-    },
-    Type {
-        name: "AuthzGrantTemplate.AuthzGrantTemplateSpec.AuthzTemplateArgument.AuthzArgumentKind",
-        entity: None,
-        linked: false,
-        split: false,
-        text: r####"enum AuthzGrantTemplate.AuthzGrantTemplateSpec.AuthzTemplateArgument.AuthzArgumentKind { Space=1, Deployment=2, ServiceAccount=3 }
-"####,
-        holds: &[],
-    },
-    Type {
-        name: "AuthzGrantTemplateWrapper",
-        entity: None,
-        linked: false,
-        split: false,
-        text: r####"type AuthzGrantTemplateWrapper {
-    metadata@1: WriteMetadata
-    value@2: AuthzGrantTemplate
-}
-"####,
-        holds: &["WriteMetadata", "AuthzGrantTemplate"],
-    },
-    Type {
-        name: "AuthzGrantWrapper",
-        entity: None,
-        linked: false,
-        split: false,
-        text: r####"type AuthzGrantWrapper {
-    metadata@1: WriteMetadata
-    value@2: AuthzGrant
-}
-"####,
-        holds: &["WriteMetadata", "AuthzGrant"],
     },
     Type {
         name: "AuthzNetworkPolicyPermission",
@@ -1484,77 +1320,9 @@ type AuthzGrantTemplate {
         split: false,
         text: r####"type AuthzPlainValueRule {
     permissions@1: []AuthzPlainValuePermission
-    spaces@2: oneof { AuthzSpaceValues@1: AuthzSpaceValues | AuthzAllSpaces@2: AuthzAllSpaces }
 }
 "####,
-        holds: &[
-            "AuthzPlainValuePermission",
-            "AuthzSpaceValues",
-            "AuthzAllSpaces",
-        ],
-    },
-    Type {
-        name: "AuthzPlainValueTemplateRule",
-        entity: None,
-        linked: false,
-        split: false,
-        text: r####"type AuthzPlainValueTemplateRule {
-    permissions@1: []AuthzPlainValuePermission
-    spaces@2: oneof { AuthzArgument@1: AuthzArgument | AuthzSpaceValues@2: AuthzSpaceValues | AuthzAllSpaces@3: AuthzAllSpaces }
-}
-"####,
-        holds: &[
-            "AuthzPlainValuePermission",
-            "AuthzArgument",
-            "AuthzSpaceValues",
-            "AuthzAllSpaces",
-        ],
-    },
-    Type {
-        name: "AuthzRule",
-        entity: None,
-        linked: false,
-        split: false,
-        text: r####"// The rule types that a grant and a grant template share, and the space
-// selector that the policies use too.
-type AuthzRule {
-    effect@1: oneof { AuthzAllow@1: AuthzAllow | AuthzDeny@2: AuthzDeny }
-    kind@2: oneof { AuthzDeploymentRule@1: AuthzDeploymentRule | AuthzSecretRule@2: AuthzSecretRule | AuthzPlainValueRule@3: AuthzPlainValueRule | AuthzAssetRule@4: AuthzAssetRule | AuthzNetworkPolicyRule@5: AuthzNetworkPolicyRule | AuthzServiceAccountRule@6: AuthzServiceAccountRule | AuthzNodeRule@7: AuthzNodeRule | AuthzSpaceRule@8: AuthzSpaceRule | AuthzNodeAccessPolicyRule@9: AuthzNodeAccessPolicyRule | AuthzSpaceDomainPolicyRule@10: AuthzSpaceDomainPolicyRule | AuthzClusterRule@11: AuthzClusterRule | AuthzUserRule@12: AuthzUserRule | AuthzAccessRule@13: AuthzAccessRule }
-    law cannot_deny_access (Value)
-    law permissions_stated_once (Value): The rule names at least one
-        permission, and none twice.
-}
-"####,
-        holds: &[
-            "AuthzAllow",
-            "AuthzDeny",
-            "AuthzDeploymentRule",
-            "AuthzSecretRule",
-            "AuthzPlainValueRule",
-            "AuthzAssetRule",
-            "AuthzNetworkPolicyRule",
-            "AuthzServiceAccountRule",
-            "AuthzNodeRule",
-            "AuthzSpaceRule",
-            "AuthzNodeAccessPolicyRule",
-            "AuthzSpaceDomainPolicyRule",
-            "AuthzClusterRule",
-            "AuthzUserRule",
-            "AuthzAccessRule",
-        ],
-    },
-    Type {
-        name: "AuthzRules",
-        entity: None,
-        linked: false,
-        split: false,
-        text: r####"// The rules of a grant that is made without a template.
-type AuthzRules {
-    rules@1: []AuthzRule
-    law rules_not_empty (Value)
-}
-"####,
-        holds: &["AuthzRule"],
+        holds: &["AuthzPlainValuePermission"],
     },
     Type {
         name: "AuthzSecretPermission",
@@ -1572,31 +1340,9 @@ type AuthzRules {
         split: false,
         text: r####"type AuthzSecretRule {
     permissions@1: []AuthzSecretPermission
-    spaces@2: oneof { AuthzSpaceValues@1: AuthzSpaceValues | AuthzAllSpaces@2: AuthzAllSpaces }
 }
 "####,
-        holds: &[
-            "AuthzSecretPermission",
-            "AuthzSpaceValues",
-            "AuthzAllSpaces",
-        ],
-    },
-    Type {
-        name: "AuthzSecretTemplateRule",
-        entity: None,
-        linked: false,
-        split: false,
-        text: r####"type AuthzSecretTemplateRule {
-    permissions@1: []AuthzSecretPermission
-    spaces@2: oneof { AuthzArgument@1: AuthzArgument | AuthzSpaceValues@2: AuthzSpaceValues | AuthzAllSpaces@3: AuthzAllSpaces }
-}
-"####,
-        holds: &[
-            "AuthzSecretPermission",
-            "AuthzArgument",
-            "AuthzSpaceValues",
-            "AuthzAllSpaces",
-        ],
+        holds: &["AuthzSecretPermission"],
     },
     Type {
         name: "AuthzServiceAccountPermission",
@@ -1612,35 +1358,13 @@ type AuthzRules {
         entity: None,
         linked: false,
         split: false,
-        text: r####"// All service accounts covers a create. The listed accounts cover no
-// create.
-type AuthzServiceAccountRule {
+        text: r####"type AuthzServiceAccountRule {
     permissions@1: []AuthzServiceAccountPermission
-    service_accounts@2: oneof { AuthzServiceAccountValues@1: AuthzServiceAccountValues | AuthzAllServiceAccounts@2: AuthzAllServiceAccounts }
+    // Absent covers all applicable targets, including future ones.
+    targets@2: ?AuthzServiceAccountValues
 }
 "####,
-        holds: &[
-            "AuthzServiceAccountPermission",
-            "AuthzServiceAccountValues",
-            "AuthzAllServiceAccounts",
-        ],
-    },
-    Type {
-        name: "AuthzServiceAccountTemplateRule",
-        entity: None,
-        linked: false,
-        split: false,
-        text: r####"type AuthzServiceAccountTemplateRule {
-    permissions@1: []AuthzServiceAccountPermission
-    service_accounts@2: oneof { AuthzArgument@1: AuthzArgument | AuthzServiceAccountValues@2: AuthzServiceAccountValues | AuthzAllServiceAccounts@3: AuthzAllServiceAccounts }
-}
-"####,
-        holds: &[
-            "AuthzServiceAccountPermission",
-            "AuthzArgument",
-            "AuthzServiceAccountValues",
-            "AuthzAllServiceAccounts",
-        ],
+        holds: &["AuthzServiceAccountPermission", "AuthzServiceAccountValues"],
     },
     Type {
         name: "AuthzServiceAccountValues",
@@ -1655,24 +1379,80 @@ type AuthzServiceAccountRule {
         holds: &[],
     },
     Type {
-        name: "AuthzSpaceDomainPolicyPermission",
+        name: "AuthzSourcePermission",
         entity: None,
         linked: false,
         split: false,
-        text: r####"enum AuthzSpaceDomainPolicyPermission { View=1, Manage=2 }
+        text: r####"// Use a local source or one made available by its cluster owner.
+enum AuthzSourcePermission { Use=1 }
 "####,
         holds: &[],
     },
     Type {
-        name: "AuthzSpaceDomainPolicyRule",
+        name: "AuthzSourceRule",
         entity: None,
         linked: false,
         split: false,
-        text: r####"type AuthzSpaceDomainPolicyRule {
-    permissions@1: []AuthzSpaceDomainPolicyPermission
+        text: r####"type AuthzSourceRule {
+    permissions@1: []AuthzSourcePermission
+    // Absent covers all applicable targets, including future ones.
+    targets@2: ?AuthzSourceValues
 }
 "####,
-        holds: &["AuthzSpaceDomainPolicyPermission"],
+        holds: &["AuthzSourcePermission", "AuthzSourceValues"],
+    },
+    Type {
+        name: "AuthzSourceValues",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type AuthzSourceValues {
+    values@1: []u64
+    law values_not_empty (Value)
+}
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "AuthzSpaceAccessPermission",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"enum AuthzSpaceAccessPermission { View=1, Manage=2 }
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "AuthzSpaceAccessRule",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type AuthzSpaceAccessRule {
+    permissions@1: []AuthzSpaceAccessPermission
+}
+"####,
+        holds: &["AuthzSpaceAccessPermission"],
+    },
+    Type {
+        name: "AuthzSpaceAdministrationPermission",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"// Appoint a space administrator through an explicit SpaceGrant.
+enum AuthzSpaceAdministrationPermission { Recover=1 }
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "AuthzSpaceAdministrationRule",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type AuthzSpaceAdministrationRule {
+    permissions@1: []AuthzSpaceAdministrationPermission
+}
+"####,
+        holds: &["AuthzSpaceAdministrationPermission"],
     },
     Type {
         name: "AuthzSpacePermission",
@@ -1695,6 +1475,26 @@ type AuthzServiceAccountRule {
         holds: &["AuthzSpacePermission"],
     },
     Type {
+        name: "AuthzSpaceSourcePermission",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"enum AuthzSpaceSourcePermission { View=1, Manage=2 }
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "AuthzSpaceSourceRule",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type AuthzSpaceSourceRule {
+    permissions@1: []AuthzSpaceSourcePermission
+}
+"####,
+        holds: &["AuthzSpaceSourcePermission"],
+    },
+    Type {
         name: "AuthzSpaceValues",
         entity: None,
         linked: false,
@@ -1705,39 +1505,6 @@ type AuthzServiceAccountRule {
 }
 "####,
         holds: &[],
-    },
-    Type {
-        name: "AuthzTemplateRule",
-        entity: None,
-        linked: false,
-        split: false,
-        text: r####"// A rule of a template. A kind with a scope has a form in which the scope
-// may be an argument of the template. The permissions are fixed.
-type AuthzTemplateRule {
-    effect@1: oneof { AuthzAllow@1: AuthzAllow | AuthzDeny@2: AuthzDeny }
-    kind@2: oneof { AuthzDeploymentTemplateRule@1: AuthzDeploymentTemplateRule | AuthzSecretTemplateRule@2: AuthzSecretTemplateRule | AuthzPlainValueTemplateRule@3: AuthzPlainValueTemplateRule | AuthzAssetTemplateRule@4: AuthzAssetTemplateRule | AuthzNetworkPolicyRule@5: AuthzNetworkPolicyRule | AuthzServiceAccountTemplateRule@6: AuthzServiceAccountTemplateRule | AuthzNodeRule@7: AuthzNodeRule | AuthzSpaceRule@8: AuthzSpaceRule | AuthzNodeAccessPolicyRule@9: AuthzNodeAccessPolicyRule | AuthzSpaceDomainPolicyRule@10: AuthzSpaceDomainPolicyRule | AuthzClusterRule@11: AuthzClusterRule | AuthzUserRule@12: AuthzUserRule | AuthzAccessRule@13: AuthzAccessRule }
-    law cannot_deny_access (Value)
-    law permissions_stated_once (Value): The rule names at least one
-        permission, and none twice.
-}
-"####,
-        holds: &[
-            "AuthzAllow",
-            "AuthzDeny",
-            "AuthzDeploymentTemplateRule",
-            "AuthzSecretTemplateRule",
-            "AuthzPlainValueTemplateRule",
-            "AuthzAssetTemplateRule",
-            "AuthzNetworkPolicyRule",
-            "AuthzServiceAccountTemplateRule",
-            "AuthzNodeRule",
-            "AuthzSpaceRule",
-            "AuthzNodeAccessPolicyRule",
-            "AuthzSpaceDomainPolicyRule",
-            "AuthzClusterRule",
-            "AuthzUserRule",
-            "AuthzAccessRule",
-        ],
     },
     Type {
         name: "AuthzUserPermission",
@@ -1768,10 +1535,14 @@ type AuthzTemplateRule {
     core@1: StreamHead
     reported@2: StreamHead
     // Leader Ed25519 signature over
-    // H(tenant ID, epoch, block_seq, H(core head), H(reported head)).
-    // The founding statement hash identifies the tenant. VerifiedWrites
-    // requires the signature. TrustedPrimary permits empty bytes.
+    // H(tenant ID, epoch, block_seq, write_seq, H(core head), H(reported head)).
+    // The cluster ID identifies the tenant. VerifiedWrites requires the
+    // signature, and so does the block of a decision that replaces the
+    // signing key of the leader. TrustedLeader otherwise permits empty
+    // bytes.
     signature@3: bytes
+    // Last accepted write. Advance once per write, including a mixed write.
+    write_seq@4: u64
 }
 "####,
         holds: &["StreamHead"],
@@ -1797,7 +1568,7 @@ type AuthzTemplateRule {
 // - No change of one tree depends on a change of the other.
 type BlockFrame {
     // the block the frame is at: its number, its epoch, its time and its
-    // seal, which states the number of the last event of each stream
+    // seal, which states the global position of its last write
     block@1: BlockMeta
     core@2: ?CoreFrame
     reported@3: ?ReportedFrame
@@ -1815,11 +1586,11 @@ type BlockFrame {
         entity: None,
         linked: false,
         split: false,
-        text: r####"// Minimum materialised state is an information contract at a block.
-// For each stream the holder must retain enough information to compute
-// its state root from scratch under the agreed hash scheme. A cached
-// digest alone cannot substitute for its inputs. No hierarchy, record
-// layout, iteration order or in-memory representation is prescribed.
+        text: r####"// Minimum materialised state is the information a replica needs at a
+// block to reproduce retained state and continue applying the protocol
+// with the same results as replay from genesis. The replica can rebuild
+// each commitment from this information. Storage layout is independent
+// of the commitment scheme.
 //
 // The inputs include each retained entity version, its identity, write
 // metadata and value (absent for a retained deletion). Include eligible
@@ -1829,6 +1600,10 @@ type BlockFrame {
 // The next entity ID and counts of pruned entities and
 // versions must survive even when the last record of a type disappears.
 //
+// Recovery also requires the unexpired request identities for replay
+// protection. WriteMetadata omits the nonce. A replica can reconstruct
+// these identities from the corresponding verified event headers.
+//
 // A snapshot reflects the retained set at its own block. Pruning neither
 // forces a snapshot nor truncates the log. Log compaction and deletion
 // of worker files, bucket objects and backups have separate lifecycles.
@@ -1837,8 +1612,10 @@ type BlockFrame {
 // are excluded. Viewer and node paths, indexes and cached sums are
 // disposable derivatives. See docs/ubiquitous-language.md, Minimum
 // materialised state, for the distinction between retained and derived
-// information. The hash scheme in docs/engineering/refining-the-engine.md
-// defines composition. storage/state_content.dm gives one encoding.
+// information. Section 8.4 and Appendix F.9 of the state protocol
+// specification define how retained records and the ordered changes
+// to authorisation.dm contribute to the format 5 roots.
+// storage/state_content.dm gives one encoding of retained versions.
 //
 // BlockMeta identifies the checkpoint. Its seal carries the two roots.
 // The checkpoint envelope is separate from the inputs to those roots.
@@ -1856,13 +1633,13 @@ type BlockMeta {
         entity: None,
         linked: false,
         split: false,
-        text: r####"// Exact signed history boundary. Each digest covers the canonical
-// block.StreamHead including write_seq, the chain hash and state_root.
+        text: r####"// A block boundary of the operational history: the block, the last
+// global write it holds and the hashes of both branch heads.
 type BlockReference {
-    epoch@1: u64
-    block_seq@2: u64
-    core_head_hash@3: [32]u8
-    reported_head_hash@4: [32]u8
+    block_seq@1: u64
+    core_head_hash@2: [32]u8
+    reported_head_hash@3: [32]u8
+    write_seq@4: u64
 }
 "####,
         holds: &[],
@@ -1936,6 +1713,24 @@ type Busy {
     certificate_request@1: bytes
     cluster_protocol_version@2: u32
     software_version@3: string
+    // The control checkpoint the node starts from in place of genesis.
+    checkpoint@4: ?CheckpointPin
+}
+"####,
+        holds: &["CheckpointPin"],
+    },
+    Type {
+        name: "CheckpointPin",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"// What a participant that starts from a control checkpoint pinned.
+type CheckpointPin {
+    // control_seq of the checkpoint.
+    control_seq@1: u32
+    // SHA-256 of OpenDeploy/control-checkpoint/v1 and the canonical
+    // control.ControlCheckpoint.
+    digest@2: [32]u8
 }
 "####,
         holds: &[],
@@ -1965,6 +1760,258 @@ type Busy {
 }
 "####,
         holds: &[],
+    },
+    Type {
+        name: "ClusterBootstrap",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type ClusterBootstrap {
+    control@1: ControlSequence
+    connectivity@2: ClusterConnectivity
+    more@3: bool
+    // Member greeting only. Last accepted route publication by this principal.
+    publication@4: ?ClusterBootstrap.PublicationPosition
+}
+"####,
+        holds: &[
+            "ControlSequence",
+            "ClusterConnectivity",
+            "ClusterBootstrap.PublicationPosition",
+        ],
+    },
+    Type {
+        name: "ClusterBootstrap.PublicationPosition",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type ClusterBootstrap.PublicationPosition {
+    id@1: u64
+    version@2: u32
+}
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "ClusterConnectivity",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"// Routes are discovery hints. Authenticating a role always requires control.
+type ClusterConnectivity {
+    public@1: []PublicEndpoint
+    member@2: []MemberEndpoint
+}
+"####,
+        holds: &["PublicEndpoint", "MemberEndpoint"],
+    },
+    Type {
+        name: "ClusterGrant",
+        entity: Some(56),
+        linked: true,
+        split: false,
+        text: r####"type ClusterGrant {
+    id@1: u64
+    name@2: ?string
+    disabled@3: bool
+    builtin@4: ClusterGrant.ClusterGrantBuiltin
+    subjects@5: oneof { AuthzExactUsers@1: AuthzExactUsers | AuthzAllUsers@2: AuthzAllUsers | AuthzExactClusterServiceAccounts@4: AuthzExactClusterServiceAccounts }
+    terms@6: ClusterGrantTerms
+    law builtin_reserved (Instance): Only bootstrap creates UserVisibility,
+        enabled at ID 1. It grants user.view with delegation to all approved
+        users.
+    law builtin_fixed (Instance)
+    law builtin_read_only (Instance)
+    law builtin_undeletable (Instance)
+    law grant_name (Entity)
+    law scope (Global): Only users may hold cluster_access.manage or
+        space_administration.recover, including through a template. Cluster
+        account subjects and targets name live cluster accounts.
+    law write (Access): A user requires cluster_access.manage to create a
+        ClusterGrant and also cluster_access.view to update or delete one.
+        AdmitAdmin creates the initial grant for its new administrator under
+        root authority.
+    law view (Access): A subject views each grant selecting it. Other reads
+        require cluster_access.view.
+}
+"####,
+        holds: &[
+            "ClusterGrant.ClusterGrantBuiltin",
+            "AuthzExactUsers",
+            "AuthzAllUsers",
+            "AuthzExactClusterServiceAccounts",
+            "ClusterGrantTerms",
+        ],
+    },
+    Type {
+        name: "ClusterGrant.ClusterGrantBuiltin",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"enum ClusterGrant.ClusterGrantBuiltin { None=1, UserVisibility=2 }
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "ClusterGrantTemplate",
+        entity: Some(58),
+        linked: true,
+        split: false,
+        text: r####"// The built-in cluster_admin grants all cluster permissions to a
+// person, including space_administration.recover. It grants no
+// permissions directly over a space's contents.
+type ClusterGrantTemplate {
+    id@1: u64
+    name@2: string
+    builtin@3: ClusterGrantTemplate.ClusterTemplateBuiltin
+    spec@4: ClusterRules
+    law builtin_reserved (Instance): Only bootstrap creates ClusterAdmin at ID
+        1. It allows all cluster permissions without delegation.
+    law builtin_fixed (Instance)
+    law builtin_read_only (Instance)
+    law builtin_undeletable (Instance)
+    law template_name (Entity)
+    law retained (Global): No ClusterGrant binds this template.
+    law permissions (Access): Viewing requires cluster_access.view or a
+        visible binding. Creation requires cluster_access.manage. Changes to
+        an existing template require both permissions.
+}
+"####,
+        holds: &[
+            "ClusterGrantTemplate.ClusterTemplateBuiltin",
+            "ClusterRules",
+        ],
+    },
+    Type {
+        name: "ClusterGrantTemplate.ClusterTemplateBuiltin",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"enum ClusterGrantTemplate.ClusterTemplateBuiltin { None=1, ClusterAdmin=2 }
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "ClusterGrantTemplateWrapper",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type ClusterGrantTemplateWrapper {
+    metadata@1: WriteMetadata
+    value@2: ClusterGrantTemplate
+}
+"####,
+        holds: &["WriteMetadata", "ClusterGrantTemplate"],
+    },
+    Type {
+        name: "ClusterGrantTerms",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type ClusterGrantTerms {
+    grant@1: oneof { ClusterRules@1: ClusterRules | ClusterGrantTemplateId@2: u64 }
+}
+"####,
+        holds: &["ClusterRules"],
+    },
+    Type {
+        name: "ClusterGrantWrapper",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type ClusterGrantWrapper {
+    metadata@1: WriteMetadata
+    value@2: ClusterGrant
+}
+"####,
+        holds: &["WriteMetadata", "ClusterGrant"],
+    },
+    Type {
+        name: "ClusterIdentity",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"// The founding nonce of the cluster.
+type ClusterIdentity {
+    // Random bytes that make the cluster ID unique.
+    nonce@2: [32]u8
+    law fixed_nonce (Instance)
+}
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "ClusterRule",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type ClusterRule {
+    effect@1: oneof { AuthzAllow@1: AuthzAllow | AuthzDeny@2: AuthzDeny }
+    kind@2: oneof { AuthzNodeRule@7: AuthzNodeRule | AuthzSpaceRule@8: AuthzSpaceRule | AuthzNodeAccessPolicyRule@9: AuthzNodeAccessPolicyRule | AuthzDomainAllocationRule@10: AuthzDomainAllocationRule | AuthzClusterRule@11: AuthzClusterRule | AuthzUserRule@12: AuthzUserRule | AuthzClusterAccessRule@13: AuthzClusterAccessRule | AuthzClusterCustodyRule@16: AuthzClusterCustodyRule | AuthzClusterSourceRule@17: AuthzClusterSourceRule | AuthzSpaceAdministrationRule@20: AuthzSpaceAdministrationRule | AuthzClusterServiceAccountRule@21: AuthzClusterServiceAccountRule }
+    law permissions_stated_once (Value): Each rule lists one or more distinct
+        permissions.
+    law administration (Value)
+}
+"####,
+        holds: &[
+            "AuthzAllow",
+            "AuthzDeny",
+            "AuthzNodeRule",
+            "AuthzSpaceRule",
+            "AuthzNodeAccessPolicyRule",
+            "AuthzDomainAllocationRule",
+            "AuthzClusterRule",
+            "AuthzUserRule",
+            "AuthzClusterAccessRule",
+            "AuthzClusterCustodyRule",
+            "AuthzClusterSourceRule",
+            "AuthzSpaceAdministrationRule",
+            "AuthzClusterServiceAccountRule",
+        ],
+    },
+    Type {
+        name: "ClusterRules",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type ClusterRules {
+    rules@1: []ClusterRule
+    law rules_not_empty (Value)
+}
+"####,
+        holds: &["ClusterRule"],
+    },
+    Type {
+        name: "ClusterServiceAccount",
+        entity: Some(62),
+        linked: true,
+        split: false,
+        text: r####"type ClusterServiceAccount {
+    id@1: u64
+    name@2: string
+    law service_account_name (Entity)
+    law delete_needs_unused (Global): No Deployment in use, ClusterGrant,
+        ClusterGrantTemplate or SpaceGrant names the account. Historical
+        sessions do not prevent deletion.
+    law permissions (Access): Viewing requires cluster_service_account.view.
+        Creating requires cluster_service_account.manage. Updating or deleting
+        requires both. An account can view itself. Running as the account
+        always requires an explicit grant.
+}
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "ClusterServiceAccountWrapper",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type ClusterServiceAccountWrapper {
+    metadata@1: WriteMetadata
+    value@2: ClusterServiceAccount
+}
+"####,
+        holds: &["WriteMetadata", "ClusterServiceAccount"],
     },
     Type {
         name: "CommittedHead",
@@ -2002,170 +2049,257 @@ type CompressedPayload {
         holds: &[],
     },
     Type {
-        name: "ControlMember",
+        name: "ControlChanges",
         entity: None,
         linked: false,
         split: false,
-        text: r####"// The key lets a detached verifier authenticate the member. The node ID
-// locates the corresponding core record. Addresses can change independently.
-type ControlMember {
-    node_id@1: u64
-    signing_public_key@2: bytes
+        text: r####"// The ordered changes of one decision. The proposer, each signer and
+// ControlWrite hold the same value, and its canonical encoding enters
+// the control head.
+type ControlChanges {
+    mutations@1: []ControlMutation
+    // The commitment to the operational mutations that follow the
+    // ControlWrite mutation in the outer write: SHA-256 of
+    // OpenDeploy/control-effects/v1, the big-endian u64 count of those
+    // mutations and the accepted hash of each in order.
+    effects@2: ?[32]u8
+    // The operation of the decision, as a full operation ID.
+    operation_id@3: u32
+    law operation (Value)
+    law changes (Value)
+    law once (Value)
+    law leader_replacement (Value): effects is present exactly in a leader
+        replacement: a decision that updates LeaderAssignment and the
+        principal that the update names.
 }
+"####,
+        holds: &["ControlMutation"],
+    },
+    Type {
+        name: "ControlCheckpoint",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"// A later starting point of replay. A participant trusts it by its
+// digest, which it obtains independently of the history it checks. The
+// decision that follows has control_seq + 1 and is verified against
+// control_head_hash, state and history.
+type ControlCheckpoint {
+    // The control head at sequence 1.
+    cluster_id@1: [32]u8
+    control_seq@2: u32
+    control_head_hash@3: [32]u8
+    // The accepted block that holds the decision of control_seq.
+    block@4: BlockReference
+    state@5: ControlState
+    history@6: ControlHistory
+    law pinned (Value): The SHA-256 digest of OpenDeploy/control-checkpoint/v1
+        and the canonical encoding of the checkpoint equals the digest that
+        the participant pinned.
+    law founding_head (Value)
+}
+"####,
+        holds: &["BlockReference", "ControlState", "ControlHistory"],
+    },
+    Type {
+        name: "ControlEntityType",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"// The number of each control entity type: the number of its root tag.
+// Control numbers its types from 1001, apart from the types of
+// entities/core and entities/reported.
+enum ControlEntityType { Principal=1001, Recipient=1003, Grant=1004, Leader=1005, Standby=1006, Distributor=1007, Entitlement=1008, Signing=1009, Recovery=1010, Verification=1011, Identity=1012 }
 "####,
         holds: &[],
     },
     Type {
-        name: "ControlPolicy",
+        name: "ControlGrant",
         entity: None,
         linked: false,
         split: false,
-        text: r####"type ControlPolicy {
-    // The founder derives this key independently of recovery wrapping.
-    root_signing_public_key@1: bytes
-    authorities@2: []ControlPolicy.ControlAuthority
-    // Absent initially. This expresses authorisation only. Election rounds
-    // and agreement on a single successor are outside the stored record.
-    promotion_quorum@3: ?ControlPolicy.PromotionQuorum
-    // Applies from the first block of this epoch, including its seal.
-    // Only the preceding control root may change this choice.
-    write_trust@4: ControlPolicy.WriteTrust
-    law distinct_authorities (Value): Order authorities by strictly increasing
-        ID. Each uses a different signing key from the root, every other
-        authority and every voter.
+        text: r####"// The control decisions that one principal authorises alone.
+type ControlGrant {
+    id@1: u32
+    principal_id@2: u32
+    permissions@3: []ControlPermission
+    law distinct_permissions (Value)
+    law some_permission (Value)
+    law fixed_principal (Instance)
+    law one_per_principal (Entity)
+}
+"####,
+        holds: &["ControlPermission"],
+    },
+    Type {
+        name: "ControlHistory",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"// What a control sequence has used up for good. Live entities cannot
+// rebuild it, so a checkpoint carries it.
+type ControlHistory {
+    // Every signing key that a leader or standby had in the result of a
+    // decision.
+    seen_member_keys@1: []SigningKey
+    // Every key of seen_member_keys that a later decision replaced on
+    // its principal.
+    retired_member_keys@2: []SigningKey
+    // Every signing key of a root signer that a later decision replaced
+    // or whose principal left RootSigning.
+    retired_root_signers@3: []SigningKey
+    // Every transport key fingerprint replaced or removed from a principal.
+    retired_tls_fingerprints@4: [][32]u8
+    law ordered (Value): Each list is in strictly increasing order: keys by
+        scheme and then by the bytes of public_key, fingerprints by their
+        bytes.
+    law retired_were_seen (Value)
+}
+"####,
+        holds: &["SigningKey"],
+    },
+    Type {
+        name: "ControlMutation",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type ControlMutation {
+    header@1: ControlMutationHeader
+    // The complete entity that results. A delete has none.
+    body@2: ?oneof { ControlPrincipal@1001: ControlPrincipal | WrappingRecipient@1003: WrappingRecipient | ControlGrant@1004: ControlGrant | LeaderAssignment@1005: LeaderAssignment | StandbyAssignment@1006: StandbyAssignment | DistributorAssignment@1007: DistributorAssignment | CustodyEntitlement@1008: CustodyEntitlement | RootSigning@1009: RootSigning | RecoveryPolicy@1010: RecoveryPolicy | VerificationPolicy@1011: VerificationPolicy | ClusterIdentity@1012: ClusterIdentity }
+    law payload (Value)
+    law match_header (Value)
+    law match_key (Value): The key of the body of an allocated entity equals
+        header.entity_id.
 }
 "####,
         holds: &[
-            "ControlPolicy.ControlAuthority",
-            "ControlPolicy.PromotionQuorum",
-            "ControlPolicy.WriteTrust",
+            "ControlMutationHeader",
+            "ControlPrincipal",
+            "WrappingRecipient",
+            "ControlGrant",
+            "LeaderAssignment",
+            "StandbyAssignment",
+            "DistributorAssignment",
+            "CustodyEntitlement",
+            "RootSigning",
+            "RecoveryPolicy",
+            "VerificationPolicy",
+            "ClusterIdentity",
         ],
     },
     Type {
-        name: "ControlPolicy.ControlAuthority",
+        name: "ControlMutationHeader",
         entity: None,
         linked: false,
         split: false,
-        text: r####"type ControlPolicy.ControlAuthority {
-    id@1: u64
-    signing_public_key@2: bytes
-    promote@3: bool
-    manage_standbys@4: bool
-    law delegated_power (Value)
+        text: r####"type ControlMutationHeader {
+    entity_type@1: ControlEntityType
+    kind@2: ControlMutationHeader.ControlMutationKind
+    entity_id@3: u32
+    // The version that results.
+    version@4: u32
+    law identity (Value)
+    law initial_version (Value)
+    law singleton (Value)
+    law appointment (Value)
+    law singleton_retained (Value)
+}
+"####,
+        holds: &[
+            "ControlEntityType",
+            "ControlMutationHeader.ControlMutationKind",
+        ],
+    },
+    Type {
+        name: "ControlMutationHeader.ControlMutationKind",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"enum ControlMutationHeader.ControlMutationKind { Create=1, Update=2, Delete=3 }
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "ControlPermission",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"enum ControlPermission { Promote=1, ManageStandbys=2, ManageCustodyEntitlements=3, ManageDistributors=4 }
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "ControlPosition",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type ControlPosition {
+    control_seq@1: u32
+    control_head@2: [32]u8
 }
 "####,
         holds: &[],
     },
     Type {
-        name: "ControlPolicy.PromotionQuorum",
+        name: "ControlPrincipal",
         entity: None,
         linked: false,
         split: false,
-        text: r####"type ControlPolicy.PromotionQuorum {
-    voters@1: []ControlPolicy.PromotionQuorum.WeightedVoter
-    required_weight@2: u64
-    law reachable (Value)
-    law distinct_voters (Value): Order voters by strictly increasing node ID.
-        Use distinct signing keys. The sum of weights must cover
-        required_weight.
+        text: r####"// A stable identity in control. Assignments, entitlements, grants and
+// root signing name it by ID. References survive independent rotations of
+// the signing and transport keys.
+type ControlPrincipal {
+    id@1: u32
+    keys@2: ParticipantKeys
 }
 "####,
-        holds: &["ControlPolicy.PromotionQuorum.WeightedVoter"],
+        holds: &["ParticipantKeys"],
     },
     Type {
-        name: "ControlPolicy.PromotionQuorum.WeightedVoter",
+        name: "ControlQuery",
         entity: None,
         linked: false,
         split: false,
-        text: r####"type ControlPolicy.PromotionQuorum.WeightedVoter {
-    member@1: ControlMember
-    weight@2: u32
+        text: r####"// Send at most one position. Omit both to request genesis.
+type ControlQuery {
+    checkpoint@1: ?CheckpointPin
+    // With a verified position, return only the suffix after that exact head.
+    after@2: ?ControlPosition
 }
 "####,
-        holds: &["ControlMember"],
+        holds: &["CheckpointPin", "ControlPosition"],
     },
     Type {
-        name: "ControlPolicy.WriteTrust",
+        name: "ControlSequence",
         entity: None,
         linked: false,
         split: false,
-        text: r####"enum ControlPolicy.WriteTrust { TrustedPrimary=1, VerifiedWrites=2 }
-"####,
-        holds: &[],
-    },
-    Type {
-        name: "ControlRecord",
-        entity: Some(42),
-        linked: true,
-        split: false,
-        text: r####"// One immutable decision in the tenant's core history. The engine assigns
-// id like any other create. The statement sequence determines the epoch.
-// A verifier can check the statements and signatures from pinned genesis
-// without reading ordinary events. Keep that evidence across compaction.
-type ControlRecord {
-    id@1: u64
-    statement@2: ControlStatement
-    signatures@3: []ControlSignature
-    law signed (Value)
-    law founding (Value)
-    law successor (Value)
-    law distinct_members (Value)
-    law member_order (Value): Order standbys by strictly increasing node ID.
-        Each primary member has a distinct signing key.
-    law immutable_record (Instance)
-    law retained (Instance)
-    law one_per_epoch (Entity)
-    law chain (Global): Genesis is the first core event of block 1. Each
-        successor names the preceding statement hash and increments its
-        sequence by one. Its record is the first core event of the first block
-        of the new epoch. Only one control change may occur in a block.
-    law exact_parent (Global): Resume from the exact accepted tenant block
-        named by resume_from. Check both complete stream head digests and, for
-        a VerifiedWrites parent, the previous leader's seal signature. The
-        next block has sequence resume_from.block_seq + 1. The selected prefix
-        must include the preceding control record. A continuing leader must
-        extend its current head.
-    law members (Global): On acceptance the leader and each standby must be
-        active members with the stated Node.signing_public_key. A new control-
-        only node may be admitted by the same operation. A successor may
-        promote only a standby in the preceding statement. A continuing node
-        keeps its key.
-    law primary_material (Global): The leader and standbys host the keeper and
-        need all retained PrimaryMaster and Keeper versions and the primary
-        share of every live TDH2a pair. Reconcile on membership or material
-        changes. Control membership alone gives no custody assignment.
-    law voter_identity (Global): Bind every voter to an enrolled worker's node
-        ID and signing public key when adopting the policy. Remove a voter
-        from the policy before evicting its node. Detached verification uses
-        the keys in the preceding policy.
-    law write_trust (Global): TrustedPrimary relies on primary authentication
-        and access checks. VerifiedWrites requires author proofs for
-        independent core writes and a leader signature on each seal. Both
-        modes retain all hashes, control authorisation and custody proofs. On
-        upgrade accept existing live permanent keys as the baseline and
-        invalidate temporary write authority. Read sessions survive.
-    law genesis (Access): Authenticate genesis against the pinned tenant
-        identity and founding root signing key. A pinned TrustedPrimary
-        genesis may omit the root signature. The genesis statement hash is the
-        tenant ID.
-    law preceding_policy (Access): Verify every signature over the same
-        statement hash. For a successor resolve signers and powers exclusively
-        from the preceding policy. Reject duplicate signers and count each
-        signing key at most once. Only the preceding control root may replace
-        the policy, including its root key.
-    law authority (Access): Outside a worker promotion, require the control
-        root or one authority covering the complete change. A delegated signer
-        needs promote to change leader and manage_standbys to add or remove
-        members. These powers cannot edit workloads, appoint custodians or
-        change ordinary tenant access.
-    law workers (Access): A promotion quorum can authorise only an exchange of
-        the leader and an existing standby. Preserve all members, their keys
-        and the entire policy. Sum weights of distinct valid voters from the
-        preceding policy and require at least required_weight. Never combine a
-        partial worker quorum with an authority signature.
+        text: r####"// A run of the control sequence for a reader that verifies it on its own:
+// consecutive versions of core.ControlWrite from a stated sequence number.
+// The reader applies them to the control state it already verified, to
+// genesis under its pinned cluster ID, or to the checkpoint beside them.
+//
+// - Enrolment, rebases and root reads carry the sequence to the serving head.
+// - Member greetings and public reads can page from a verified position.
+// - A projection snapshot adds decisions since the member greeting.
+// - A projection delta carries the decisions of its block.
+// - A reader that pinned a checkpoint states the pin. The leader rebuilds
+// the checkpoint at that sequence number by replay and sends it with the
+// versions that follow. The reader checks the digest of the checkpoint
+// against its pin before it trusts a field of it.
+type ControlSequence {
+    // Present when the sequence begins from a pinned checkpoint.
+    checkpoint@1: ?ControlCheckpoint
+    // control_seq of the first write.
+    first@2: u32
+    // One version of ControlWrite for each sequence number from first on,
+    // with no gap.
+    writes@3: []ControlWrite
+    law after_checkpoint (Value)
 }
 "####,
-        holds: &["ControlStatement", "ControlSignature"],
+        holds: &["ControlCheckpoint", "ControlWrite"],
     },
     Type {
         name: "ControlSignature",
@@ -2173,85 +2307,355 @@ type ControlRecord {
         linked: false,
         split: false,
         text: r####"type ControlSignature {
-    // Node.id identifies a voter in the preceding quorum.
-    signer@1: oneof { ControlRootSigner@1: ControlSignature.ControlRootSigner | ControlAuthoritySigner@2: ControlSignature.ControlAuthoritySigner | NodeId@3: u64 }
-    signature@2: bytes
+    principal_id@1: u32
+    role@2: ControlSignature.SignatureRole
+    signature@3: [64]u8
+}
+"####,
+        holds: &["ControlSignature.SignatureRole"],
+    },
+    Type {
+        name: "ControlSignature.SignatureRole",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"enum ControlSignature.SignatureRole { Root=1, IncomingRoot=2, Grantee=3 }
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "ControlState",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"// The control state that replaying every version of ControlWrite
+// produces: each live entity with its version, and the last allocated
+// ID of each allocated type.
+type ControlState {
+    principals@1: []ControlState.PrincipalEntry
+    root_signing@2: ControlState.SigningEntry
+    grants@3: []ControlState.GrantEntry
+    leader_assignment@4: ControlState.LeaderEntry
+    wrapping_recipients@5: []ControlState.RecipientEntry
+    recovery_policy@6: ControlState.RecoveryEntry
+    custody_entitlements@7: []ControlState.EntitlementEntry
+    distributor_assignments@8: []ControlState.DistributorEntry
+    verification@9: ControlState.VerificationEntry
+    cluster_identity@10: ControlState.IdentityEntry
+    standby_assignments@11: []ControlState.StandbyEntry
+    last_allocated@12: AllocationCounters
+    law ordered (Value): Each list of entities is in strictly increasing order
+        of the ID of its value.
+    law allocated (Value): Every ID in a list is at least 1 and at most the
+        last allocated ID of its type.
+    law distinct_keys (Value)
+    law leader (Value)
+    law standby_principals (Value)
+    law standby_not_leader (Value)
+    law root_signers (Value)
+    law grant_principals (Value)
+    law entitlement_principals (Value)
+    law distributor_principals (Value)
+    law custody_recipient (Value)
+    law guard_recipient (Value)
+    law operational_keys (Value): The principal of LeaderAssignment, of each
+        standby assignment, of each distributor assignment and of each custody
+        entitlement has an Ed25519 signing key. The leader, every standby and
+        every distributor also have a TLS key fingerprint.
+    law entity_laws (Value): The entity laws of each entity type hold over its
+        list.
 }
 "####,
         holds: &[
-            "ControlSignature.ControlRootSigner",
-            "ControlSignature.ControlAuthoritySigner",
+            "ControlState.PrincipalEntry",
+            "ControlState.SigningEntry",
+            "ControlState.GrantEntry",
+            "ControlState.LeaderEntry",
+            "ControlState.RecipientEntry",
+            "ControlState.RecoveryEntry",
+            "ControlState.EntitlementEntry",
+            "ControlState.DistributorEntry",
+            "ControlState.VerificationEntry",
+            "ControlState.IdentityEntry",
+            "ControlState.StandbyEntry",
+            "AllocationCounters",
         ],
     },
     Type {
-        name: "ControlSignature.ControlAuthoritySigner",
+        name: "ControlState.DistributorEntry",
         entity: None,
         linked: false,
         split: false,
-        text: r####"type ControlSignature.ControlAuthoritySigner {
-    authority_id@1: u64
+        text: r####"type ControlState.DistributorEntry {
+    version@1: u32
+    value@2: DistributorAssignment
 }
 "####,
-        holds: &[],
+        holds: &["DistributorAssignment"],
     },
     Type {
-        name: "ControlSignature.ControlRootSigner",
+        name: "ControlState.EntitlementEntry",
         entity: None,
         linked: false,
         split: false,
-        text: r####"type ControlSignature.ControlRootSigner {
+        text: r####"type ControlState.EntitlementEntry {
+    version@1: u32
+    value@2: CustodyEntitlement
 }
 "####,
-        holds: &[],
+        holds: &["CustodyEntitlement"],
     },
     Type {
-        name: "ControlStatement",
+        name: "ControlState.GrantEntry",
         entity: None,
         linked: false,
         split: false,
-        text: r####"// Hash the canonical statement in tag order with SHA-256, prefixed by
-// the UTF-8 domain OpenDeploy/control/v1. All signers sign this digest.
-// Neither the assigned record ID nor the set of signatures enters it.
-type ControlStatement {
-    sequence@1: u64
-    parent@2: oneof { ControlGenesis@1: ControlStatement.ControlGenesis | ControlSuccessor@2: ControlStatement.ControlSuccessor }
-    leader@3: ControlMember
-    standbys@4: []ControlMember
-    policy@5: ControlPolicy
+        text: r####"type ControlState.GrantEntry {
+    version@1: u32
+    value@2: ControlGrant
 }
 "####,
-        holds: &[
-            "ControlStatement.ControlGenesis",
-            "ControlStatement.ControlSuccessor",
-            "ControlMember",
-            "ControlPolicy",
-        ],
+        holds: &["ControlGrant"],
     },
     Type {
-        name: "ControlStatement.ControlGenesis",
+        name: "ControlState.IdentityEntry",
         entity: None,
         linked: false,
         split: false,
-        text: r####"type ControlStatement.ControlGenesis {
-    // Fresh randomness distinguishes tenants with identical founders.
-    nonce@1: [32]u8
-    // SHA-256 of OpenDeploy/initial-root/v1 and the canonical initial RootKey.
-    root_commitment@2: [32]u8
+        text: r####"type ControlState.IdentityEntry {
+    version@1: u32
+    value@2: ClusterIdentity
 }
 "####,
-        holds: &[],
+        holds: &["ClusterIdentity"],
     },
     Type {
-        name: "ControlStatement.ControlSuccessor",
+        name: "ControlState.LeaderEntry",
         entity: None,
         linked: false,
         split: false,
-        text: r####"type ControlStatement.ControlSuccessor {
-    previous_hash@1: [32]u8
-    resume_from@2: BlockReference
+        text: r####"type ControlState.LeaderEntry {
+    version@1: u32
+    value@2: LeaderAssignment
 }
 "####,
-        holds: &["BlockReference"],
+        holds: &["LeaderAssignment"],
+    },
+    Type {
+        name: "ControlState.PrincipalEntry",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type ControlState.PrincipalEntry {
+    version@1: u32
+    value@2: ControlPrincipal
+}
+"####,
+        holds: &["ControlPrincipal"],
+    },
+    Type {
+        name: "ControlState.RecipientEntry",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type ControlState.RecipientEntry {
+    version@1: u32
+    value@2: WrappingRecipient
+}
+"####,
+        holds: &["WrappingRecipient"],
+    },
+    Type {
+        name: "ControlState.RecoveryEntry",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type ControlState.RecoveryEntry {
+    version@1: u32
+    value@2: RecoveryPolicy
+}
+"####,
+        holds: &["RecoveryPolicy"],
+    },
+    Type {
+        name: "ControlState.SigningEntry",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type ControlState.SigningEntry {
+    version@1: u32
+    value@2: RootSigning
+}
+"####,
+        holds: &["RootSigning"],
+    },
+    Type {
+        name: "ControlState.StandbyEntry",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type ControlState.StandbyEntry {
+    version@1: u32
+    value@2: StandbyAssignment
+}
+"####,
+        holds: &["StandbyAssignment"],
+    },
+    Type {
+        name: "ControlState.VerificationEntry",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type ControlState.VerificationEntry {
+    version@1: u32
+    value@2: VerificationPolicy
+}
+"####,
+        holds: &["VerificationPolicy"],
+    },
+    Type {
+        name: "ControlStatusReport",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"// What a read session sees of control and custody.
+type ControlStatusReport {
+    control_seq@1: u32
+    control_head@2: [32]u8
+    state@3: ControlState
+    coverage@4: RecoveryCoverage
+    work@5: []KeyWork
+}
+"####,
+        holds: &["ControlState", "RecoveryCoverage", "KeyWork"],
+    },
+    Type {
+        name: "ControlSubmission",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"// A control decision as a caller relays it: what signers pass around as a
+// file while they add their signatures. Relaying it confers no authority.
+// The leader verifies the decision against its control state and applies
+// it through System.ApplyControl.
+type ControlSubmission {
+    // The sequence number the decision takes: one above the control head
+    // it was prepared on. Any other number is refused as stale, and the
+    // proposer prepares the decision again.
+    control_seq@1: u32
+    write@2: ControlWrite
+    // Optional admissions for the leader and standbys. Each supplied node
+    // has ID zero, MemberActive status and the keys of its principal.
+    nodes@3: []Node
+}
+"####,
+        holds: &["ControlWrite", "Node"],
+    },
+    Type {
+        name: "ControlWrite",
+        entity: Some(53),
+        linked: true,
+        split: false,
+        text: r####"// The control sequence in the core log. Each version holds one decision:
+// its ordered changes and the signatures that authorise it. The version
+// is control_seq. The control state is the result of applying the
+// changes of every version in order under the laws of the control
+// module. Neither the preceding control head nor the resulting state
+// is stored: each reader derives both.
+//
+// The root is the signers of control.RootSigning. A grantee is a
+// principal with a control.ControlGrant. The preceding state is the
+// control state before the decision, the resulting state the one after
+// it. A decision changes root signing when it updates control.RootSigning
+// or the principal of a signer of the resulting control.RootSigning.
+//
+// The leader applies a decision through System.ApplyControl as the first
+// write of a block, and the same write holds the operational effects of
+// the decision. The proposed and the stored payload are the same bytes. A
+// verifier checks the decisions and their signatures from the pinned
+// cluster ID, or from a pinned control.ControlCheckpoint, without reading
+// any other write. The place of a decision in its block is a law of
+// block.Block.
+type ControlWrite {
+    changes@1: ControlChanges
+    signatures@2: []ControlSignature
+    law distinct_signers (Value)
+    law one_grantee (Value)
+    law authorising_signature (Value)
+    law delegated_changes (Value)
+    law retained (Instance)
+    law unsigned_genesis (Instance)
+    law signed_successor (Instance)
+    law replay (Global): Each version applies to the control state of the
+        version before it and yields a control state that satisfies the laws
+        of the control module. The stored changes are the changes that the
+        signers signed.
+    law leadership (Global): A decision that updates control.LeaderAssignment
+        opens a new leadership epoch. The incoming leader records it as the
+        only write in the first block of that epoch. The resume_from of that
+        update names the last block of the preceding epoch with its final
+        write and both branch heads.
+    law commitment (Global): The control head of a version is the SHA-256
+        digest of OpenDeploy/control/v2, the control head of the version
+        before it, control_seq as a big-endian u32, the canonical encoding of
+        changes and the state digest: the SHA-256 digest of
+        OpenDeploy/control-state/v1 and the canonical encoding of the
+        resulting control.ControlState. Version 1 takes 32 zero bytes for the
+        head before it, and its control head is the cluster ID that the
+        verifier pinned.
+    law retention (Global): Every version and its signatures outlive pruning
+        and compaction.
+    law effects (Global): A present changes.effects is the SHA-256 digest of
+        OpenDeploy/control-effects/v1, the big-endian u64 count of the
+        mutations that follow the ControlWrite mutation in its write and the
+        accepted hash of each in order.
+    law valid_signatures (Access): Each signature verifies over the control
+        head of its version: a Root or Grantee signature under the signing key
+        of its principal in the preceding state, an IncomingRoot signature
+        under the signing key of its principal in the resulting state.
+    law root_signature_needs_signer (Access): A Root signature requires its
+        principal to be a signer of the preceding control.RootSigning.
+    law root (Access): A decision with no Grantee signature requires Root
+        signatures of at least the threshold of the preceding
+        control.RootSigning. The root authorises every decision that the state
+        laws allow, with no grant and without the consent of a grantee.
+    law incoming_needs_root_change (Access): An IncomingRoot signature
+        requires a decision that changes root signing.
+    law incoming_needs_signer (Access): An IncomingRoot signature requires its
+        principal to be a signer of the resulting control.RootSigning.
+    law incoming_root (Access): A decision that changes root signing requires
+        IncomingRoot signatures of at least the threshold of the resulting
+        control.RootSigning. They count towards no other threshold.
+    law grantee_needs_grant (Access): A principal may sign as Grantee for a
+        single update replacing only its own TLS key fingerprint. Otherwise a
+        Grantee signature requires a control.ControlGrant of its principal in
+        the preceding state. The permissions of that grant are the whole
+        authority of the grantee: an assignment or entitlement adds none, and
+        no permission lets a grantee delegate.
+    law promotion (Access): A grantee updating control.LeaderAssignment
+        requires Promote and a standby assignment of the incoming leader in
+        the preceding state. Promote covers that update, the delete of that
+        standby assignment and the create of a standby assignment for the
+        outgoing leader.
+    law standby_needs_permission (Access): A grantee creating or deleting a
+        standby assignment that Promote does not cover requires
+        ManageStandbys. So does a grantee updating control.LeaderAssignment
+        without creating a standby assignment for the outgoing leader.
+    law distributor_needs_permission (Access): A grantee creating or deleting
+        a distributor assignment requires ManageDistributors.
+    law entitlement_needs_permission (Access): A grantee creating, updating or
+        deleting a custody entitlement requires ManageCustodyEntitlements.
+    law new_principal (Access): A grantee creating a principal requires, in
+        the same decision, a create that its permissions cover of a standby
+        assignment, distributor assignment or custody entitlement for that
+        principal.
+    law apply_control (Access): Writing ControlWrite requires
+        System.ApplyControl. The author is Root with ID 0 at genesis and
+        otherwise the control principal that the resulting LeaderAssignment
+        names. The write carries no proposal signature and no nonce.
+}
+"####,
+        holds: &["ControlChanges", "ControlSignature"],
     },
     Type {
         name: "CoreFrame",
@@ -2298,20 +2702,20 @@ type CoreStateChange {
         split: false,
         text: r####"// The core tree path determines the leaf kind. The frame also states it
 // explicitly. Each tree numbers its own alternatives. A wrapped entity
-// includes the metadata of its last write. Keyslots, root keys, custody
+// includes the metadata of its last write. Guard key records, custody
 // records and instance credentials have no viewer leaves.
 type CoreStateLeaf {
-    value@1: oneof { SystemConfigWrapper@1: SystemConfigWrapper | NodeWrapper@2: NodeWrapper | NetworkPolicyWrapper@3: NetworkPolicyWrapper | SpaceDomainPolicyWrapper@4: SpaceDomainPolicyWrapper | NodeAccessPolicyWrapper@5: NodeAccessPolicyWrapper | AuthzGrantTemplateWrapper@6: AuthzGrantTemplateWrapper | AuthzGrantWrapper@7: AuthzGrantWrapper | NixStoreGenerationWrapper@8: NixStoreGenerationWrapper | AcmeIssuanceAttemptWrapper@9: AcmeIssuanceAttemptWrapper | SpaceWrapper@10: SpaceWrapper | OptionalDeploymentWrapper@11: OptionalDeploymentWrapper | InstanceWrapper@12: InstanceWrapper | SecretWrapper@13: SecretWrapper | PlainValueWrapper@14: PlainValueWrapper | VaultDirectoryWrapper@15: VaultDirectoryWrapper | AssetDirectoryWrapper@16: AssetDirectoryWrapper | UserWrapper@17: UserWrapper | AgentSessionWrapper@18: AgentSessionWrapper | UserSessionWrapper@19: UserSessionWrapper | u64@20: u64 | string@21: string | UserInviteWrapper@22: UserInviteWrapper | UserRecoveryWrapper@23: UserRecoveryWrapper | ListDescriptor@24: ListDescriptor | CoreEntityCounts@25: ViewerCore.CoreCounts.CoreEntityCounts | DeploymentCounts@26: ViewerCore.CoreCounts.DeploymentCounts | InstanceCounts@27: ViewerCore.CoreCounts.InstanceCounts | NodeCounts@28: ViewerCore.CoreCounts.NodeCounts | ValueCounts@29: ViewerCore.CoreCounts.ValueCounts | ReconcilingEntityCounts@30: ViewerCore.CoreCounts.ReconcilingEntityCounts | NodeInviteWrapper@31: NodeInviteWrapper | NodeProfileWrapper@32: NodeProfileWrapper | ServiceAccountWrapper@33: ServiceAccountWrapper | AgentSessionInviteWrapper@34: AgentSessionInviteWrapper | AssetViewWrapper@35: AssetViewWrapper | IngressWrapper@36: IngressWrapper }
+    value@1: oneof { SystemConfigWrapper@1: SystemConfigWrapper | NodeWrapper@2: NodeWrapper | NetworkPolicyWrapper@3: NetworkPolicyWrapper | DomainAllocationWrapper@4: DomainAllocationWrapper | NodeAccessPolicyWrapper@5: NodeAccessPolicyWrapper | ClusterGrantTemplateWrapper@6: ClusterGrantTemplateWrapper | ClusterGrantWrapper@7: ClusterGrantWrapper | NixStoreGenerationWrapper@8: NixStoreGenerationWrapper | AcmeIssuanceAttemptWrapper@9: AcmeIssuanceAttemptWrapper | SpaceWrapper@10: SpaceWrapper | OptionalDeploymentWrapper@11: OptionalDeploymentWrapper | InstanceWrapper@12: InstanceWrapper | SecretWrapper@13: SecretWrapper | PlainValueWrapper@14: PlainValueWrapper | VaultDirectoryWrapper@15: VaultDirectoryWrapper | AssetDirectoryWrapper@16: AssetDirectoryWrapper | UserWrapper@17: UserWrapper | AgentSessionWrapper@18: AgentSessionWrapper | UserSessionWrapper@19: UserSessionWrapper | u64@20: u64 | string@21: string | UserInviteWrapper@22: UserInviteWrapper | UserRecoveryWrapper@23: UserRecoveryWrapper | ListDescriptor@24: ListDescriptor | CoreEntityCounts@25: ViewerCore.CoreCounts.CoreEntityCounts | DeploymentCounts@26: ViewerCore.CoreCounts.DeploymentCounts | InstanceCounts@27: ViewerCore.CoreCounts.InstanceCounts | NodeCounts@28: ViewerCore.CoreCounts.NodeCounts | ValueCounts@29: ViewerCore.CoreCounts.ValueCounts | ReconcilingEntityCounts@30: ViewerCore.CoreCounts.ReconcilingEntityCounts | NodeInviteWrapper@31: NodeInviteWrapper | NodeProfileWrapper@32: NodeProfileWrapper | SpaceServiceAccountWrapper@33: SpaceServiceAccountWrapper | AgentSessionInviteWrapper@34: AgentSessionInviteWrapper | AssetViewWrapper@35: AssetViewWrapper | IngressWrapper@36: IngressWrapper | SpaceGrantTemplateWrapper@37: SpaceGrantTemplateWrapper | SpaceGrantWrapper@38: SpaceGrantWrapper | SourceWrapper@39: SourceWrapper | ClusterServiceAccountWrapper@40: ClusterServiceAccountWrapper | SecretPlacementWrapper@41: SecretPlacementWrapper | PlainValuePlacementWrapper@42: PlainValuePlacementWrapper | AssetPlacementWrapper@43: AssetPlacementWrapper | UserProfileWrapper@44: UserProfileWrapper }
 }
 "####,
         holds: &[
             "SystemConfigWrapper",
             "NodeWrapper",
             "NetworkPolicyWrapper",
-            "SpaceDomainPolicyWrapper",
+            "DomainAllocationWrapper",
             "NodeAccessPolicyWrapper",
-            "AuthzGrantTemplateWrapper",
-            "AuthzGrantWrapper",
+            "ClusterGrantTemplateWrapper",
+            "ClusterGrantWrapper",
             "NixStoreGenerationWrapper",
             "AcmeIssuanceAttemptWrapper",
             "SpaceWrapper",
@@ -2335,24 +2739,19 @@ type CoreStateLeaf {
             "ViewerCore.CoreCounts.ReconcilingEntityCounts",
             "NodeInviteWrapper",
             "NodeProfileWrapper",
-            "ServiceAccountWrapper",
+            "SpaceServiceAccountWrapper",
             "AgentSessionInviteWrapper",
             "AssetViewWrapper",
             "IngressWrapper",
+            "SpaceGrantTemplateWrapper",
+            "SpaceGrantWrapper",
+            "SourceWrapper",
+            "ClusterServiceAccountWrapper",
+            "SecretPlacementWrapper",
+            "PlainValuePlacementWrapper",
+            "AssetPlacementWrapper",
+            "UserProfileWrapper",
         ],
-    },
-    Type {
-        name: "CreatedLink",
-        entity: None,
-        linked: false,
-        split: false,
-        text: r####"type CreatedLink {
-    token@1: string
-    id@2: u64
-    expires_at@3: i64
-}
-"####,
-        holds: &[],
     },
     Type {
         name: "Credential",
@@ -2370,32 +2769,61 @@ type CoreStateLeaf {
         entity: Some(37),
         linked: true,
         split: false,
-        text: r####"// Reserve the ID and epoch before any exchange. The highest epoch
+        text: r####"// A scope key belongs to a scope and an epoch, not to a node. Custodians
+// hold copies of it under Standard and shares of it under TDH2a.
+//
+// - A space scope protects the secrets of one space. It states the number
+// of the space.
+// - The ingress scope protects the certificate keys issued through ACME.
+// - The leader scope protects the credentials of the cluster itself: the
+// workload CA and the
+// credentials in the settings. The leader and every standby hold it.
+// No entitlement names it.
+//
+// Control states who may hold a key: a principal whose live
+// CustodyEntitlement has a selector that covers the scope, where AllSpaces
+// covers every space scope and not the ingress scope. This record states
+// which keys exist.
+//
+// Reserve the ID and epoch before any exchange. The highest epoch
 // is the only write target. While pending it accepts no encrypted values.
 // Older established epochs remain usable for retained ciphertext.
-// An absent space_id denotes the system scope for ingress certificates.
 type CustodialKey {
     id@1: u64
-    space_id@2: ?u64
+    scope@2: CustodyScopeId
     epoch@3: u64
     state@4: oneof { Pending@1: CustodialKey.Pending | Established@2: CustodialKey.Established }
     law establish_once (Instance)
     law pending_on_create (Instance)
     law fixed_scope (Instance)
-    law scope_epoch (Entity)
+    law space_epoch (Entity)
+    law ingress_epoch (Entity)
+    law leader_epoch (Entity)
     law atomic_establishment (Global): The leader establishes the key, its
-        recovery and the initial TDH2a pair in one event immediately after the
-        signed CustodianContribution for this pending key. Both events commit
-        together. Loss of all holders requires recovery.
+        recovery copy and the initial TDH2a pair in one event immediately
+        after the signed CustodianContribution for this pending key. Both
+        events commit together. Loss of all holders requires recovery. The
+        leader mints a key of the leader scope itself, at genesis in the block
+        that founds the cluster.
     law rotation (Global): Each new key has a higher epoch than every earlier
         key in its scope.
     law retention (Global): Keep the current key of each existing scope and
         every key referenced by a retained Secret version, including a pinned
         version. Retire remaining pairs and remove recovery records and mint
         evidence when deleting the key.
+    law space_exists (Global): Creating a CustodialKey of a space scope
+        requires the Space of that number to exist.
+    law rotate (Access): RotateCustodialKeys requires custody.rotate in the
+        target space or cluster_custody.rotate for the ingress and leader
+        scopes. The permission confers no access to key material or secret
+        values.
 }
 "####,
-        holds: &["CustodialKey.Pending", "CustodialKey.Established"],
+        holds: &[
+            "CustodyScopeId",
+            "CustodialKey.Pending",
+            "CustodialKey.Established",
+        ],
     },
     Type {
         name: "CustodialKey.Established",
@@ -2423,34 +2851,52 @@ type CustodialKey {
         entity: Some(38),
         linked: true,
         split: true,
-        text: r####"// One offline recovery path per root and established epoch. All copies
-// use the root public key regardless of the SMK recovery strategy. A new
-// assignment or operational pair needs no additional recovery copy.
+        text: r####"// The copy of one established scope key for one version of one custody
+// wrapping recipient. A new entitlement or operational pair needs no
+// additional recovery copy. A change of the recipient or of its key takes
+// effect with its decision and leaves every existing copy in place: the
+// holders seal new copies for the current reference, and the root removes
+// the old ones once those exist.
 type CustodialKeyRecovery {
     id@1: u64
     key_id@2: u64
-    root_key_id@3: u64
+    // A custody recipient of the control state and the version of its key
+    // that the copy is sealed to.
+    recipient@3: WrappingKeyRef
     material@4: oneof { Standard@1: CustodialKeyRecovery.Standard | Threshold@2: CustodialKeyRecovery.Threshold }
     law never_updated (Instance)
-    law one_per_root (Entity)
+    law one_per_key (Entity)
     law active_recipient (Global)
     law suite (Global)
-    law binding (Global): Each wrap authenticates the cluster, root, custodial
-        key ID, scope, epoch, suite and contributor role. Threshold wraps also
-        bind both original verification points. Their sum must equal the
-        custodial public key.
-    law original_wrap (Global): At establishment the root and custodian wrap
-        hash must match the immediately preceding CustodianContribution.
-        Standard commits to wrapped_private_key. TDH2a commits to
-        wrapped_custodian_share and the recovery points must match the first
-        pair. Check a replacement root's new wraps through root rotation.
+    law binding (Global): Each wrap authenticates the cluster, the custody
+        recipient and its version, the custodial key ID, scope, epoch, suite
+        and contributor role. Threshold wraps also bind both original
+        verification points. Their sum must equal the custodial public key.
+    law original_wrap (Global): At establishment the recipient reference and
+        the custodian wrap hash must match the immediately preceding
+        CustodianContribution. Standard commits to wrapped_private_key. TDH2a
+        commits to wrapped_custodian_share and the recovery points must match
+        the first pair.
     law recovery (Global): Verify the recovered private key against the public
         key, or each share against its point and the pair against the public
         key. Test a retained value when available. Restore threshold service
         with fresh pairs. Never reinstall a retired pair or its shares.
+    law rewrap_pair (Global): Creating a Threshold copy through
+        Cluster.RewrapCustody requires its two points to be those of a live
+        CustodianPair of the key that the author holds.
+    law delete_needs_current_copy (Global): A CustodialKeyRecovery cannot be
+        deleted while it names the custody recipient of RecoveryPolicy at its
+        current version, or while no other copy of the same key names that
+        reference.
+    law copy (Access): Creating a CustodialKeyRecovery requires
+        System.AcquireCustody in the establishment of its key,
+        Cluster.RewrapCustody or Client.RewrapRecovery.
+    law retire (Access): Deleting a CustodialKeyRecovery requires
+        Client.RetireRecoveryCopies.
 }
 "####,
         holds: &[
+            "WrappingKeyRef",
             "CustodialKeyRecovery.Standard",
             "CustodialKeyRecovery.Threshold",
         ],
@@ -2461,10 +2907,10 @@ type CustodialKeyRecovery {
         linked: false,
         split: false,
         text: r####"type CustodialKeyRecovery.Standard {
-    wrapped_private_key@1: AsymmetricWrap  [redacted partition]
+    wrapped_private_key@1: SealedCopy  [redacted partition]
 }
 "####,
-        holds: &["AsymmetricWrap"],
+        holds: &["SealedCopy"],
     },
     Type {
         name: "CustodialKeyRecovery.Threshold",
@@ -2474,15 +2920,26 @@ type CustodialKeyRecovery {
         text: r####"type CustodialKeyRecovery.Threshold {
     // These commitments survive retirement of the original pair.
     custodian_point@1: [32]u8
-    primary_point@2: [32]u8
+    leader_point@2: [32]u8
     // Each contributor independently wraps its part of one matched
-    // pair to the same root.
+    // pair to the same recipient version.
     // Tdh2a wraps both coordinates of each contributor together.
-    wrapped_custodian_share@3: AsymmetricWrap  [redacted partition]
-    wrapped_primary_share@4: AsymmetricWrap  [redacted partition]
+    wrapped_custodian_share@3: SealedCopy  [redacted partition]
+    wrapped_leader_share@4: SealedCopy  [redacted partition]
 }
 "####,
-        holds: &["AsymmetricWrap"],
+        holds: &["SealedCopy"],
+    },
+    Type {
+        name: "CustodialKeyRequest",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type CustodialKeyRequest {
+    scope@1: CustodyScopeId
+}
+"####,
+        holds: &["CustodyScopeId"],
     },
     Type {
         name: "CustodialWriteParts",
@@ -2490,13 +2947,14 @@ type CustodialKeyRecovery {
         linked: false,
         split: false,
         text: r####"// Once the scope has a public key, writing needs no custodian online.
-// The custodial digest is SHA-256 of "OpenDeploy/custodial-write/v1",
-// the event header hash and the ordered authored mutation hashes.
-// For the first Secret, omit value and sealed from the proposal and
+// The author signs the complete proposal, including the initial placement
+// on creation or cloning and every change to a referring pin.
+// For the first Secret, omit sealed from the proposal and
 // commit to H(varint(key_id)), H(encrypted_value) and H(canonical DataKeyWrap).
-// Acceptance prepends the digest of the redacted partition to these
-// three commitments.
-// The keeper seals the wrap against the resolved ID and content hash.
+// For the accepted mutation, derive the body commitment using the
+// digest of the redacted partition followed by these three digests.
+// Only the redacted core frame carries this list.
+// The secret guard seals the wrap against the resolved ID and content hash.
 type CustodialWriteParts {
     custody@1: CustodyKeyContext
     encrypted_value@2: bytes
@@ -2520,27 +2978,41 @@ type CustodianContribution {
     // Standard uses the scope public key. TDH2a uses the holder's point.
     custodian_point@3: [32]u8
     proof@4: CustodianPair.ShareProof
-    // SHA-256 of the canonical AsymmetricWrap supplied with confirmation.
+    // SHA-256 of the canonical SealedCopy supplied with confirmation.
     recovery_hash@5: [32]u8
     law suite (Value)
     law immutable_evidence (Instance)
     law one_mint (Entity)
     law pending_epoch (Global)
     law establishment (Global): Accept the contribution and the immediately
-        following primary establishment together in one core block. Verify
-        possession against the offer. Standard establishes the custodian point
-        as the public key. TDH2a establishes the sum of both points and
-        records the matching proofs in the first pair. The holder's recovery
-        wrap must match recovery_hash.
+        following establishment by the leader together in one core block.
+        Verify possession against the offer. Standard establishes the
+        custodian point as the public key. TDH2a establishes the sum of both
+        points and records the matching proofs in the first pair. The holder's
+        recovery wrap must match recovery_hash.
     law historical_evidence (Global): Retain the contribution with its key.
-        Check the leader, assignment and recovery root at the mint. A later
-        change of leader, root or holder or retirement of a pair leaves the
-        original evidence intact. It grants no current authority.
-    law mint (Access): Only the member node named by the covering assignment
-        may author this create through AcquireCustody. Verify the offer with
-        the authorised leader's Node.signing_public_key and the event with the
-        holder's Node.signing_public_key. Both checks apply when the leader is
-        also the custodian.
+        Check the leader, the entitlement and the custody recovery recipient
+        against the control state at the mint. A later change of leader,
+        entitlement or recovery recipient or the retirement of a pair leaves
+        the original evidence intact. It grants no current authority.
+    law current_offer (Global): Creating a CustodianContribution requires
+        offer.terms to state this cluster, the principal of the
+        LeaderAssignment, the leadership epoch and the custody suite of the
+        cluster.
+    law offer_holder (Global): Creating a CustodianContribution requires
+        offer.terms.holder to be LeaderAndStandbys for a key of the leader
+        scope, and for any other key a live CustodyEntitlement that covers
+        offer.terms.scope.
+    law recovery_recipient (Global): Creating a CustodianContribution requires
+        offer.terms.recovery_recipient to name the custody recipient of
+        RecoveryPolicy at its current version, and recovery_key_hash to be the
+        SHA-256 of the public key of that recipient.
+    law mint (Access): Creating a CustodianContribution requires
+        Cluster.AcquireCustody. The author is the principal of the entitlement
+        that the offer names, and for a key of the leader scope the leader
+        principal. The offer verifies under the signing key of the leader
+        principal and the write under the signing key of the author. Both
+        checks apply when the leader is also the custodian.
 }
 "####,
         holds: &["MintOffer", "CustodianPair.ShareProof"],
@@ -2552,38 +3024,49 @@ type CustodianContribution {
         split: false,
         text: r####"// A completed two-party establishment for TDH2a. Both parties
 // store their private shares locally by pair ID. Each standby acquires
-// a copy of the existing primary share. Adding a replica creates no new
+// a copy of the existing leader share. Adding a standby creates no new
 // pair. Only the points and proofs enter this record. Standard uses no
 // operational pair.
+//
+// The holder of the custodian share is a custody entitlement, and the
+// principal of that entitlement serves it. The leader scope has one pair
+// for each epoch, held by the leader and the standbys. Each of them holds
+// both halves of it.
 type CustodianPair {
     id@1: u64
     key_id@2: u64
-    assignment_id@3: u64
+    holder@3: oneof { CustodyEntitlementId@1: u32 | LeaderAndStandbys@2: LeaderAndStandbys }
     custodian_point@4: [32]u8
-    primary_point@5: [32]u8
+    leader_point@5: [32]u8
     custodian_proof@6: CustodianPair.ShareProof
-    primary_proof@7: CustodianPair.ShareProof
+    leader_proof@7: CustodianPair.ShareProof
     law two_coordinates (Value)
     law never_updated (Instance)
-    law one_pair (Entity)
-    law assigned_space (Global)
+    law one_per_entitlement (Entity)
+    law one_leader_pair (Entity)
+    law live_holder (Global): The entitlement that the pair names is live and
+        covers the scope of the key of the pair.
+    law leader_scope (Global)
     law established_key (Global)
     law verified_pair (Global): Verify both proofs of possession for this
-        cluster, suite, key, assignment and establishment exchange. The points
-        sum to the custodial public key. Commit the first pair with the key
-        and its recovery record.
+        cluster, suite, key, holder and control head: the head current for the
+        write, or for the pairs of a leader replacement the head before the
+        decision. The points sum to the custodial public key. For each key a
+        custodian point may appear in only one pair throughout history,
+        including retired pairs. Commit the first pair with the key and its
+        recovery copy.
     law authenticated_join (Global): An additional pair requires a fresh
-        authenticated join. Only the joining holder receives the masked share
-        from an existing holder. Erase the offsets after establishment.
+        authenticated join. Only the joining holder receives the masked share,
+        from an existing holder or from the root that opened a recovery copy.
+        Erase the offsets after establishment.
     law retirement (Global): Stop serving this pair, including pending
-        releases. Erase the primary share on all replicas. A later admission
-        establishes a fresh pair under a new ID. Retirement preserves the
-        epoch's independent recovery path.
-    law assigned_system (Global)
+        releases. The leader and every standby erase the leader share. A later
+        entitlement establishes a fresh pair under a new ID. Retirement
+        preserves the epoch's independent recovery path.
     law threshold_suite (Global)
 }
 "####,
-        holds: &["CustodianPair.ShareProof"],
+        holds: &["LeaderAndStandbys", "CustodianPair.ShareProof"],
     },
     Type {
         name: "CustodianPair.ShareProof",
@@ -2600,60 +3083,48 @@ type CustodianPair {
         holds: &[],
     },
     Type {
-        name: "CustodyAssignment",
-        entity: Some(39),
-        linked: true,
+        name: "CustodyEntitlement",
+        entity: None,
+        linked: false,
         split: false,
-        text: r####"// One explicit designation per holder. AllSpaces includes future spaces.
-// An empty ExactSpaces list with system set designates a system-only holder.
-// A designation survives disconnects. It confers no permission to reveal.
-type CustodyAssignment {
-    id@1: u64
-    holder@2: oneof { NodeId@1: u64 | UserId@2: u64 }
-    spaces@3: oneof { AllSpaces@1: CustodyAssignment.AllSpaces | ExactSpaces@2: CustodyAssignment.ExactSpaces }
-    system@4: bool
-    law scope (Value)
-    law fixed_holder (Instance)
-    law one_per_node (Entity)
-    law one_per_user (Entity)
-    law member_node (Global)
-    law active_user (Global)
-    law removal (Global): Remove the designation when a holder loses
-        eligibility. For every scope removed, retire affected pairs in the
-        same operation. For Standard, reserve a new pending epoch immediately
-        and refuse new values until it is established. Existing ciphertexts
-        keep their original key ID.
-    law designation (Access): Custody requires explicit authenticated
-        designation. A control change cannot create an assignment. Primary and
-        keeper membership, voting rights, grants, profiles and placement
-        confer no custody.
+        text: r####"// The scopes whose keys a principal may hold, in every retained epoch.
+type CustodyEntitlement {
+    id@1: u32
+    principal_id@2: u32
+    selectors@3: []oneof { AllSpaces@1: CustodyEntitlement.AllSpaces | ExactScope@2: CustodyEntitlement.ExactScope }
+    law selection (Value)
+    law leader_by_role (Value)
+    law no_overlap (Value)
+    law distinct_selectors (Value)
+    law fixed_principal (Instance)
+    law one_per_principal (Entity)
 }
 "####,
         holds: &[
-            "CustodyAssignment.AllSpaces",
-            "CustodyAssignment.ExactSpaces",
+            "CustodyEntitlement.AllSpaces",
+            "CustodyEntitlement.ExactScope",
         ],
     },
     Type {
-        name: "CustodyAssignment.AllSpaces",
+        name: "CustodyEntitlement.AllSpaces",
         entity: None,
         linked: false,
         split: false,
-        text: r####"type CustodyAssignment.AllSpaces {
+        text: r####"type CustodyEntitlement.AllSpaces {
 }
 "####,
         holds: &[],
     },
     Type {
-        name: "CustodyAssignment.ExactSpaces",
+        name: "CustodyEntitlement.ExactScope",
         entity: None,
         linked: false,
         split: false,
-        text: r####"type CustodyAssignment.ExactSpaces {
-    ids@1: []u64
+        text: r####"type CustodyEntitlement.ExactScope {
+    scope@1: CustodyScopeId
 }
 "####,
-        holds: &[],
+        holds: &["CustodyScopeId"],
     },
     Type {
         name: "CustodyKeyContext",
@@ -2673,6 +3144,119 @@ type CustodyKeyContext {
         holds: &["CustodySuite", "CustodialKey"],
     },
     Type {
+        name: "CustodyRestoreRequest",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"// The root answers only for keys that it opened from its own copies. A
+// signer of the root signs SHA-256 of "OpenDeploy/custody-restore/v2", the
+// cluster ID and this record with a signature of zeros.
+type CustodyRestoreRequest {
+    control_head@1: [32]u8
+    // The principal whose requests the root answers.
+    principal_id@2: u32
+    transfers@3: []CustodyRestoreRequest.CustodyAnswer
+    nonce@4: [32]u8
+    signer_id@5: u32
+    signature@6: [64]u8
+}
+"####,
+        holds: &["CustodyRestoreRequest.CustodyAnswer"],
+    },
+    Type {
+        name: "CustodyRestoreRequest.CustodyAnswer",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type CustodyRestoreRequest.CustodyAnswer {
+    // The join_id of a waiting TransferRequest.
+    join_id@1: [32]u8
+    transfer@2: CustodyTransfer
+}
+"####,
+        holds: &["CustodyTransfer"],
+    },
+    Type {
+        name: "CustodyRestoreStatus",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type CustodyRestoreStatus {
+    // Requests of the custodian that no other holder can serve.
+    waiting@1: []TransferRequest
+    // The established keys of its entitlement that it does not hold yet.
+    missing@2: []u64
+}
+"####,
+        holds: &["TransferRequest"],
+    },
+    Type {
+        name: "CustodyScopeId",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"// The scope of a custodial key. It is derived from the resource and has
+// no entity of its own.
+type CustodyScopeId {
+    kind@1: oneof { SpaceScope@1: CustodyScopeId.SpaceScope | IngressScope@2: CustodyScopeId.IngressScope | LeaderScope@3: CustodyScopeId.LeaderScope }
+}
+"####,
+        holds: &[
+            "CustodyScopeId.SpaceScope",
+            "CustodyScopeId.IngressScope",
+            "CustodyScopeId.LeaderScope",
+        ],
+    },
+    Type {
+        name: "CustodyScopeId.IngressScope",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type CustodyScopeId.IngressScope {
+}
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "CustodyScopeId.LeaderScope",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type CustodyScopeId.LeaderScope {
+}
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "CustodyScopeId.SpaceScope",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type CustodyScopeId.SpaceScope {
+    id@1: u32
+    law space_number (Value)
+}
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "CustodySource",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"// Where a key or a share comes from, or where it went.
+type CustodySource {
+    holder@1: oneof { CustodyEntitlementId@1: u32 | CustodianPairId@2: u64 | LeaderAndStandbys@3: LeaderAndStandbys }
+    law source (Value): Under Standard the holder is the live entitlement of
+        the sending principal that covers the scope of the key, or
+        LeaderAndStandbys for a key of the leader scope. Under Tdh2a the
+        holder is a live CustodianPair of the key. Naming a source gives no
+        authority to release.
+}
+"####,
+        holds: &["LeaderAndStandbys"],
+    },
+    Type {
         name: "CustodySuite",
         entity: None,
         linked: false,
@@ -2684,12 +3268,25 @@ enum CustodySuite { Standard=1, Tdh2a=2 }
         holds: &[],
     },
     Type {
+        name: "CustodyTransfer",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type CustodyTransfer {
+    transfer@1: KeyTransfer
+    // A fresh contribution to the leader's new pair, TDH2a only.
+    mask@2: ?bytes
+}
+"####,
+        holds: &["KeyTransfer"],
+    },
+    Type {
         name: "DataKeyWrap",
         entity: None,
         linked: false,
         split: false,
         text: r####"// The writer creates this inner wrap using the scope's public key.
-// Its ciphertext holds the encrypted DEK. The keeper seals the whole
+// Its ciphertext holds the encrypted DEK. The secret guard seals the whole
 // encoded record before storage and opens that seal for a release.
 type DataKeyWrap {
     point@1: [32]u8
@@ -2698,7 +3295,8 @@ type DataKeyWrap {
     response@4: [32]u8
     // A second ephemeral point under the independent base for TDH2a.
     second@5: ?[32]u8
-    // The original author and first mutation before assignment and sealing.
+    // The proposed header and first mutation before assignment and sealing.
+    // Include the initial placement mutation for a user-managed create or clone.
     origin@6: [32]u8
 }
 "####,
@@ -2774,37 +3372,61 @@ type Deployment {
         path of a node, of a path under one or of a parent of one.
     law fixed_after_creation (Instance)
     law delete_needs_stopped (Instance)
+    law volume_from_move (Instance): A created Deployment states no volume_id.
+        The clone of a move has the volume of its source: the volume_id of the
+        source when it is present, the id of the source otherwise.
     law deployment_identity (Entity): Within a space each deployment has a
         unique DNS label derived from its name as specified by DeploymentName.
-    law address_refs_resolve (Entity)
+    law address_refs_resolve (Entity): An AddressEnv names another virtual
+        deployment and its actual space. An unchanged reference may survive
+        deletion as an unresolved dependency.
+    law dynamic_storage (Entity): The initial dynamic placement form requires
+        a stateless workload with no host or deployment volume mounts and no
+        default volume.
     law cross_deployment_mounts_resolve (Entity)
-    law address_refs_in_reach (Entity): Each AddressEnv names a peer in the
-        same space or the default space. OwnAddressEnv uses the receiving
-        instance and creates no dependency.
+    law address_refs_in_reach (Entity): Each AddressEnv must be covered by
+        connects_to. OwnAddressEnv needs no entry. Supplying an address grants
+        no connectivity.
     law mount_sources_in_reach (Entity): Every cross-deployment mount names a
         deployment in the space of this deployment or in the default space.
     law volume_held_once (Entity): No two deployments have the same volume:
         volume_id when it is present, the id otherwise.
     law host_port_forwarded_once (Entity): No two deployments on a node
         forward the same host port of a protocol.
+    law declared_peers (Global): A new exact dependency names another live
+        virtual deployment. Each assigned version retains its own
+        declarations. A missing peer is unreachable. A connection to another
+        space also requires a current matching NetworkPolicy in that
+        destination space.
+    law local_account (Global): A space service account belongs to the
+        deployment space. A cluster service account can be used in any space.
+    law authorised_origin (Global): For a new or changed executable input the
+        source pin names the current version available to this space. The
+        repository or image must exactly match its origin. Revalidate
+        availability before every new assignment or fetch. Retain the
+        definition and exact input for audit after withdrawal.
+    law signed_input (Global): A running specification using SignedInput
+        requires a valid signature by a listed key over the selected immutable
+        input. A mutable image tag alone is insufficient. A remote image
+        requires the exact artifact digest before execution.
     law placement_nodes_are_members (Global)
     law stopped_after_write_on_draining_node (Global): Creating or updating a
-        Deployment whose node is draining requires the written deployment to
-        be stopped.
+        dedicated Deployment whose node is draining requires the written
+        deployment to be stopped.
     law pinned_values_in_reach (Global): Every secret, plain value and asset
         the spec pins is in the space of this deployment or in the default
         space.
-    law resources_within_node_capacity (Global): Creating a Deployment that
-        states resources, or updating one so that they change, requires each
-        to be no greater than the capacity its node states: memory_bytes its
-        memory, cpu_millis 1000 times its CPUs, and the count of a kind its
-        devices of the kind. A node that states no capacity takes no
-        deployment that states resources.
-    law delete_needs_unnamed (Global): A Deployment cannot be deleted while
-        another Deployment names it in an address reference or in a cross-
-        deployment mount, or while an Ingress, a NetworkPolicy, an AuthzGrant
-        or an AuthzGrantTemplate names it. An Instance of it that has not
-        ended does not stop the delete.
+    law resources_within_node_capacity (Global): For dedicated placement,
+        creating a Deployment that states resources, or updating one so that
+        they change, requires each to be no greater than the capacity its node
+        states: memory_bytes its memory, cpu_millis 1000 times its CPUs, and
+        the count of a kind its devices of the kind. A node that states no
+        capacity takes no deployment that states resources.
+    law delete_needs_unnamed (Global): A Deployment cannot be deleted while a
+        mount, Ingress, destination policy, SpaceGrant or SpaceGrantTemplate
+        names it. An external policy source, an address, a connectivity
+        declaration or a surviving instance does not prevent deletion. A
+        dangling connectivity reference permits nothing.
     law permissions (Access): Viewing a Deployment requires deployment.view.
         Creating one requires deployment.write. Updating one requires
         deployment.view and deployment.write. Deleting one requires
@@ -2815,15 +3437,25 @@ type Deployment {
         mode, and outside that mode deployment.use_privileged_ports for a host
         port below 1024 in a port forward. An update requires them for the
         features of the stored deployment as well.
-    law runs_as (Access): Creating or updating a Deployment that names a
-        ServiceAccount requires service_account.run_as on that account. An
-        update requires it for the account of the stored deployment as well.
+    law use_source (Access): Creating a deployment or writing a running
+        version requires source.use and current availability for its source in
+        the deployment space. A change of executable input also requires
+        source.use. Stopping or deleting it remains possible after withdrawal.
+    law runs_as (Access): Creating or updating a Deployment requires
+        service_account.run_as for a local account or
+        cluster_service_account.run_as for a cluster account. Check both the
+        stored and proposed accounts on update. Deleting a deployment that
+        uses a cluster account also requires cluster_service_account.run_as.
     law pins (Access): Creating or updating a Deployment requires the view
         permission for every file pinned by the proposed spec, including
         unchanged pins. Each Secret requires secret.view, each PlainValue
         requires plain_value.view and each Asset requires asset.view. Pinning
         requires no secret.reveal. Removing a pin requires no permission on
         the removed file.
+    law mounts (Access): Creating or updating a Deployment requires
+        deployment.write on every deployment named by a cross-deployment mount
+        of the proposed spec, including unchanged mounts. Removing a mount
+        requires no permission on the removed deployment.
 }
 "####,
         holds: &[
@@ -2844,9 +3476,17 @@ type Deployment {
     // The service account the workload acts on the cluster as. With
     // none, the workload is given no session. A write of a deployment
     // whose saved or stated spec names an account needs run_as on it.
-    service_account@4: ?u64
+    service_account@4: ?ServiceAccountRef
     // Allows the privilege check without disclosing host paths.
     uses_host_mounts@5: bool
+    // Authorised origin and verification policy for the private input.
+    source_ref@6: SourceRef
+    // Digest of the exact executable artifact when available.
+    artifact_sha256@7: ?[32]u8
+    // Evidence for the exact input under SignedInput.
+    input_signature@8: ?[64]u8
+    // Digest of the canonical source input checked against the private partition.
+    input_digest@9: [32]u8
     law host_mounts_disclosed (Value)
     law readiness_env_key_reserved (Value)
     law devices_need_recreate (Value): A ContainerSpec whose container states
@@ -2858,6 +3498,8 @@ type Deployment {
             "Deployment.ContainerSpec.Recreate",
             "Deployment.ContainerSpec.Rollover",
             "Deployment.ContainerSpec.NetworkingConfig",
+            "ServiceAccountRef",
+            "SourceRef",
         ],
     },
     Type {
@@ -3141,6 +3783,12 @@ type Deployment {
         text: r####"type Deployment.ContainerSpec.NetworkingConfig {
     mode@1: Deployment.ContainerSpec.NetworkingConfig.NetworkingMode
     port_forwarding@2: []Deployment.ContainerSpec.NetworkingConfig.PortForward
+    // Applies to virtual workload traffic for this pinned version.
+    connects_to@3: []oneof { DeploymentTarget@1: Deployment.ContainerSpec.NetworkingConfig.DeploymentTarget | OwnSpace@2: Deployment.ContainerSpec.NetworkingConfig.OwnSpace }
+    law explicit_dependencies (Value): The list is empty for host networking.
+        Entries are distinct. OwnSpace covers every current and future virtual
+        deployment in this space. Empty permits no connections to other
+        deployments.
     law port_forwarding_needs_virtual (Value)
     law port_forwards_distinct (Value): No two entries of port_forwarding have
         the same protocol and host_port.
@@ -3149,7 +3797,20 @@ type Deployment {
         holds: &[
             "Deployment.ContainerSpec.NetworkingConfig.NetworkingMode",
             "Deployment.ContainerSpec.NetworkingConfig.PortForward",
+            "Deployment.ContainerSpec.NetworkingConfig.DeploymentTarget",
+            "Deployment.ContainerSpec.NetworkingConfig.OwnSpace",
         ],
+    },
+    Type {
+        name: "Deployment.ContainerSpec.NetworkingConfig.DeploymentTarget",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type Deployment.ContainerSpec.NetworkingConfig.DeploymentTarget {
+    deployment_id@1: u64
+}
+"####,
+        holds: &[],
     },
     Type {
         name: "Deployment.ContainerSpec.NetworkingConfig.NetworkingMode",
@@ -3157,6 +3818,16 @@ type Deployment {
         linked: false,
         split: false,
         text: r####"enum Deployment.ContainerSpec.NetworkingConfig.NetworkingMode { Virtual=1, Host=2 }
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "Deployment.ContainerSpec.NetworkingConfig.OwnSpace",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type Deployment.ContainerSpec.NetworkingConfig.OwnSpace {
+}
 "####,
         holds: &[],
     },
@@ -3298,13 +3969,20 @@ type Deployment {
         split: false,
         text: r####"type Deployment.Scheduling {
     running@1: bool
-    placement@2: oneof { DedicatedNodesScheduling@1: Deployment.Scheduling.DedicatedNodesScheduling }
+    // Dynamic placement selects an eligible worker at assignment time.
+    // Moving a replica creates a new Instance with its own immutable node.
+    placement@2: oneof { DedicatedNodesScheduling@1: Deployment.Scheduling.DedicatedNodesScheduling | DynamicScheduling@2: Deployment.Scheduling.DynamicScheduling }
     restart_generation@3: u32
+    law placement_kind_fixed (Instance): Changing between dedicated and
+        dynamic placement requires a new deployment.
     law restart_moves_by_one (Instance)
     law restart_needs_running (Instance)
 }
 "####,
-        holds: &["Deployment.Scheduling.DedicatedNodesScheduling"],
+        holds: &[
+            "Deployment.Scheduling.DedicatedNodesScheduling",
+            "Deployment.Scheduling.DynamicScheduling",
+        ],
     },
     Type {
         name: "Deployment.Scheduling.DedicatedNodesScheduling",
@@ -3315,6 +3993,16 @@ type Deployment {
     nodes@1: []u64
     law exactly_one_node (Value)
     law fixed_after_creation (Instance)
+}
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "Deployment.Scheduling.DynamicScheduling",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type Deployment.Scheduling.DynamicScheduling {
 }
 "####,
         holds: &[],
@@ -3351,6 +4039,8 @@ type Deployment {
     law deployment_metrics_chunk_time_range (Value)
     law deployment_id_fits_31_bits (Value)
     law deployment_metrics_chunk_file (Entity)
+    law unarchived_per_node (Entity): One node has at most 100,000
+        DeploymentMetricsChunk without an archive copy.
 }
 "####,
         holds: &["ChunkLocation"],
@@ -3390,6 +4080,71 @@ enum DeviceKind { NvidiaGpu=1 }
         holds: &[],
     },
     Type {
+        name: "Discovery",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"// An external route takes precedence over direct addresses on that listener.
+type Discovery {
+    routing@1: Routing
+}
+"####,
+        holds: &["Routing"],
+    },
+    Type {
+        name: "DistributorAssignment",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type DistributorAssignment {
+    id@1: u32
+    principal_id@2: u32
+    law fixed_principal (Instance)
+    law one_per_principal (Entity)
+}
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "DomainAllocation",
+        entity: Some(60),
+        linked: true,
+        split: false,
+        text: r####"// A cluster allocation reserves names for one space. It gives no
+// user permission to publish them and creates no listener.
+type DomainAllocation {
+    id@1: u64
+    space_id@2: u64
+    domains@3: []string
+    law nonempty (Value)
+    law patterns (Value): Patterns are distinct and sorted. An exact hostname
+        matches itself. A leading *. matches one or more complete labels
+        before the suffix and excludes the suffix itself.
+    law fixed_space (Instance)
+    law exclusive (Global): No hostname may match allocations for different
+        spaces. A wildcard and any covered exact name or nested wildcard
+        overlap. No allocation means no publication.
+    law permissions (Access): Creation requires domain_allocation.manage.
+        Updates and deletes also require domain_allocation.view. A viewer with
+        domain_allocation.view or deployment.manage_ingress in the allocated
+        space can see the allocation.
+}
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "DomainAllocationWrapper",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type DomainAllocationWrapper {
+    metadata@1: WriteMetadata
+    value@2: DomainAllocation
+}
+"####,
+        holds: &["WriteMetadata", "DomainAllocation"],
+    },
+    Type {
         name: "Empty",
         entity: None,
         linked: false,
@@ -3401,56 +4156,37 @@ type Empty {
         holds: &[],
     },
     Type {
-        name: "EncryptedContribution",
-        entity: None,
-        linked: false,
-        split: false,
-        text: r####"type EncryptedContribution {
-    request_hash@1: [32]u8
-    // Standard identifies the holder's assignment. Both threshold
-    // contributions name the same committed pair.
-    source@2: oneof { CustodyAssignmentId@1: u64 | CustodianPairId@2: u64 }
-    role@3: EncryptedContribution.ShareRole
-    ephemeral@4: [32]u8
-    ciphertext@5: bytes
-    signature@6: ?bytes
-    // The public verification point for this holder.
-    verification@7: [32]u8
-}
-"####,
-        holds: &["EncryptedContribution.ShareRole"],
-    },
-    Type {
-        name: "EncryptedContribution.ShareRole",
-        entity: None,
-        linked: false,
-        split: false,
-        text: r####"enum EncryptedContribution.ShareRole { Primary=1, Custodian=2 }
-"####,
-        holds: &[],
-    },
-    Type {
         name: "Enrollment",
         entity: None,
         linked: false,
         split: false,
-        text: r####"// The proposed secondary's immutable reported.identifier and the signed
-// request's common name are the lowercase hexadecimal SHA-256 digest of
-// the Ed25519 public key encoded as DER SubjectPublicKeyInfo.
+        text: r####"// The common name of the signed request is the lowercase hexadecimal form
+// of the proposed node's reported.tls_key_fingerprint, the SHA-256 digest
+// of its ECDSA P-256 public key encoded as DER SubjectPublicKeyInfo. The
+// node proves its signing key by Node.enrollment_signature, which enters
+// the log with the request.
 type Enrollment {
-    // Empty when the write is signed by a registered NodeInviteKey.
-    invite@1: string
-    write@2: AuthoredWrite
+    write@2: ProposedWrite
     certificate_request@3: bytes
     cluster_protocol_version@4: u32
-    // For signed invites the worker also proves possession of its
-    // permanent Ed25519 signing key over the ASCII bytes of
-    // "OpenDeploy worker enrollment v1" followed by the 32-byte
-    // WriteProof challenge. Only the invite signature enters the log.
-    worker_signature@5: ?bytes
 }
 "####,
-        holds: &["AuthoredWrite"],
+        holds: &["ProposedWrite"],
+    },
+    Type {
+        name: "EnrollmentAccepted",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"// The enrollee verifies control against its installed anchor before dialling.
+type EnrollmentAccepted {
+    node_id@1: u64
+    control@2: ControlSequence
+    node_name@3: string
+    connectivity@4: ClusterConnectivity
+}
+"####,
+        holds: &["ControlSequence", "ClusterConnectivity"],
     },
     Type {
         name: "Failure",
@@ -3470,7 +4206,7 @@ type Failure {
         entity: None,
         linked: false,
         split: false,
-        text: r####"enum Failure.Reason { Invalid=1, Denied=2, Missing=3, Conflict=4, Expired=5, Unavailable=6, Busy=7 }
+        text: r####"enum Failure.Reason { Invalid=1, Denied=2, Missing=3, Conflict=4, Expired=5, Unavailable=6, Busy=7, Stale=8 }
 "####,
         holds: &[],
     },
@@ -3494,6 +4230,76 @@ type Follow {
 }
 "####,
         holds: &[],
+    },
+    Type {
+        name: "GuardKey",
+        entity: Some(51),
+        linked: true,
+        split: false,
+        text: r####"// One version of the symmetric key that seals every wrapped data key. The
+// leader and each standby hold every retained version in their local
+// stores. The highest established version is current.
+type GuardKey {
+    id@1: u64
+    version@2: u32
+    // SHA-256 of "OpenDeploy/guard-key/v1" and the key. A receiver checks
+    // the material against it. Absent on a version that RotateGuardKey
+    // reserved and the leader has not generated yet.
+    commitment@3: ?[32]u8
+    law fixed_version (Instance)
+    law established_once (Instance)
+    law retained (Instance)
+    law one_per_version (Entity)
+    law next_version (Global): The first version is 1 and is established in
+        the founding block. Each later version is one above the highest and is
+        created pending. No version is created while another is pending.
+    law recovery (Global): The write that establishes a version creates one
+        GuardKeyRecovery of it, for the guard recipient of RecoveryPolicy at
+        its current version.
+    law rotation (Access): A user or an agent with cluster_custody.rotate
+        creates the next version through RotateGuardKey. System.ApplyControl
+        creates it for a decision after which a leader or standby principal
+        holds neither assignment. Only the leader establishes a version, as a
+        consequence.
+}
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "GuardKeyRecovery",
+        entity: Some(52),
+        linked: true,
+        split: true,
+        text: r####"// The copy of one guard version for one version of one guard wrapping
+// recipient. The leader seals one at establishment for the current
+// reference, and one more for each later reference of the recovery
+// policy. An earlier copy stays until the root removes it.
+type GuardKeyRecovery {
+    id@1: u64
+    guard_key_id@2: u64
+    // A guard recipient of the control state and the version of its key
+    // that the copy is sealed to.
+    recipient@3: WrappingKeyRef
+    wrap@4: SealedCopy  [redacted partition]
+    law never_updated (Instance)
+    law one_per_key (Entity)
+    law established_version (Global)
+    law binding (Global): The copy authenticates the cluster, the guard
+        recipient and its version and the guard version. Verify the recovered
+        key against GuardKey.commitment.
+    law delete_needs_current_copy (Global): A GuardKeyRecovery cannot be
+        deleted while it names the guard recipient of RecoveryPolicy at its
+        current version, or while no other copy of the same guard version
+        names that reference.
+    law copy (Access): Creating a GuardKeyRecovery requires
+        System.BootstrapAccess at genesis, System.EstablishGuardKey in the
+        establishment of its version, System.RewrapGuardKey or
+        Client.RewrapRecovery.
+    law retire (Access): Deleting a GuardKeyRecovery requires
+        Client.RetireRecoveryCopies.
+}
+"####,
+        holds: &["WrappingKeyRef", "SealedCopy"],
     },
     Type {
         name: "HostStore",
@@ -3577,7 +4383,7 @@ type HostStore {
 type Ingress {
     id@1: u64
     hostname@2: string
-    // The placement node is the only eligible listener. With no
+    // Only placement nodes may listen. With no
     // selectors NetProxy listens on all its addresses. A selector with
     // no address prefixes also matches all addresses. Otherwise take
     // the union of matching reported host addresses. With no match the
@@ -3588,8 +4394,10 @@ type Ingress {
     law space_fixed (Instance): The space derived from the targets cannot
         change.
     law hostname_unique (Entity)
-    law local_listener (Global): A listener may omit its node selector or name
-        the placement node of the target deployment.
+    law local_listener (Global): For dedicated placement a listener may omit
+        its node selector or name the placement node. Dynamic placement omits
+        the selector and uses the serving assignments. Recheck listener
+        conflicts on promotion.
     law certificate_in_reach (Global): The exact version of a pinned
         certificate secret exists in the target space or the default space.
     law existing_targets (Global): Each target deployment exists before the
@@ -3809,6 +4617,15 @@ type Ingress {
     law deployment_live_at_creation (Global): Creating an Instance requires
         its Deployment to exist and to hold the version that the instance
         names.
+    law eligible_host (Global): When creating an assignment or starting a
+        Pending instance, use the declared dedicated node or select an
+        eligible active worker for dynamic placement. Check node policy,
+        listener conflicts and host port claims. Insufficient capacity permits
+        only Pending. Reassignment creates a new instance.
+    law available_source (Global): On creation and when leaving Pending to
+        run, require a source currently available to the deployment space.
+        Withdrawal prevents a new start even from a cached artifact. It does
+        not prevent draining or termination.
     law deployment_version_resolvable (Global): The version that an Instance
         which is not Finalized names can be read: of its deployment, or of
         that deployment as it was before its deletion.
@@ -3879,18 +4696,19 @@ type Ingress {
 // not prevent deletion of its service account. No viewer receives the session.
 type InstanceSession {
     id@1: u64
-    service_account_id@2: u64
+    service_account@2: ServiceAccountRef
     instance_id@3: u64
     node_id@4: u64
     secret_hash@5: [32]u8  [redacted partition]
-    // Optional Ed25519 write key supplied by the instance and endorsed by its node.
+    // Ed25519 write key supplied by the instance and endorsed by its node.
+    // Required for new sessions. Older records may lack a key.
     signing_public_key@6: ?[32]u8
     law never_updated (Instance)
     law end_on_upgrade (Instance): Only System.ApplyControl entering
         VerifiedWrites can delete an instance session.
 }
 "####,
-        holds: &[],
+        holds: &["ServiceAccountRef"],
     },
     Type {
         name: "InstanceStatus",
@@ -3903,6 +4721,8 @@ type InstanceSession {
     // a version of the statuses of its instance, and the write states it.
     updated_at@2: i64
     preparer@3: ?InstanceStatus.PreparerStatus  [redacted partition]
+    // Tag 6 of RunnerStatus used to carry network_diagnostics, a list of
+    // texts no node ever filled.
     runner@4: ?InstanceStatus.RunnerStatus
     law permissions (Access): Viewing an InstanceStatus requires
         deployment.view on the Deployment of its instance.
@@ -3919,7 +4739,8 @@ type InstanceSession {
         linked: false,
         split: false,
         text: r####"type InstanceStatus.PreparerStatus {
-    artifact@1: string
+    // absent until the image is ready
+    artifact@1: ?string
     inputs@2: InstanceStatus.PreparerStatus.InputsStatus
     image@3: ?InstanceStatus.PreparerStatus.ImageStatus
 }
@@ -3954,11 +4775,10 @@ type InstanceSession {
         split: false,
         text: r####"type InstanceStatus.RunnerStatus {
     running_pid@1: ?u32  [redacted partition]
-    running_artifact@2: string  [redacted partition]
+    running_artifact@2: ?string  [redacted partition]
     status@3: InstanceStatus.RunnerStatus.RunningStatus
     number_of_restarts@4: u32
     last_restart_at@5: ?i64
-    network_diagnostics@6: []string  [redacted partition]
     exit_code@7: ?i32  [redacted partition]
     // Set on a crashed status that the agent caused, by ending the
     // container itself or by failing to start it, and on one the kernel
@@ -3968,6 +4788,7 @@ type InstanceSession {
     // The ids of the devices of the node the run holds, as the capacity
     // of the node states them.
     devices@9: []string  [redacted partition]
+    law devices_max (Value)
 }
 "####,
         holds: &[
@@ -4018,31 +4839,166 @@ type InstanceSession {
         holds: &["WriteMetadata", "Instance"],
     },
     Type {
-        name: "Invitation",
+        name: "KeyAssertion",
         entity: None,
         linked: false,
         split: false,
-        text: r####"type Invitation {
-    label@1: ?string
-    max_uses@2: u32
-    expires_in_days@3: ?u32
-    grants@4: []oneof { AuthzRules@1: AuthzRules | AuthzTemplateGrant@2: AuthzGrant.AuthzTemplateGrant }
+        text: r####"type KeyAssertion {
+    username@1: string
+    // Ed25519 or an uncompressed P-256 point.
+    public_key@2: bytes
+    signature@3: bytes
 }
 "####,
-        holds: &["AuthzRules", "AuthzGrant.AuthzTemplateGrant"],
+        holds: &[],
     },
     Type {
-        name: "InviteAcceptance",
+        name: "KeyChallenge",
         entity: None,
         linked: false,
         split: false,
-        text: r####"type InviteAcceptance {
-    link@1: UserLink
-    name@2: string
-    credentials@3: NewCredentials
+        text: r####"// An ephemeral challenge scoped to a connection and operation.
+type KeyChallenge {
+    tenant@1: [32]u8
+    challenge@2: [32]u8
 }
 "####,
-        holds: &["UserLink", "NewCredentials"],
+        holds: &[],
+    },
+    Type {
+        name: "KeyMaterialStatus",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type KeyMaterialStatus {
+    // The guard versions this principal holds in its local store.
+    guard_keys@1: []u64
+    // Standard custody. Each ID names an established key held locally.
+    private_keys@2: []u64
+    // The leader and each standby need the leader share of every
+    // live TDH2a pair. A custodian share requires an entitlement.
+    leader_shares@3: []u64
+    custodian_shares@4: []u64
+    law sorted_unique (Value): Each list holds its IDs in strictly increasing
+        order.
+}
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "KeyRequest",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"// What a principal asks a holder of key material for. The receiver makes
+// a fresh X-Wing key pair for each request and signs SHA-256 of
+// "OpenDeploy/key-request/v2", the cluster ID and this record with a
+// signature of zeros. The key is the Ed25519 key of the principal. A sender checks the signature
+// against the principal in its own verified control state, that the request
+// names the control head it holds, and that the appointment gives the
+// principal the material. Authority is checked on receipt and again before
+// completion. A request under another head is refused as stale, and the
+// receiver signs a new one.
+type KeyRequest {
+    // The control head as the receiver holds it.
+    control_head@1: [32]u8
+    principal_id@2: u32
+    // ScopeShare is the key or share of an entitled custodian, under the
+    // entitlement it names. The others are for a standby: a version of the
+    // guard key, the leader share of a live pair, and what the leader and
+    // the standbys hold of a key of the leader scope, which is the private
+    // key under Standard and the custodian share of its pair under TDH2a.
+    material@3: oneof { ScopeShare@1: KeyRequest.ScopeShare | GuardKeyId@2: u64 | CustodianPairId@3: u64 | LeaderScopeKey@4: KeyRequest.LeaderScopeKey }
+    // The appointment of a standby, for every material but a ScopeShare.
+    standby_assignment_id@4: ?u32
+    recipient@5: bytes
+    signature@6: [64]u8
+    law appointment (Value)
+    law authority (Value): The request names the current control head. The
+        appointment it names is live and belongs to principal_id: an
+        entitlement that covers the scope of the key of a ScopeShare, or the
+        StandbyAssignment for any other material. A ScopeShare for a space
+        requires that space to be live. The signature verifies under the
+        Ed25519 key of that principal.
+}
+"####,
+        holds: &["KeyRequest.ScopeShare", "KeyRequest.LeaderScopeKey"],
+    },
+    Type {
+        name: "KeyRequest.LeaderScopeKey",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type KeyRequest.LeaderScopeKey {
+    key_id@1: u64
+}
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "KeyRequest.ScopeShare",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type KeyRequest.ScopeShare {
+    entitlement_id@1: u32
+    key_id@2: u64
+}
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "KeyTransfer",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"// The material of one request, sealed to its one-time key and bound to
+// the digest of the request. A principal that sends names itself and signs
+// SHA-256 of "OpenDeploy/key-transfer/v2" and this record without its
+// signature, with its Ed25519 key. A holder of a recovery key has no
+// signature: the receiver checks the material against its public key,
+// point or commitment.
+type KeyTransfer {
+    request_hash@1: [32]u8
+    sender@2: ?u32
+    encapsulation@3: bytes
+    ciphertext@4: bytes
+    signature@5: ?[64]u8
+    law signed_sender (Value)
+}
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "KeyWork",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"// One item of pending work of the key reconciler: what the control state
+// and the retained keys call for and the reported holdings and the stored
+// copies do not show yet. It is derived at the block of the answer and
+// held nowhere as state. A principal inventory can prompt work. It cannot
+// authorise it.
+type KeyWork {
+    kind@1: KeyWork.KeyWorkKind
+    // The principal that lacks the material, for Acquire and
+    // ProvisionStandby. For a recovery copy this names the first eligible
+    // source by principal ID. The leader may use another eligible holder.
+    principal_id@2: ?u32
+    // A pair names its leader share.
+    material@3: oneof { CustodialKeyId@1: u64 | GuardKeyId@2: u64 | CustodianPairId@3: u64 }
+}
+"####,
+        holds: &["KeyWork.KeyWorkKind"],
+    },
+    Type {
+        name: "KeyWork.KeyWorkKind",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"enum KeyWork.KeyWorkKind { Acquire=1, ProvisionStandby=2, RewrapCustody=3, RewrapGuard=4, NeedsOperator=5 }
+"####,
+        holds: &[],
     },
     Type {
         name: "LawIdentity",
@@ -4095,10 +5051,8 @@ enum LawOwnerKind { Root=1, Child=2, Mat=3, Scalar=4, Enum=5, Group=6 }
         entity: None,
         linked: false,
         split: false,
-        text: r####"// A list of violations for each mutation, in the order of the write.
-// truncated says the check stopped before every law was checked: the entity
-// and global laws are checked only when no value and no instance law is
-// broken.
+        text: r####"// A complete report lists violations for each mutation in write order.
+// A truncated report may omit violations or mutation positions.
 type LawViolations {
     mutations@1: []LawViolations.MutationViolations
     truncated@2: bool
@@ -4118,15 +5072,41 @@ type LawViolations {
         holds: &["Violation"],
     },
     Type {
-        name: "LinkDetails",
+        name: "LeaderAndStandbys",
         entity: None,
         linked: false,
         split: false,
-        text: r####"type LinkDetails {
-    user_name@1: ?string
+        text: r####"// The leader and the standbys as one holder, by role. They hold the keys
+// of the leader scope, every guard version and the leader share of every
+// live pair. No entitlement states it.
+type LeaderAndStandbys {
 }
 "####,
         holds: &[],
+    },
+    Type {
+        name: "LeaderAssignment",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"// The principal that leads the cluster. Its version is the leadership
+// epoch.
+type LeaderAssignment {
+    principal_id@1: u32
+    // The last block of the preceding leadership epoch, with its final
+    // write and both branch heads. The first epoch has none.
+    resume_from@2: ?BlockReference
+    law first_epoch (Instance)
+    law later_epoch (Instance)
+    law update_needs_leader_change (Global): Updating LeaderAssignment
+        requires a change of leader: the update names another principal, or
+        the same decision updates the principal it names.
+    law leader_rekey_needs_update (Global): Replacing the signing key of the
+        principal that LeaderAssignment names requires an update of
+        LeaderAssignment in the same decision.
+}
+"####,
+        holds: &["BlockReference"],
     },
     Type {
         name: "ListDescriptor",
@@ -4195,6 +5175,8 @@ type ListenAddress {
     law level_range (Value)
     law deployment_id_fits_31_bits (Value)
     law log_chunk_file (Entity)
+    law unarchived_per_node (Entity): One node has at most 100,000 LogChunk
+        without an archive copy.
 }
 "####,
         holds: &["ChunkLocation"],
@@ -4330,7 +5312,6 @@ type ListenAddress {
         split: false,
         text: r####"type LoginMethods {
     passkey_enabled@1: bool
-    passkey_required@2: bool
     local_ca_available@3: bool
     admin@4: ?AdminContext
 }
@@ -4354,7 +5335,19 @@ type ListenAddress {
         entity: None,
         linked: false,
         split: false,
-        text: r####"enum Malformed.MalformedReason { OperationUnknown=1, NoMutations=2, Header=3, Body=4, EntityTwice=5, ValueType=6 }
+        text: r####"enum Malformed.MalformedReason { OperationUnknown=1, NoMutations=2, Header=3, Body=4, EntityTwice=5, ValueType=6, TooManyMutations=7 }
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "MemberEndpoint",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type MemberEndpoint {
+    address@1: string
+    principal_id@2: ?u32
+}
 "####,
         holds: &[],
     },
@@ -4526,13 +5519,13 @@ type ListenAddress {
         entity: None,
         linked: false,
         split: false,
-        text: r####"// Sign SHA-256 over the UTF-8 domain OpenDeploy/custody-mint/v1
-// followed by the canonical MintTerms in tag order. Resolve the
-// verification key from the leader authorised for this cluster and
-// leadership epoch. Absence is confined to development without signing.
+        text: r####"// Sign SHA-256 over the UTF-8 domain OpenDeploy/custody-mint/v2
+// followed by the canonical MintTerms in tag order. The signer is the
+// principal that terms.leader names, with its Ed25519 key at the
+// leadership epoch stated.
 type MintOffer {
     terms@1: MintOffer.MintTerms
-    signature@2: ?bytes
+    signature@2: [64]u8
 }
 "####,
         holds: &["MintOffer.MintTerms"],
@@ -4544,22 +5537,76 @@ type MintOffer {
         split: false,
         text: r####"type MintOffer.MintTerms {
     cluster@1: [32]u8
-    leader@2: u64
-    leadership_epoch@3: u64
-    assignment_id@4: u64
+    leader@2: u32
+    // The version of LeaderAssignment at the offer.
+    leadership_epoch@3: u32
+    holder@4: oneof { CustodyEntitlementId@1: u32 | LeaderAndStandbys@2: LeaderAndStandbys }
     suite@5: CustodySuite
     key_id@6: u64
-    space_id@7: ?u64
+    scope@7: CustodyScopeId
     key_epoch@8: u64
-    root_id@9: u64
-    // SHA-256 of the active root's canonical recovery_public_key.
+    // The custody recipient of RecoveryPolicy at the mint.
+    recovery_recipient@9: WrappingKeyRef
+    // SHA-256 of the public key of that recipient.
     recovery_key_hash@10: [32]u8
-    primary_point@11: ?[32]u8
+    leader_point@11: ?[32]u8
     // Fresh random challenge for this single reservation.
     attempt@12: [32]u8
 }
 "####,
-        holds: &["CustodySuite"],
+        holds: &[
+            "LeaderAndStandbys",
+            "CustodySuite",
+            "CustodyScopeId",
+            "WrappingKeyRef",
+        ],
+    },
+    Type {
+        name: "MutationBody",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"// The complete entity at this stage of the write, absent on delete.
+// Proposals encode this record directly. Blocks use EncodedMutation.
+// Redacted delivery uses wire.CoreMutation.
+type MutationBody {
+    payload@1: ?bytes
+    law complete_pair (Value): A present payload must contain either the
+        complete unsplit record or both partitions of a split record, as
+        determined by the entity type. Preserve empty partitions.
+}
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "MutationHeader",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"// Proposed and stored mutations share this header structure. For a
+// leader-allocated create or clone, entity_id is zero in the proposal
+// and the assigned ID in the block. Only a clone names an original in source_id.
+type MutationHeader {
+    // Global entity tag.
+    entity_type@1: u32
+    kind@2: MutationKind
+    entity_id@3: u64
+    // Create and Clone start at 1. Update and Delete add 1.
+    version@4: u32
+    source_id@5: u64
+    law clone_kind_has_source_set (Value)
+}
+"####,
+        holds: &["MutationKind"],
+    },
+    Type {
+        name: "MutationKind",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"enum MutationKind { Create=1, Update=2, Delete=3, Clone=4 }
+"####,
+        holds: &[],
     },
     Type {
         name: "MutationPaths",
@@ -4585,12 +5632,22 @@ type MutationPaths {
     source@3: NetworkPolicy.NetworkPolicyPeer
     destination@4: NetworkPolicy.NetworkPolicyPeer
     ports@5: []NetworkPolicy.NetPortMatch
-    law peers_in_different_spaces (Global): The space of the source is not the
-        space of the destination, where the space of a deployment peer is the
-        space of its deployment.
+    space_id@6: u64
+    law destination_scope (Instance)
+    law local_destination (Global): The destination is the owning space or a
+        deployment in it. The source is external. An absent or deleted source
+        matches nothing. A policy never changes the source declaration.
+    law connectivity (Global): The current union of matching policies permits
+        only declared paths. Empty ports covers all ports. Withdrawing the
+        last match removes permission for new connections on every pinned
+        version. No source mutation is required.
+    law peers_in_different_spaces (Global): For a live source the space of the
+        source differs from the space of the destination, where the space of a
+        deployment peer is the space of its deployment.
     law permissions (Access): Viewing a NetworkPolicy requires
         network_policy.view. Creating one requires network_policy.manage.
-        Updating or deleting one requires both.
+        Updating or deleting one requires both. All checks use the destination
+        space.
 }
 "####,
         holds: &[
@@ -4694,32 +5751,6 @@ type MutationPaths {
         holds: &["WriteMetadata", "NetworkPolicy"],
     },
     Type {
-        name: "NewAdmin",
-        entity: None,
-        linked: false,
-        split: false,
-        text: r####"type NewAdmin {
-    proof@1: RootProof
-    name@2: string
-    password@3: ?string
-}
-"####,
-        holds: &["RootProof"],
-    },
-    Type {
-        name: "NewCredentials",
-        entity: None,
-        linked: false,
-        split: false,
-        text: r####"// A credential choice must satisfy the cluster sign-in policy.
-type NewCredentials {
-    password@1: ?string
-    register_passkey@2: bool
-}
-"####,
-        holds: &[],
-    },
-    Type {
         name: "NixStoreGeneration",
         entity: Some(19),
         linked: true,
@@ -4758,26 +5789,29 @@ type NixStoreGeneration {
         entity: Some(3),
         linked: true,
         split: true,
-        text: r####"// A worker joins by enrolment. Genesis and a signed ControlRecord can
-// admit a control-only member directly. A control member can also be
-// an existing worker. See docs/engineering/api.md, Node enrolment.
+        text: r####"// A worker joins by enrolment. The founding decision can admit the
+// initial worker. Leadership and custody require no worker record.
 //
 // - The request is a write of the operation of enrolment requests,
 // authored by the node invite whose link the machine followed. It states
 // the node whole, in the status EnrollmentRequested.
-// - identifier is the SHA-256 of the public key of the node, so no other
-// machine can ask for it, and it is unique.
+// - The machine holds separate signing, TLS and WireGuard keys. A
+// control decision can rotate shared keys. reported.tls_key_fingerprint
+// is the SHA-256 digest of the TLS public key
+// in DER SubjectPublicKeyInfo and serves to recognise a connection.
+// - enrollment_signature is by signing_key over the SHA-256 of
+// OpenDeploy/node-enrolment/v1, the cluster ID, the big-endian u64 ID of
+// the invite, the canonical signing_key, the TLS key fingerprint and the
+// WireGuard public key. The operator compares the fingerprint of the
+// signing key, so one comparison vouches for all three keys.
 // - A user accepts a request, which names the node, states the time it was
 // enrolled and makes it a member, or rejects it, which leaves it
 // EnrollmentCancelled for good. Each is an update of the node through the
 // one write.
 // - Health and connectivity are observations. Losing contact does not
 // change membership, placement eligibility or draining status.
-// - reported holds the machine's own facts, including which key material
-// it can use locally. The node writes these when they differ from its
-// projection. It keeps the previous value for a hardware or network fact
-// it cannot read. It withdraws its key material report if it cannot check
-// the store. Usage belongs in metrics, release, proxy and profile outcomes
+// - reported holds the machine's own facts. The worker preserves facts
+// it cannot read. Usage belongs in metrics, release, proxy and profile outcomes
 // in reported.NodeReportedStatus and connectivity in
 // reported.NodeObservedStatus.
 // - A device is listed once, by its kind and the stable id its vendor gives
@@ -4788,8 +5822,12 @@ type NixStoreGeneration {
 // - capabilities is what the node is equipped to run, and is fixed when
 // the node is admitted. containers makes the node a worker: workloads are
 // placed on it, and it runs the container runtime and the proxy. A
-// control-only member has no capability. Primary and keeper membership
-// come from the current ControlStatement alone.
+// control-only member has no capability. The control state names the
+// principals of the leader and the standbys, which run the secret guard.
+// - A member is bound to the principal with the same signing key.
+// The binding is derived from current state. Appointments and grants
+// do not rewrite a member unless its keys or membership change.
+// Enrolment grants no control role and no custody.
 // - release pins the release a member runs, whatever its capabilities: the
 // Rust agent and its Go reconciler, which the node installs together and
 // restarts into. A member with no release runs what it was installed
@@ -4829,39 +5867,65 @@ type Node {
     profile@7: ?oneof { NodeProfileReference@1: Node.NodeProfileReference | InlineNodeProfile@2: Node.InlineNodeProfile }
     // Public key for node-authored events and mint offers. A verifier
     // uses the key from the accepted node history. Certificate renewal
-    // preserves it. The node generates the signing key separately from
-    // its transport credentials and any custody material.
-    signing_public_key@8: bytes
+    // preserves it.
+    signing_key@8: NodeSigningKey
     capabilities@9: Node.NodeCapabilities
+    // Present on a node that followed an invite, and fixed from its request.
+    enrollment_signature@10: ?[64]u8
+    law id_range (Value): A node ID must fit in the low 63 bits of its
+        unsigned integer.
+    law enrollment_signed (Value)
     law enrollment_is_worker (Value)
     law control_only (Value)
+    law host_addresses_max (Value)
     law one_reconciler_of_a_release (Value)
     law capabilities_fixed (Instance)
     law release_needs_current_time (Instance): Stating a new value of release
         requires release.time to be within 300000 milliseconds of the time of
         the block that holds the write.
-    law signing_identity (Instance)
+    law signing_identity (Instance): signing_key,
+        reported.tls_key_fingerprint, reported.wg_public_key, invite and
+        enrollment_signature are fixed. System.ApplyControl may update the
+        signing or transport key of a bound member or replace all keys on
+        leader replacement.
+    law profile_from_entity_write (Instance): Changing profile requires a
+        Client.EntityWrites write. A report of the node and a write of the
+        leader keep the profile. A member has the full body of each version of
+        its own node and refuses a profile that changed in another write.
     law node_name (Entity)
-    law node_identifier (Entity)
-    law primary_not_drained (Global): Keep the current leader and standbys
-        active. Remove a node from control before draining or evicting it.
-        Evict a departing control-only member in the same control change. A
-        departing worker retains its worker membership.
+    law tls_key (Entity): No two nodes state the same
+        reported.tls_key_fingerprint. An evicted node’s pin cannot
+        authenticate a principal with a current leadership, standby,
+        distributor or custody role.
+    law member_wg_public_key (Entity): No two nodes whose status is
+        MemberActive or MemberDraining report the same wg_public_key.
+    law one_node_per_principal (Entity): Active and draining members have
+        distinct signing keys.
+    law control_member_active (Global): A leader or standby that also has a
+        member node keeps that node active.
     law profile_reference_current (Global): Every Node that references a
         NodeProfile states the current version of that profile.
-    law membership (Global): An active node with no capability must be the
-        leader or a standby in the current control statement. Admission binds
-        the new node ID and signing key to the statement and verifies the
-        machine identity. This path creates no worker, grant or custody
-        assignment.
-    law permissions (Access): Viewing or updating a Node requires node.view or
-        deployment.view in at least one space allowed to run on that node. A
-        deployment.view grant for an exact deployment counts in its space.
-        Both decisions use effective permissions after denies. A client viewer
-        receives reported.key_material only with cluster.view.
-    law changes (Access): Control-only admission and removal follow
-        ControlRecord. For ordinary worker writes accepting or rejecting an
-        enrolment request requires node.enrol. Evicting a worker requires
+    law enrollment_proof (Global): enrollment_signature verifies under
+        signing_key for this cluster, invite, signing_key,
+        reported.tls_key_fingerprint and reported.wg_public_key. The writer,
+        every verifier and the client that accepts the request check it.
+    law membership (Global): Every MemberActive Node with no capability is
+        bound to a principal that the LeaderAssignment or a StandbyAssignment
+        names. Its admission creates no worker, grant or entitlement.
+    law node_identity (Global): A member is bound to its principal by signing
+        key. Any transport pin on the principal must match the TLS key of the
+        member.
+    law eviction_needs_no_appointment (Global): A Node cannot become
+        MemberEvicted while the principal bound to it holds the
+        LeaderAssignment, a StandbyAssignment, a DistributorAssignment or a
+        CustodyEntitlement.
+    law permissions (Access): Viewing the Node requires node.view or effective
+        deployment.view in a space eligible to run there, including on an
+        exact deployment. An update also requires visibility. A worker
+        dependency alone supplies only the required connectivity facts.
+    law changes (Access): Admitting and evicting a control-only node requires
+        System.ApplyControl. For ordinary worker writes accepting or rejecting
+        an enrolment request requires node.enrol. Evicting a worker requires
         node.evict. Any other update requires node.update. Changing its
         release or the proxy of its containers capability also requires
         node.upgrade. Changing its profile also requires cluster.configure.
@@ -4874,6 +5938,7 @@ type Node {
             "Node.NodeRelease",
             "Node.NodeProfileReference",
             "Node.InlineNodeProfile",
+            "NodeSigningKey",
             "Node.NodeCapabilities",
         ],
     },
@@ -4986,19 +6051,14 @@ type Node {
         linked: false,
         split: false,
         text: r####"type Node.NodeReported {
-    identifier@1: string
+    tls_key_fingerprint@1: [32]u8
     underlay_address@2: oneof { IPv4Address@1: IPv4Address | IPv6Address@2: IPv6Address }
-    wg_public_key@3: string
+    wg_public_key@3: [32]u8
     host_addresses@4: []oneof { IPv4Address@1: IPv4Address | IPv6Address@2: IPv6Address }
     architecture@5: ?Node.NodeReported.CpuArchitecture
     capacity@6: ?Node.NodeReported.NodeCapacity
     // the release of the agent that runs
     release@7: ?Node.NodeReported.RunningRelease
-    // The complete inventory of locally usable material, by ID only.
-    // Absent on enrolment, before a successful check and on a node
-    // with neither duties nor material. A holder that checked its
-    // store and found nothing reports four empty lists.
-    key_material@8: ?Node.NodeReported.KeyMaterialStatus  [redacted partition]
 }
 "####,
         holds: &[
@@ -5007,7 +6067,6 @@ type Node {
             "Node.NodeReported.CpuArchitecture",
             "Node.NodeReported.NodeCapacity",
             "Node.NodeReported.RunningRelease",
-            "Node.NodeReported.KeyMaterialStatus",
         ],
     },
     Type {
@@ -5016,26 +6075,6 @@ type Node {
         linked: false,
         split: false,
         text: r####"enum Node.NodeReported.CpuArchitecture { Amd64=1, Arm64=2 }
-"####,
-        holds: &[],
-    },
-    Type {
-        name: "Node.NodeReported.KeyMaterialStatus",
-        entity: None,
-        linked: false,
-        split: false,
-        text: r####"type Node.NodeReported.KeyMaterialStatus {
-    // Locally usable PrimaryMaster and Keeper slots for this node.
-    machine_slots@1: []u64
-    // Standard custody. Each ID names an established key held locally.
-    private_keys@2: []u64
-    // Every primary replica needs its side of every live TDH2a
-    // pair. Custodian shares require a separate assignment.
-    primary_shares@3: []u64
-    custodian_shares@4: []u64
-    law sorted_unique (Value): Each list holds its IDs in strictly increasing
-        order.
-}
 "####,
         holds: &[],
     },
@@ -5054,6 +6093,7 @@ type Node {
     devices@4: []Node.NodeReported.NodeCapacity.NodeDevice
     law devices_sorted_unique (Value): devices are in ascending order of kind
         and then id, and no kind and id are there twice.
+    law devices_max (Value)
 }
 "####,
         holds: &["Node.NodeReported.NodeCapacity.NodeDevice"],
@@ -5108,6 +6148,9 @@ type NodeAccessPolicy {
     rule@6: NodeAccessPolicy.NodeAccessRule
     law builtin_reserved (Instance): Outside genesis, a new NodeAccessPolicy
         has builtin set to None.
+    law initial_placement (Instance): The Default policy created at genesis
+        allows only RunDeployments on all workers for all spaces. Additional
+        capabilities require an explicit infrastructure policy.
     law builtin_read_only (Instance)
     law builtin_undeletable (Instance)
     law fixed_after_creation (Instance)
@@ -5245,7 +6288,7 @@ type NodeAccessPolicy {
         entity: None,
         linked: false,
         split: false,
-        text: r####"enum NodeAccessPolicy.NodeAccessRule.NodeAccessSelector.ExactNodePermissions.NodePermission { RunDeployments=1 }
+        text: r####"enum NodeAccessPolicy.NodeAccessRule.NodeAccessSelector.ExactNodePermissions.NodePermission { RunDeployments=1, UseHostMounts=2, UseHostNetwork=3, UsePrivilegedPorts=4 }
 "####,
         holds: &[],
     },
@@ -5262,30 +6305,16 @@ type NodeAccessPolicy {
         holds: &["WriteMetadata", "NodeAccessPolicy"],
     },
     Type {
-        name: "NodeCertificate",
-        entity: None,
-        linked: false,
-        split: false,
-        text: r####"type NodeCertificate {
-    node_id@1: u64
-    node_name@2: string
-    ca_certificate@3: bytes
-    node_certificate@4: bytes
-}
-"####,
-        holds: &[],
-    },
-    Type {
         name: "NodeInvite",
         entity: Some(29),
         linked: true,
         split: true,
-        text: r####"// A link that a machine which holds it follows to request enrolment. Built on
-// 2026-12-06 without keys. See docs/engineering/api.md, Node enrolment.
+        text: r####"// A shared policy for signed links that let machines request enrolment.
+// See docs/engineering/api.md, Node enrolment.
 //
-// - A user with node.enrol creates an invite. Signed copies carry a
-// deferred NodeInviteKey create. All copies share this record's use limit.
-// The secret seed stays with the installer. Legacy invites have a bearer.
+// - A user with node.enrol creates an invite. Each copy registers
+// a NodeInviteKey. All copies share this record's use limit.
+// The secret seed stays with the installer.
 // - A request for enrolment is the create of a node, authored by the invite.
 // The next primary event counts the use in the same block.
 // - An invite gives no membership. The node it creates waits for a user to
@@ -5293,7 +6322,7 @@ type NodeAccessPolicy {
 // - max_uses is the budget of the invite: it bounds the nodes a holder of
 // the link can create. A node that is rejected stays counted. A create
 // states 1 to 1000, as a rule of the create.
-// - max_uses, expires_at and revoked_at are checked by the rule that accepts
+// - max_uses, expires_at and status are checked by the rule that accepts
 // the create of a node, so every holder of core enforces them.
 type NodeInvite {
     id@1: u64
@@ -5304,9 +6333,7 @@ type NodeInvite {
     uses@4: u32
     // absent: until it is revoked
     expires_at@5: ?i64
-    revoked_at@6: ?i64
-    // Empty for signed invites. Only legacy invitations use a bearer.
-    link_key@7: string  [redacted partition]
+    status@6: NodeInvite.NodeInviteStatus
     law uses_within_limit (Value)
     law uses_only_grow (Instance)
     law revoked_once (Instance)
@@ -5316,6 +6343,15 @@ type NodeInvite {
         Viewing or revoking one requires node.view and node.enrol.
 }
 "####,
+        holds: &["NodeInvite.NodeInviteStatus"],
+    },
+    Type {
+        name: "NodeInvite.NodeInviteStatus",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"enum NodeInvite.NodeInviteStatus { Active=1, Revoked=2 }
+"####,
         holds: &[],
     },
     Type {
@@ -5323,22 +6359,20 @@ type NodeInvite {
         entity: Some(49),
         linked: true,
         split: false,
-        text: r####"// One copy of a NodeInvite link. The issuer signs the create with
-// ID zero at copy time. Registration assigns the ID independently of
-// redemption. Both operations require a live issuer and an open parent.
+        text: r####"// One copy of a NodeInvite link. The issuer registers the public key before sharing the URL.
+// Expiry or revocation of the temporary signing key leaves copies valid.
+// Each use requires the active permanent credential, active user and open parent.
 type NodeInviteKey {
     id@1: u64
     invite_id@2: u64
     issuer_signing_key_id@3: u64
     public_key@4: [32]u8
-    // SHA-256 digest of the cluster CA public key in the install URL.
-    ca_fingerprint@5: [32]u8
     law issuer (Access): Only a live UserSigningKey belonging to a user with
-        node.enrol can sign this create. Each use must recheck that authority
-        and the parent policy.
+        node.enrol can sign this create. Each use rechecks the user’s current
+        authority and the parent policy.
     law unique_copy (Global): The public key must be unique across
-        UserInviteKey, UserRecoveryKey and NodeInviteKey records, including
-        spent and expired copies.
+        UserInviteKey, UserRecoveryKey, NodeInviteKey and
+        AgentSessionInviteKey records, including spent and expired copies.
     law immutable_key (Instance)
     law permanent (Instance)
 }
@@ -5375,6 +6409,8 @@ type NodeInviteKey {
     location@10: ChunkLocation  [redacted partition]
     law node_metrics_chunk_time_range (Value)
     law node_metrics_chunk_file (Entity)
+    law unarchived_per_node (Entity): One node has at most 100,000
+        NodeMetricsChunk without an archive copy.
 }
 "####,
         holds: &["ChunkLocation"],
@@ -5557,13 +6593,13 @@ type NodeProfile {
 // containers capability has no proxy part.
 // - node_version is the version of core.Node the outcome is of. A write of
 // the node is applied once the latest status states the version of that
-// write and lists no failure. A node reads the version from the entity of
+// write and states no failure. A node reads the version from the entity of
 // its projection.
-// - A failure names the part that failed. The status holds no time: the
-// write of the status states when it was made.
+// - failures states the cause of each part that failed. The status holds
+// no text and no time: the write of the status states when it was made.
 // - node_version covers the profile, shared or inline, since a write of a
 // shared profile updates every node that references it. The profile is
-// applied unless failures lists a section of it.
+// applied unless failures states a section of it.
 // - A node of a release up to v0.0.643 states none, and a node has none
 // until its first outcome.
 type NodeReportedStatus {
@@ -5571,21 +6607,35 @@ type NodeReportedStatus {
     node_version@2: u32
     // the accounts the profile lists that the machine does not have; what
     // the profile states of them is written and gives nothing until the
-    // account exists
+    // account exists. A node states the first 256 of them.
     missing_accounts@3: []string  [redacted partition]
-    failures@4: []NodeReportedStatus.ReconcileFailure  [redacted partition]
+    // The parts that failed, each with its cause. A part that is absent
+    // did not fail. The cause Unknown stands for every other failure, and
+    // the log of the agent of the node holds its error.
+    failures@4: NodeReportedStatus.ReconcileFailures  [redacted partition]
     // the last status of the instance of the proxy, with the release it is
     // of; absent on a node that is told no proxy release
     proxy@5: ?NodeReportedStatus.ProxyStatus  [redacted partition]
-    // the versions of the runtimes the machine has installed
-    runtime_versions@6: string  [redacted partition]
+    // The version of each runtime the machine has installed, absent for
+    // one it has not.
+    runtime_versions@6: NodeReportedStatus.RuntimeVersions  [redacted partition]
+    // the version of the NVIDIA driver of the machine; absent on a machine
+    // that has none
+    nvidia_driver_version@7: ?string  [redacted partition]
+    // the version of the NVIDIA Container Toolkit of the machine; absent
+    // on a machine that has none
+    nvidia_container_toolkit_version@8: ?string  [redacted partition]
+    law missing_accounts_sorted_unique (Value): missing_accounts are in
+        ascending order and none is there twice.
+    law missing_accounts_max (Value)
     law permissions (Access): Viewing a NodeReportedStatus requires its node
         to be visible.
 }
 "####,
         holds: &[
-            "NodeReportedStatus.ReconcileFailure",
+            "NodeReportedStatus.ReconcileFailures",
             "NodeReportedStatus.ProxyStatus",
+            "NodeReportedStatus.RuntimeVersions",
         ],
     },
     Type {
@@ -5605,23 +6655,109 @@ type NodeReportedStatus {
         ],
     },
     Type {
-        name: "NodeReportedStatus.ReconcileFailure",
+        name: "NodeReportedStatus.ReconcileFailures",
         entity: None,
         linked: false,
         split: false,
-        text: r####"type NodeReportedStatus.ReconcileFailure {
-    part@1: NodeReportedStatus.ReconcileFailure.ReconcilePart
-    reason@2: string
+        text: r####"type NodeReportedStatus.ReconcileFailures {
+    // the install of the wanted release
+    release@1: ?NodeReportedStatus.ReconcileFailures.ReleaseFailure
+    // the proxy of the wanted release
+    proxy@2: ?NodeReportedStatus.ReconcileFailures.ProxyFailure
+    // the SSH section of the profile
+    profile_ssh@3: ?NodeReportedStatus.ReconcileFailures.ProfileSshFailure
+    // the sudo section of the profile
+    profile_sudo@4: ?NodeReportedStatus.ReconcileFailures.ProfileSudoFailure
+    // What a capability of the node runs on could not be installed on
+    // the machine: the container runtime of the containers capability.
+    dependencies@5: ?NodeReportedStatus.ReconcileFailures.DependenciesFailure
 }
 "####,
-        holds: &["NodeReportedStatus.ReconcileFailure.ReconcilePart"],
+        holds: &[
+            "NodeReportedStatus.ReconcileFailures.ReleaseFailure",
+            "NodeReportedStatus.ReconcileFailures.ProxyFailure",
+            "NodeReportedStatus.ReconcileFailures.ProfileSshFailure",
+            "NodeReportedStatus.ReconcileFailures.ProfileSudoFailure",
+            "NodeReportedStatus.ReconcileFailures.DependenciesFailure",
+        ],
     },
     Type {
-        name: "NodeReportedStatus.ReconcileFailure.ReconcilePart",
+        name: "NodeReportedStatus.ReconcileFailures.DependenciesFailure",
         entity: None,
         linked: false,
         split: false,
-        text: r####"enum NodeReportedStatus.ReconcileFailure.ReconcilePart { Release=1, Proxy=2, ProfileSsh=3, ProfileSudo=4, Dependencies=5 }
+        text: r####"enum NodeReportedStatus.ReconcileFailures.DependenciesFailure { Unknown=1, DownloadFailed=2, HashMismatch=3, InstallFailed=4, StartFailed=5 }
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "NodeReportedStatus.ReconcileFailures.ProfileSshFailure",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"enum NodeReportedStatus.ReconcileFailures.ProfileSshFailure { Unknown=1, NoMainConfig=2, NoInclude=3, WriteFailed=4, CheckFailed=5, Overridden=6, ReloadFailed=7 }
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "NodeReportedStatus.ReconcileFailures.ProfileSudoFailure",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"enum NodeReportedStatus.ReconcileFailures.ProfileSudoFailure { Unknown=1, NoMainConfig=2, NoInclude=3, WriteFailed=4, CheckFailed=5 }
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "NodeReportedStatus.ReconcileFailures.ProxyFailure",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"enum NodeReportedStatus.ReconcileFailures.ProxyFailure { Unknown=1, NotFound=2, DownloadFailed=3, HashMismatch=4, InstallFailed=5, ImageFailed=6, Crashed=7 }
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "NodeReportedStatus.ReconcileFailures.ReleaseFailure",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"enum NodeReportedStatus.ReconcileFailures.ReleaseFailure { Unknown=1, NotFound=2, DownloadFailed=3, HashMismatch=4, VersionMismatch=5, InstallFailed=6 }
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "NodeReportedStatus.RuntimeVersions",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type NodeReportedStatus.RuntimeVersions {
+    containerd@1: ?string
+    runc@2: ?string
+}
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "NodeSigningKey",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"// The scheme is stated so that a later scheme can sit beside it.
+type NodeSigningKey {
+    scheme@1: NodeSigningKey.NodeSignatureScheme
+    public_key@2: bytes
+    law key_length (Value): An Ed25519 public key holds 32 bytes.
+}
+"####,
+        holds: &["NodeSigningKey.NodeSignatureScheme"],
+    },
+    Type {
+        name: "NodeSigningKey.NodeSignatureScheme",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"enum NodeSigningKey.NodeSignatureScheme { Ed25519=1 }
 "####,
         holds: &[],
     },
@@ -5642,22 +6778,9 @@ type NodeReportedStatus {
         entity: None,
         linked: true,
         split: false,
-        text: r####"// What the one write answers with when it refuses a write.
-//
-// Built: the messages of api-contract/model_write_operations.proto. No
-// endpoint answers with them yet.
-//
-// An error is of one class: the first of the order below that has anything.
-//
-// 1. Malformed: the request is not an operation.
-// 2. RuleRejection, for a rule that reads the request alone.
-// 3. LawViolations of the value level. The three so far are found before
-// the operation is queued.
-// 4. Busy: the primary did not queue the operation, or did not run it.
-// 5. AccessRejection, the first check inside the operation.
-// 6. Stale.
-// 7. RuleRejection, for a rule that reads the state.
-// 8. LawViolations: the instance laws, then the entity and global laws.
+        text: r####"// A refusal reports one applicable class. No part of the write was applied.
+// If several rules fail, the leader may report any applicable violation.
+// The order of checks and the amount of diagnostic detail may vary.
 type OperationError {
     rejection@1: oneof { Malformed@1: Malformed | RuleRejection@2: RuleRejection | AccessRejection@3: AccessRejection | Stale@4: Stale | LawViolations@5: LawViolations | Busy@6: Busy }
 }
@@ -5682,6 +6805,38 @@ type OperationError {
 }
 "####,
         holds: &["WriteMetadata", "Deployment"],
+    },
+    Type {
+        name: "ParticipantConnectivity",
+        entity: Some(55),
+        linked: true,
+        split: false,
+        text: r####"// The principal publishes its own addresses through an ordinary signed write.
+// Empty lists withdraw the routes while retaining the version.
+type ParticipantConnectivity {
+    id@1: u64
+    principal_id@2: u32
+    public@3: []PublicEndpoint
+    member@4: []string
+    law identity (Instance)
+    law never_deleted (Instance)
+    law one_per_principal (Entity)
+}
+"####,
+        holds: &["PublicEndpoint"],
+    },
+    Type {
+        name: "ParticipantKeys",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"// The transport pin is SHA-256 over the DER SubjectPublicKeyInfo.
+type ParticipantKeys {
+    signing_key@1: SigningKey
+    tls_key_fingerprint@2: ?[32]u8
+}
+"####,
+        holds: &["SigningKey"],
     },
     Type {
         name: "PasskeyAssertion",
@@ -5709,44 +6864,6 @@ type PasskeyOptions {
     challenge@1: [32]u8
     relying_party_id@2: string
     require_user_verification@3: bool
-}
-"####,
-        holds: &[],
-    },
-    Type {
-        name: "PasskeyRegistration",
-        entity: None,
-        linked: false,
-        split: false,
-        text: r####"type PasskeyRegistration {
-    credential_id@1: bytes
-    client_data_json@2: bytes
-    attestation_object@3: bytes
-    transports@4: []string
-}
-"####,
-        holds: &[],
-    },
-    Type {
-        name: "PasswordChange",
-        entity: None,
-        linked: false,
-        split: false,
-        text: r####"type PasswordChange {
-    current@1: ?string
-    next@2: string
-}
-"####,
-        holds: &[],
-    },
-    Type {
-        name: "PasswordCredentials",
-        entity: None,
-        linked: false,
-        split: false,
-        text: r####"type PasswordCredentials {
-    username@1: string
-    password@2: string
 }
 "####,
         holds: &[],
@@ -5796,13 +6913,9 @@ type Path {
         split: true,
         text: r####"type PlainValue {
     id@1: u64
-    key@2: string  [redacted partition]
     space_id@3: u64
     value@4: string  [redacted partition]
-    directory_id@5: ?u64
     law fixed_after_creation (Instance)
-    law plain_value_sibling_key (Entity)
-    law directory_in_space (Global)
     law delete_needs_unused (Global): A PlainValue cannot be deleted while a
         Deployment version in use pins it or the SystemConfig names it.
     law permissions (Access): Viewing a PlainValue requires plain_value.view.
@@ -5812,6 +6925,41 @@ type Path {
 }
 "####,
         holds: &[],
+    },
+    Type {
+        name: "PlainValuePlacement",
+        entity: Some(64),
+        linked: true,
+        split: true,
+        text: r####"type PlainValuePlacement {
+    plain_value_id@1: u64
+    space_id@2: u64
+    key@3: string  [redacted partition]
+    directory_id@4: ?u64
+    law fixed_after_creation (Instance)
+    law plain_value_sibling_key (Entity)
+    law directory_in_space (Global)
+    law paired (Global): Each PlainValue has exactly one placement in its own
+        scope. Create the placement immediately after creating or cloning the
+        resource, using its assigned ID. Delete it immediately before deleting
+        the resource. Placement changes leave content versions unchanged.
+    law permissions (Access): The placement uses the access rules of its
+        PlainValue for each action.
+}
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "PlainValuePlacementWrapper",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type PlainValuePlacementWrapper {
+    metadata@1: WriteMetadata
+    value@2: PlainValuePlacement
+}
+"####,
+        holds: &["WriteMetadata", "PlainValuePlacement"],
     },
     Type {
         name: "PlainValueRef",
@@ -5839,34 +6987,244 @@ type Path {
         holds: &["WriteMetadata", "PlainValue"],
     },
     Type {
-        name: "PreparedRoot",
-        entity: None,
-        linked: false,
-        split: false,
-        text: r####"// Staged records for the proposed root. The customer validates these
-// against the authenticated key inventory before confirming the exchange.
-// The proposed IDs must still be available at commit.
-type PreparedRoot {
-    root@1: RootKey
-    slots@2: []SecretKeyslot
-    custody@3: []CustodialKeyRecovery
-    law replacement_only (Value)
-    law matching_wraps (Value)
+        name: "PrincipalInventory",
+        entity: Some(54),
+        linked: true,
+        split: true,
+        text: r####"// The last complete inventory reported under this participant key.
+type PrincipalInventory {
+    id@1: u64
+    principal_id@2: u32
+    signing_key@3: SigningKey
+    material@4: KeyMaterialStatus  [redacted partition]
+    law identity (Instance)
+    law one_per_principal (Entity)
 }
 "####,
-        holds: &["RootKey", "SecretKeyslot", "CustodialKeyRecovery"],
+        holds: &["SigningKey", "KeyMaterialStatus"],
     },
     Type {
-        name: "RecoveryRedemption",
+        name: "ProposalHeader",
         entity: None,
         linked: false,
         split: false,
-        text: r####"type RecoveryRedemption {
-    link@1: UserLink
-    credentials@2: NewCredentials
+        text: r####"// A submitted proposal always carries a nonce. The corresponding
+// block.EventHeader also permits leader-generated events without one.
+type ProposalHeader {
+    author_kind@1: AuthorKind
+    author@2: u64
+    // Only workloads supply a session in new proposals.
+    session@3: ?oneof { UserSessionId@1: u64 | AgentSessionId@2: u64 | InstanceSessionId@3: u64 }
+    author_time@4: i64
+    // Full partition and operation number of the proposed change.
+    operation_id@5: u32
+    // Fresh for each proposal. Preserve on retry with the same author_time.
+    nonce@6: [8]u8
 }
 "####,
-        holds: &["UserLink", "NewCredentials"],
+        holds: &["AuthorKind"],
+    },
+    Type {
+        name: "ProposedMutation",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"// The entity and header use the proposed ID, including zero where
+// the leader assigns the ID. A clone keeps its source ID.
+type ProposedMutation {
+    header@1: MutationHeader
+    body@2: MutationBody
+    law payload_of_a_change (Value)
+    law proposed_ids (Value): For a leader-allocated create or clone,
+        header.entity_id and the entity key must both be zero. Only operations
+        permitting references to earlier mutations may use placeholders for
+        those references.
+}
+"####,
+        holds: &["MutationHeader", "MutationBody"],
+    },
+    Type {
+        name: "ProposedWrite",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"// A request carries a ProposedWrite directly or alongside operation-specific
+// inputs. Check the header operation ID against the requested action,
+// including for unsigned proposals. The ordered mutations may
+// target both partitions. A proposal has no assigned write sequence number.
+// Where required, sign before acceptance. Exclude signature itself.
+// Ordinary proofs cover the header, the derived signing context and
+// every proposed mutation in order.
+// Encode these proofs as wire.WriteProof. Cluster.AcquireCustody
+// uses the node signature described in block.WriteEvent.
+//
+// When the leader allocates an ID, set the create or clone ID to 0
+// in both the header and the entity. Keep the clone's source_id.
+// Where the operation allows a reference to a preceding create or clone,
+// use 2^52 + its zero-based position among all mutations in this write.
+// The target type must match. EntityWrites forbids such references.
+// The leader assigns consecutive IDs per type in order and resolves
+// references. Verify the assignments and reverse them before checking
+// the signature. Other fields change only as the operation specifies.
+type ProposedWrite {
+    header@1: ProposalHeader
+    mutations@2: []ProposedMutation
+    signature@3: ?bytes
+    // Optional digest for detecting stale submissions. Never
+    // copied to the log. Verifiers derive the signing context independently.
+    signing_context_hint@4: ?[32]u8
+}
+"####,
+        holds: &["ProposalHeader", "ProposedMutation"],
+    },
+    Type {
+        name: "PublicEndpoint",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type PublicEndpoint {
+    address@1: string
+}
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "RecoveryCopiesRequest",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"// What one signer of the root asks for: the copies of the named material
+// that are sealed to one recipient reference, whose private key the
+// recovery client holds.
+type RecoveryCopiesRequest {
+    proof@1: RootSignerAnswer
+    recipient@2: WrappingKeyRef
+    keys@3: []u64
+    guard_keys@4: []u64
+}
+"####,
+        holds: &["RootSignerAnswer", "WrappingKeyRef"],
+    },
+    Type {
+        name: "RecoveryCopyList",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"// The stored copies, whole. A material with no copy for the recipient
+// reference has no entry.
+type RecoveryCopyList {
+    keys@1: []CustodialKeyRecovery
+    guard_keys@2: []GuardKeyRecovery
+}
+"####,
+        holds: &["CustodialKeyRecovery", "GuardKeyRecovery"],
+    },
+    Type {
+        name: "RecoveryCoverage",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"// The recovery copies that exist, against the recipients that
+// RecoveryPolicy selects now. Coverage of the current recipients is the
+// target of the key reconciler and no law of the state.
+type RecoveryCoverage {
+    // The custody recipient of RecoveryPolicy at its current version.
+    custody@1: WrappingKeyRef
+    // The guard recipient of RecoveryPolicy at its current version.
+    guard@2: WrappingKeyRef
+    // One entry for each Established CustodialKey, in ascending ID.
+    keys@3: []RecoveryCoverage.KeyCoverage
+    // One entry for each GuardKey with a commitment, in ascending ID.
+    guard_keys@4: []RecoveryCoverage.GuardCoverage
+}
+"####,
+        holds: &[
+            "WrappingKeyRef",
+            "RecoveryCoverage.KeyCoverage",
+            "RecoveryCoverage.GuardCoverage",
+        ],
+    },
+    Type {
+        name: "RecoveryCoverage.GuardCoverage",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type RecoveryCoverage.GuardCoverage {
+    guard_key_id@1: u64
+    // The recipient reference of each GuardKeyRecovery of the version,
+    // in ascending recipient ID and then version.
+    copies@2: []WrappingKeyRef
+    // A copy names the current guard reference.
+    current@3: bool
+}
+"####,
+        holds: &["WrappingKeyRef"],
+    },
+    Type {
+        name: "RecoveryCoverage.KeyCoverage",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type RecoveryCoverage.KeyCoverage {
+    key_id@1: u64
+    // The recipient reference of each CustodialKeyRecovery of the key,
+    // in ascending recipient ID and then version.
+    copies@2: []WrappingKeyRef
+    // A copy names the current custody reference.
+    current@3: bool
+}
+"####,
+        holds: &["WrappingKeyRef"],
+    },
+    Type {
+        name: "RecoveryInventory",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"// What a signer of the root needs to prepare a request. It holds no key
+// material. The signer verifies the control sequence from its pin and
+// takes the control state, the root signers and the current recovery
+// recipients from it.
+type RecoveryInventory {
+    control@1: ControlSequence
+    head@2: BlockReference
+    // The seal signature of the head block. Its digest takes the current
+    // leadership epoch.
+    seal_signature@3: bytes
+    suite@4: CustodySuite
+    keys@5: []CustodialKey
+    guard_keys@6: []GuardKey
+    coverage@7: RecoveryCoverage
+    work@8: []KeyWork
+    cluster_authorisation@9: SigningContext.AuthorisationHead
+    anchor@10: AuthorisationAnchor
+}
+"####,
+        holds: &[
+            "ControlSequence",
+            "BlockReference",
+            "CustodySuite",
+            "CustodialKey",
+            "GuardKey",
+            "RecoveryCoverage",
+            "KeyWork",
+            "SigningContext.AuthorisationHead",
+            "AuthorisationAnchor",
+        ],
+    },
+    Type {
+        name: "RecoveryPolicy",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"// The recipient of the recovery copies of custodial keys and the
+// recipient of those of guard keys.
+type RecoveryPolicy {
+    custody@1: u32
+    guard@2: u32
+}
+"####,
+        holds: &[],
     },
     Type {
         name: "RedemptionContext",
@@ -5875,13 +7233,19 @@ type PreparedRoot {
         split: false,
         text: r####"type RedemptionContext {
     tenant@1: [32]u8
-    issuer_key@2: [32]u8
+    copy_key@2: oneof { UserInviteKey@1: UserInviteKey | UserRecoveryKey@2: UserRecoveryKey | NodeInviteKey@3: NodeInviteKey | AgentSessionInviteKey@4: AgentSessionInviteKey }
     issued_at@3: i64
     relying_party_id@4: string
     recovery@5: ?RedemptionContext.RecoveryPlan
 }
 "####,
-        holds: &["RedemptionContext.RecoveryPlan"],
+        holds: &[
+            "UserInviteKey",
+            "UserRecoveryKey",
+            "NodeInviteKey",
+            "AgentSessionInviteKey",
+            "RedemptionContext.RecoveryPlan",
+        ],
     },
     Type {
         name: "RedemptionContext.RecoveryPlan",
@@ -5891,29 +7255,13 @@ type PreparedRoot {
         text: r####"type RedemptionContext.RecoveryPlan {
     record@1: UserRecovery
     user_version@2: u32
-    invite@3: ?u64
+    user@3: User
     credentials@4: []UserKey
+    // Current display name for the registration prompt.
+    name@5: ?string
 }
 "####,
-        holds: &["UserRecovery", "UserKey"],
-    },
-    Type {
-        name: "RegistrationOptions",
-        entity: None,
-        linked: false,
-        split: false,
-        text: r####"type RegistrationOptions {
-    options@1: PasskeyOptions
-    relying_party_name@2: string
-    user_handle@3: bytes
-    user_name@4: string
-    display_name@5: string
-    algorithms@6: []i32
-    excluded_credential_ids@7: []bytes
-    require_resident_key@8: bool
-}
-"####,
-        holds: &["PasskeyOptions"],
+        holds: &["UserRecovery", "User", "UserKey"],
     },
     Type {
         name: "Release",
@@ -5950,12 +7298,17 @@ type PreparedRoot {
     requester@2: ReleaseContext.Requester
     requester_id@3: u64
     reference@4: SecretRef
-    content_hash@5: [32]u8
     expires_at@6: i64
-    observed_core_head@7: [32]u8
+    observed_block@7: u64
     purpose@8: ReleaseContext.ReleasePurpose
-    custodial@9: bool
-    issued_at@10: i64
+    control_head@9: [32]u8
+    // Present exactly for SourceFetch. The assignment identifies the
+    // pinned deployment version, its source and its consuming space.
+    instance_id@10: ?u64
+    law requester_for_purpose (Value): SourceFetch requires a Node and one
+        instance ID. RuntimeInput requires a Node and no instance ID.
+        SessionReveal requires a non-node requester and no instance ID. The
+        purpose must match the exchange.
 }
 "####,
         holds: &[
@@ -5969,7 +7322,7 @@ type PreparedRoot {
         entity: None,
         linked: false,
         split: false,
-        text: r####"enum ReleaseContext.ReleasePurpose { SessionReveal=1, RuntimeInput=2, IngressCertificate=3 }
+        text: r####"enum ReleaseContext.ReleasePurpose { SessionReveal=1, RuntimeInput=2, SourceFetch=3 }
 "####,
         holds: &[],
     },
@@ -5978,7 +7331,50 @@ type PreparedRoot {
         entity: None,
         linked: false,
         split: false,
-        text: r####"enum ReleaseContext.Requester { UserSession=1, AgentSession=2, InstanceSession=3, Node=4 }
+        text: r####"enum ReleaseContext.Requester { InstanceSession=3, Node=4, UserSigningKey=5, AgentSigningKey=6 }
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "ReleaseContribution",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"// One side's part of a release, sealed to the recipient key of the
+// request. The author is the principal that contributes, and the source
+// says which key or pair it serves. The author signs the contribution with
+// its Ed25519 key: the signature covers the request hash, the source, the
+// role, the author and the sealed result. The requester checks these
+// bindings before it decrypts.
+type ReleaseContribution {
+    request_hash@1: [32]u8
+    // Standard identifies the holder's entitlement, or the leader and the
+    // standbys for a key of the leader scope. Both threshold contributions
+    // name the same committed pair.
+    source@2: CustodySource
+    role@3: ReleaseContribution.ShareRole
+    ephemeral@4: [32]u8
+    ciphertext@5: bytes
+    // The public verification point for this holder.
+    verification@6: [32]u8
+    author@7: u32
+    signature@8: [64]u8
+    law authority (Value): The signature verifies under the Ed25519 key of
+        author. A Leader contribution is by the principal of the
+        LeaderAssignment. A Custodian contribution is by the principal of the
+        entitlement that the source names, directly or as the holder of its
+        pair, and by the principal of the LeaderAssignment for a key of the
+        leader scope.
+}
+"####,
+        holds: &["CustodySource", "ReleaseContribution.ShareRole"],
+    },
+    Type {
+        name: "ReleaseContribution.ShareRole",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"enum ReleaseContribution.ShareRole { Leader=1, Custodian=2 }
 "####,
         holds: &[],
     },
@@ -5989,7 +7385,6 @@ type PreparedRoot {
         split: false,
         text: r####"type ReleaseRecipient {
     public_key@1: [32]u8
-    request_id@2: [32]u8
 }
 "####,
         holds: &[],
@@ -6002,7 +7397,7 @@ type PreparedRoot {
         text: r####"type ReleaseRequest {
     context@1: ReleaseContext
     recipient@2: ReleaseRecipient
-    signature@3: ?bytes
+    signature@3: [64]u8
 }
 "####,
         holds: &["ReleaseContext", "ReleaseRecipient"],
@@ -6013,13 +7408,10 @@ type PreparedRoot {
         linked: false,
         split: false,
         text: r####"type ReleasedValue {
-    content@1: oneof { PrimaryValue@1: ReleasedValue.PrimaryValue | CustodialRelease@2: ReleasedValue.CustodialRelease }
+    content@1: ReleasedValue.CustodialRelease
 }
 "####,
-        holds: &[
-            "ReleasedValue.PrimaryValue",
-            "ReleasedValue.CustodialRelease",
-        ],
+        holds: &["ReleasedValue.CustodialRelease"],
     },
     Type {
         name: "ReleasedValue.CustodialRelease",
@@ -6030,22 +7422,11 @@ type PreparedRoot {
     parts@1: CustodialWriteParts
     // Standard custody returns only a recipient-encrypted value.
     // TDH2a returns two proof-bearing partials.
-    primary@2: ?EncryptedContribution
-    custodian@3: EncryptedContribution
+    leader@2: ?ReleaseContribution
+    custodian@3: ReleaseContribution
 }
 "####,
-        holds: &["CustodialWriteParts", "EncryptedContribution"],
-    },
-    Type {
-        name: "ReleasedValue.PrimaryValue",
-        entity: None,
-        linked: false,
-        split: false,
-        text: r####"type ReleasedValue.PrimaryValue {
-    data@1: bytes
-}
-"####,
-        holds: &[],
+        holds: &["CustodialWriteParts", "ReleaseContribution"],
     },
     Type {
         name: "Report",
@@ -6186,120 +7567,76 @@ type RetentionPolicy {
     user_id@1: u64
     name@2: string
     status@3: User.UserStatus
+    user@4: User
+    user_version@5: u32
+    credentials@6: []UserKey
 }
 "####,
-        holds: &["User.UserStatus"],
+        holds: &["User.UserStatus", "User", "UserKey"],
     },
     Type {
-        name: "RootKey",
-        entity: Some(34),
-        linked: true,
-        split: false,
-        text: r####"// The customer generates a random 32-byte recovery code offline. The
-// customer's device derives a recovery key pair from the code and salt.
-// Every root uses its public key for custodial recovery. Symmetric SMK
-// recovery also derives separate wrapping keys for PrimaryMaster and
-// Keeper. All private derivations stay on the customer's device.
-// Authenticate the public key and strategy before preparing recovery
-// copies. No viewer receives a RootKey.
-//
-// The genesis author uses root ID 0 before the first root exists.
-// Later root-authored operations name an active RootKey by ID.
-// Revocation stops new use. It cannot retract copies of old wraps.
-// At genesis the founder derives a separate control signing key.
-// Replacing recovery credentials does not change the control policy.
-// A change of control root requires the preceding control root's signature.
-type RootKey {
-    id@1: u64
-    kdf_salt@2: bytes
-    recovery_public_key@3: WrapKey
-    // Symmetric is the initial strategy. Asymmetric is a future option.
-    smk_recovery@4: RootKey.SmkRecovery
-    revoked_at@5: ?i64
-    // Ed25519 administrative authority, separate from control and recovery.
-    signing_public_key@6: [32]u8
-    law post_quantum_smk_recovery (Value)
-    law revoked_once (Instance)
-    law never_deleted (Instance)
-    law fixed_after_creation (Instance)
-    law starts_active (Instance)
-    law one_active (Entity)
-    law distinct_key (Entity)
-    law complete_recovery (Global): The active root has a recovery slot for
-        each current or retained PrimaryMaster and Keeper version and a
-        CustodialKeyRecovery for each retained established CustodialKey.
-        Pending epochs have no recovery copy. Establish each new key and its
-        recovery together.
-    law replacement (Global): Before replacing a root, the customer checks the
-        new recovery material against every required key. Recheck coverage at
-        commit. Create the replacement, publish its recovery entries and
-        revoke the old root in one operation. An incomplete replacement leaves
-        the old root active.
-    law rotate (Access): After bootstrap only a cluster administrator acting
-        in person may replace the root, including after loss of the code. An
-        agent session cannot rotate it.
-}
-"####,
-        holds: &["WrapKey", "RootKey.SmkRecovery"],
-    },
-    Type {
-        name: "RootKey.SmkRecovery",
+        name: "RootSignerAnswer",
         entity: None,
         linked: false,
         split: false,
-        text: r####"enum RootKey.SmkRecovery { Symmetric=1, Asymmetric=2 }
+        text: r####"// One signer of the root answers a challenge.
+type RootSignerAnswer {
+    signer_id@1: u32
+    signature@2: [64]u8
+    // The control checkpoint the signer starts from in place of genesis.
+    checkpoint@3: ?CheckpointPin
+}
 "####,
-        holds: &[],
+        holds: &["CheckpointPin"],
     },
     Type {
-        name: "RootProof",
+        name: "RootSigning",
         entity: None,
         linked: false,
         split: false,
-        text: r####"// Evidence of root authority bound to this cluster, operation, request
-// and fresh exchange. The recovery code and private key stay on the
-// customer's device. The proof mechanism is still under review.
-type RootProof {
-    root_key_id@1: u64
-    proof@2: bytes
+        text: r####"// The signers of the root and how many of them authorise a decision.
+type RootSigning {
+    signers@1: []u32
+    threshold@2: u64
+    law reachable (Value)
+    law distinct_signers (Value)
 }
 "####,
         holds: &[],
     },
     Type {
-        name: "RootReplacement",
+        name: "Routing",
         entity: None,
         linked: false,
         split: false,
-        text: r####"// The customer derives the replacement key pair locally and chooses the
-// new root's SMK recovery strategy independently of the previous root.
-type RootReplacement {
-    kdf_salt@1: bytes
-    recovery_public_key@2: WrapKey
-    smk_recovery@3: RootKey.SmkRecovery
+        text: r####"type Routing {
+    public@1: ?Routing.ExternalPublic
+    member@2: ?Routing.ExternalMember
 }
 "####,
-        holds: &["WrapKey", "RootKey.SmkRecovery"],
+        holds: &["Routing.ExternalPublic", "Routing.ExternalMember"],
     },
     Type {
-        name: "RootSlotRequest",
+        name: "Routing.ExternalMember",
         entity: None,
         linked: false,
         split: false,
-        text: r####"// For a symmetric replacement the customer opens the current recovery
-// copies locally and returns one SymmetricWrap per slot in the same order.
-// Each new wrap binds the replacement root, cluster, purpose and version.
-// If the old code is lost, the customer needs independent access to every
-// required key from its surviving holder. The recovery code and plaintext
-// SMKs stay out of this exchange.
-type RootSlotRequest {
-    current@1: RootKey
-    replacement@2: RootKey
-    slots@3: []SecretKeyslot
-    law recovery_only (Value)
+        text: r####"type Routing.ExternalMember {
+    endpoints@1: []string
 }
 "####,
-        holds: &["RootKey", "SecretKeyslot"],
+        holds: &[],
+    },
+    Type {
+        name: "Routing.ExternalPublic",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type Routing.ExternalPublic {
+    endpoints@1: []PublicEndpoint
+}
+"####,
+        holds: &["PublicEndpoint"],
     },
     Type {
         name: "RuleRejection",
@@ -6337,7 +7674,7 @@ type RuleRejection {
         entity: None,
         linked: false,
         split: false,
-        text: r####"enum RuleRejection.OperationRule { NotWritable=1, BuiltinStated=2, VolumeIdStated=3, Unchanged=4, AssetContentNotStored=5, NodeFieldsFixed=6, NodeStatusChange=7, DeploymentNotStopped=8, NodeInviteForm=9, NodeHasDeployments=10, NodeRelease=11, AgentSessionInviteForm=12, MoveShape=13, MoveSameSpace=14, MoveReferrersDiffer=15, MoveMutationsDiffer=16, MoveToSystemSecret=17, MoveNotStopped=18, MoveReferrerPinsOldVersion=19, MoveNamedBySettings=20, MoveContentNotLocal=21, MoveOfSystemSecret=22, SettingsLargeAssetsNotLocal=23, SecretsLocked=24, SettingsWebCertificate=25, SettingsListeners=26, StatusVersionsNotInOrder=27, AcmeFailureShape=28, AcmeFailureChangesMore=29, AcmeReportShape=30, AcmeReportChangesMore=31, AcmeReportRetryTooLate=32, AcmeCertificateShape=33, AcmeCertificateChangesMore=34, AcmeCertificateInvalid=35, NodeEnrollmentShape=36, NodeEnrollmentForm=37, NodeEnrollmentInviteClosed=38, NodeEnrollmentUnderlayFamily=39, SecretValueShape=40, SecretPlacementShape=41, ViewedUpdatesShape=42, ViewedUpdateChangesMore=43, ViewedUpdateForm=44, AgentSessionRequestExpired=45, UserApprovalShape=46, UserApprovalChangesMore=47, NodeReportShape=48, NodeReportChangesMore=49, NodeReportForm=50, NodeReportUnderlayFamily=51, NodeStatusShape=52, NodeStatusForm=53, InstanceSessionShape=54, InstanceSessionAccount=55, AgentSessionRequestShape=56, AgentSessionRequestForm=57, AgentSessionRequestInviteClosed=58, AgentSessionRequestPending=59 }
+        text: r####"enum RuleRejection.OperationRule { NotWritable=1, BuiltinStated=2, VolumeIdStated=3, Unchanged=4, AssetContentNotStored=5, NodeFieldsFixed=6, NodeStatusChange=7, DeploymentNotStopped=8, NodeInviteForm=9, NodeHasDeployments=10, NodeRelease=11, AgentSessionInviteForm=12, MoveShape=13, MoveSameSpace=14, MoveReferrersDiffer=15, MoveMutationsDiffer=16, MoveToSystemSecret=17, MoveNotStopped=18, MoveReferrerPinsOldVersion=19, MoveNamedBySettings=20, MoveContentNotLocal=21, MoveOfSystemSecret=22, SettingsLargeAssetsNotLocal=23, SecretsLocked=24, SettingsWebCertificate=25, SettingsListeners=26, StatusVersionsNotInOrder=27, AcmeFailureShape=28, AcmeFailureChangesMore=29, AcmeReportShape=30, AcmeReportChangesMore=31, AcmeReportRetryTooLate=32, AcmeCertificateShape=33, AcmeCertificateChangesMore=34, AcmeCertificateInvalid=35, NodeEnrollmentShape=36, NodeEnrollmentForm=37, NodeEnrollmentInviteClosed=38, NodeEnrollmentUnderlayFamily=39, SecretValueShape=40, ViewedUpdatesShape=42, ViewedUpdateChangesMore=43, ViewedUpdateForm=44, AgentSessionRequestExpired=45, UserApprovalShape=46, UserApprovalChangesMore=47, NodeReportShape=48, NodeReportChangesMore=49, NodeReportForm=50, NodeReportUnderlayFamily=51, NodeStatusShape=52, InstanceSessionShape=54, InstanceSessionAccount=55, AgentSessionRequestShape=56, AgentSessionRequestForm=57, AgentSessionRequestInviteClosed=58, AgentSessionRequestPending=59 }
 "####,
         holds: &[],
     },
@@ -6372,64 +7709,75 @@ type S3Target {
         holds: &["StringSetting", "SecretRef"],
     },
     Type {
+        name: "SealedCopy",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"// One copy of key material for one wrapping recipient. The sender
+// encapsulates to the public key and encrypts the material with the shared
+// secret. Authenticate the cluster, the recipient and its version, the
+// key it holds and the additional context that the enclosing record
+// states.
+type SealedCopy {
+    encapsulation@1: bytes
+    nonce@2: bytes
+    ciphertext@3: bytes
+}
+"####,
+        holds: &[],
+    },
+    Type {
         name: "Secret",
         entity: Some(4),
         linked: true,
         split: true,
-        text: r####"// A secret with no space is a system secret. Administrators can use system
-// credentials in cluster settings. The platform manages system
-// secrets whose key begins with "internal.". In a space the same prefix
-// has no special meaning.
-//
-// The primary holds the cluster CA, its own certificate and key, and the
-// workload CA. An issued ACME attempt pins the exact version of its
-// internal certificate secret. Only nodes publishing that hostname receive
-// the certificate and key.
+        text: r####"// A space secret belongs to that space. A system secret has an immutable
+// purpose. Only certificates issued for ingress have a hostname.
+// A pin identifies one value independently of its current filename.
+// Every value is encrypted with a fresh data key. The writer wraps that key
+// to the public key of the scope, and the leader adds the guard seal before
+// it records the write. No request carries a value in plain text.
 type Secret {
     id@1: u64
-    key@2: string
     // absent: a system secret
     space_id@3: ?u64
     // Every stored version has a seal. Write requests and viewer records
-    // omit it.
-    sealed@4: ?oneof { PrimarySealed@1: Secret.PrimarySealed | CustodialSealed@2: Secret.CustodialSealed }  [redacted partition]
-    // Only primary credentials carry plaintext on the wire. A space write
-    // supplies separate encrypted parts. Viewer records omit all content.
-    value@5: ?bytes  [redacted partition]
-    directory_id@6: ?u64
-    law system_secret_has_no_directory (Value)
+    // omit it. A write supplies the encrypted parts beside the entity.
+    sealed@4: ?Secret.CustodialSealed  [redacted partition]
+    purpose@7: ?SystemSecretPurpose
+    ingress_hostname@8: ?string
+    law owner (Value): Exactly one of space_id and purpose is present. Only
+        IngressCertificate carries a hostname, which it must supply. At most
+        one live secret occupies each workload CA slot or ingress hostname.
     law fixed_after_creation (Instance)
-    law secret_sibling_key (Entity)
-    law directory_in_space (Global)
     law delete_needs_unused (Global): A Secret cannot be deleted while a
-        Deployment version in use or a current Ingress pins it, the
-        SystemConfig names it, or an AcmeIssuanceAttempt names it as its
-        certificate.
-    law protection (Global): A stored space secret uses CustodialSealed for
-        its space. An issued ingress private key uses CustodialSealed for the
-        system scope. Other system secrets use PrimarySealed.
+        Deployment version in use or a current Ingress pins it, SystemConfig
+        or a current Source names it, or an AcmeIssuanceAttempt names it as
+        its certificate.
+    law protection (Global): A stored secret is sealed to a key of its scope:
+        a space secret to its space, an issued ingress private key to the
+        ingress scope and every other system secret to the leader scope.
     law key_epoch (Global): For each new custodial value the writer generates
-        a fresh DEK and wraps it using the highest epoch for the secret's
-        space_id. That epoch must be Established. A Pending epoch blocks new
-        values even if an earlier key is available. A rename or directory
-        change that retains the value preserves the entire seal, including
-        key_id, even after rotation.
+        a fresh DEK and wraps it using the highest epoch of the scope of the
+        secret. That epoch must be Established. A Pending epoch blocks new
+        values even if an earlier key is available.
     law permissions (Access): For secrets in a space, viewing requires
         secret.view, creation requires secret.write, updating requires
         secret.view and secret.write, and deletion requires secret.view and
         secret.delete.
-    law internal_access (Access): The primary manages internal secrets. An
-        ACME initiator may write only the certificate secret of its own
-        attempt. No session or link may create, change, reveal or delete one.
+    law internal_access (Access): The leader manages internal secrets. An ACME
+        initiator may write only the certificate secret of its own attempt. No
+        session or link may create, change, reveal or delete one.
         SystemConfig, Deployment and Ingress may never pin one.
     law system (Access): Viewing the metadata of any system secret requires
         cluster.view. Creating an administrator-managed system secret requires
         cluster.configure. Updating or deleting it requires cluster.view and
-        cluster.configure. Only SystemConfig may pin it. No Deployment or
-        Ingress may pin a system secret.
+        cluster.configure. A cluster Source may pin only a SourceCredential.
+        SystemConfig may pin only Administrator secrets for system
+        credentials. No Deployment or Ingress may pin a system secret.
 }
 "####,
-        holds: &["Secret.PrimarySealed", "Secret.CustodialSealed"],
+        holds: &["Secret.CustodialSealed", "SystemSecretPurpose"],
     },
     Type {
         name: "Secret.CustodialSealed",
@@ -6443,19 +7791,20 @@ type Secret {
     encrypted_value@2: bytes
     // SHA-256 of the canonical DataKeyWrap, including the writer's proof.
     wrap_hash@3: [32]u8
-    // The keeper encrypts that same DataKeyWrap with its own key.
-    sealed_dek_wrap@4: Secret.CustodialSealed.KeeperSeal
+    // The secret guard encrypts the DataKeyWrap under a separate
+    // symmetric key. Opening this seal yields the wrapped DEK.
+    sealed_dek_wrap@4: Secret.CustodialSealed.GuardSeal
 }
 "####,
-        holds: &["Secret.CustodialSealed.KeeperSeal"],
+        holds: &["Secret.CustodialSealed.GuardSeal"],
     },
     Type {
-        name: "Secret.CustodialSealed.KeeperSeal",
+        name: "Secret.CustodialSealed.GuardSeal",
         entity: None,
         linked: false,
         split: false,
-        text: r####"type Secret.CustodialSealed.KeeperSeal {
-    keeper_key_version@1: u32
+        text: r####"type Secret.CustodialSealed.GuardSeal {
+    guard_key_version@1: u32
     ciphertext@2: bytes
     nonce@3: bytes
 }
@@ -6463,94 +7812,42 @@ type Secret {
         holds: &[],
     },
     Type {
-        name: "Secret.PrimarySealed",
-        entity: None,
-        linked: false,
-        split: false,
-        text: r####"type Secret.PrimarySealed {
-    master_key_version@1: u32
-    // The primary encrypts the credential directly with its master key.
-    ciphertext@2: bytes
-    nonce@3: bytes
-}
-"####,
-        holds: &[],
-    },
-    Type {
-        name: "SecretKeyslot",
-        entity: Some(20),
+        name: "SecretPlacement",
+        entity: Some(63),
         linked: true,
         split: true,
-        text: r####"// One encrypted copy of a symmetric key for one recipient. Versions
-// advance independently per purpose. The highest version is current.
-// Every primary hosts the keeper. For each purpose and retained version
-// each provisioned replica has its own machine slot. All replicas share
-// one recovery slot per root. A new standby acquires its copies privately.
-type SecretKeyslot {
-    id@1: u64
-    purpose@2: SecretKeyslot.KeyPurpose
-    key_version@3: u32
-    recipient@4: oneof { Machine@1: SecretKeyslot.Machine | Recovery@2: SecretKeyslot.Recovery }
-    law never_updated (Instance)
-    law machine_slot (Entity)
-    law recovery_slot (Entity)
-    law same_key (Global): All slots for one purpose and version wrap the same
-        key. Authenticate cluster, recipient, purpose and version. A new
-        version uses fresh material and a higher number. No slot holds a
-        custodial share or seed.
-    law machine_holder (Global): Only the current leader and standbys can hold
-        machine slots for either purpose. Remove a departing replica's slots
-        in the control change. Swapping leader and standby preserves their
-        slots.
-    law active_recipient (Global)
-    law retention (Global): Keep machine access and active-root recovery for
-        the current version of each purpose and all versions needed by
-        retained secrets. PrimarySealed.master_key_version selects
-        PrimaryMaster. KeeperSeal.keeper_key_version selects Keeper.
-    law recovery_strategy (Global)
+        text: r####"type SecretPlacement {
+    secret_id@1: u64
+    space_id@2: ?u64
+    key@3: string  [redacted partition]
+    directory_id@4: ?u64
+    law fixed_after_creation (Instance)
+    law secret_sibling_key (Entity)
+    law directory_in_space (Global)
+    law paired (Global): Every secret in a space and every system secret with
+        purpose Administrator or SourceCredential has exactly one placement in
+        its own scope. Internal secrets have none. System placements have no
+        directory. Create the placement immediately after creating or cloning
+        the resource, using its assigned ID. Delete it immediately before
+        deleting the resource. Placement changes leave content versions
+        unchanged.
+    law permissions (Access): The placement uses the access rules of its
+        Secret for each action.
 }
-"####,
-        holds: &[
-            "SecretKeyslot.KeyPurpose",
-            "SecretKeyslot.Machine",
-            "SecretKeyslot.Recovery",
-        ],
-    },
-    Type {
-        name: "SecretKeyslot.KeyPurpose",
-        entity: None,
-        linked: false,
-        split: false,
-        text: r####"enum SecretKeyslot.KeyPurpose { PrimaryMaster=1, Keeper=2 }
 "####,
         holds: &[],
     },
     Type {
-        name: "SecretKeyslot.Machine",
+        name: "SecretPlacementWrapper",
         entity: None,
         linked: false,
         split: false,
-        text: r####"type SecretKeyslot.Machine {
-    node_id@1: u64
-    // The node's local machine key protects this copy.
-    wrap@2: SymmetricWrap  [redacted partition]
+        text: r####"type SecretPlacementWrapper {
+    metadata@1: WriteMetadata
+    value@2: SecretPlacement
 }
 "####,
-        holds: &["SymmetricWrap"],
-    },
-    Type {
-        name: "SecretKeyslot.Recovery",
-        entity: None,
-        linked: false,
-        split: false,
-        text: r####"type SecretKeyslot.Recovery {
-    root_key_id@1: u64
-    // The root holder wraps with the purpose-specific derived
-    // key, or the key holder wraps to the root public key.
-    wrap@2: oneof { SymmetricWrap@1: SymmetricWrap | AsymmetricWrap@2: AsymmetricWrap }  [redacted partition]
-}
-"####,
-        holds: &["SymmetricWrap", "AsymmetricWrap"],
+        holds: &["WriteMetadata", "SecretPlacement"],
     },
     Type {
         name: "SecretRef",
@@ -6583,67 +7880,23 @@ type SecretKeyslot {
         linked: false,
         split: false,
         text: r####"type SecretWrite {
-    write@1: AuthoredWrite
-    parts@2: ?CustodialWriteParts
+    write@1: ProposedWrite
+    parts@2: CustodialWriteParts
 }
 "####,
-        holds: &["AuthoredWrite", "CustodialWriteParts"],
+        holds: &["ProposedWrite", "CustodialWriteParts"],
     },
     Type {
-        name: "SecretsStatus",
+        name: "ServiceAccountRef",
         entity: None,
         linked: false,
         split: false,
-        text: r####"type SecretsStatus {
-    unlocked@1: bool
-    root_key_configured@2: bool
-    root_key_rotation_due@3: bool
+        text: r####"// The two account types allocate IDs independently.
+type ServiceAccountRef {
+    account@1: oneof { SpaceServiceAccountId@1: u64 | ClusterServiceAccountId@2: u64 }
 }
 "####,
         holds: &[],
-    },
-    Type {
-        name: "ServiceAccount",
-        entity: Some(32),
-        linked: true,
-        split: false,
-        text: r####"// A service account is a principal that is no person: a workload acts on
-// the cluster as it. See docs/engineering/auth.md, Service accounts.
-//
-// - An account is in no space. Its permissions are held for the cluster.
-// - An account holds what the grants that select it give
-// (AuthzExactServiceAccounts). A grant for every user does
-// not select it.
-// - An account holds no credential. A deployment names the account it runs
-// as (ContainerSpec.service_account), and the node that runs an instance
-// of it creates a session for the instance (InstanceSession).
-// - An account that a deployment names, or that a grant selects, is not
-// deleted.
-type ServiceAccount {
-    id@1: u64
-    name@2: string
-    law service_account_name (Entity)
-    law delete_needs_unused (Global): A ServiceAccount cannot be deleted while
-        a Deployment runs as it, or an AuthzGrant or an AuthzGrantTemplate
-        names it.
-    law permissions (Access): Viewing a ServiceAccount requires
-        service_account.view. Creating one requires service_account.manage.
-        Updating or deleting one requires both.
-}
-"####,
-        holds: &[],
-    },
-    Type {
-        name: "ServiceAccountWrapper",
-        entity: None,
-        linked: false,
-        split: false,
-        text: r####"type ServiceAccountWrapper {
-    metadata@1: WriteMetadata
-    value@2: ServiceAccount
-}
-"####,
-        holds: &["WriteMetadata", "ServiceAccount"],
     },
     Type {
         name: "SessionInfo",
@@ -6654,18 +7907,23 @@ type ServiceAccount {
     kind@1: SessionInfo.SessionKind
     session_id@2: u64
     expires_at@3: i64
-    // User for User and Agent sessions, service account for Instance.
+    // User for User and Agent sessions, space account for Instance and cluster account for ClusterInstance.
     principal_id@4: u64
+    // Use the cluster ID and the observed block for session releases.
+    // Advance the observation as newer blocks arrive.
+    cluster@5: [32]u8
+    write_trust@6: VerificationPolicy.WriteTrust
+    observed_block@7: u64
 }
 "####,
-        holds: &["SessionInfo.SessionKind"],
+        holds: &["SessionInfo.SessionKind", "VerificationPolicy.WriteTrust"],
     },
     Type {
         name: "SessionInfo.SessionKind",
         entity: None,
         linked: false,
         split: false,
-        text: r####"enum SessionInfo.SessionKind { User=1, Agent=2, Instance=3 }
+        text: r####"enum SessionInfo.SessionKind { User=1, Agent=2, Instance=3, ClusterInstance=4 }
 "####,
         holds: &[],
     },
@@ -6683,6 +7941,21 @@ type SignedIn {
         holds: &["SessionInfo", "Credential"],
     },
     Type {
+        name: "SignedLinkCheck",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"// The copy key signs the digest of the redemption operation and registered key ID.
+// Possession must be checked before returning the recovery target.
+type SignedLinkCheck {
+    operation_id@1: u32
+    proof@2: [64]u8
+    key_id@3: u64
+}
+"####,
+        holds: &[],
+    },
+    Type {
         name: "SigningContext",
         entity: None,
         linked: false,
@@ -6691,7 +7964,7 @@ type SignedIn {
 // authenticated owner receives this context. Signing keys are public.
 type SigningContext {
     tenant@1: [32]u8
-    nonce@2: [32]u8
+    nonce@2: [16]u8
     relying_party_id@3: string
     credentials@4: []UserKey
     signing_keys@5: []UserSigningKey
@@ -6699,20 +7972,153 @@ type SigningContext {
     agent_keys@7: []AgentSigningKey
     // Only cluster administrators receive candidate public credentials.
     pending_keys@8: []UserKey
-    // The owner signs profile edits over the exact resulting body.
-    // Other account fields come from AccountView.
-    user_version@9: u32
-    invite@10: ?u64
     user_handle@11: bytes
-    write_trust@12: ControlPolicy.WriteTrust
+    write_trust@12: VerificationPolicy.WriteTrust
+    // Acceptance time of each signing_keys version, in the same order.
+    signing_key_times@13: []i64
+    // Acceptance time of each agent_keys version, in the same order.
+    agent_key_times@14: []i64
+    // Scope zero denotes cluster authorisation. Other IDs name visible spaces.
+    authorisation@15: []SigningContext.AuthorisationHead
+    anchor@16: AuthorisationAnchor
 }
 "####,
         holds: &[
             "UserKey",
             "UserSigningKey",
             "AgentSigningKey",
-            "ControlPolicy.WriteTrust",
+            "VerificationPolicy.WriteTrust",
+            "SigningContext.AuthorisationHead",
+            "AuthorisationAnchor",
         ],
+    },
+    Type {
+        name: "SigningContext.AuthorisationHead",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type SigningContext.AuthorisationHead {
+    scope@1: u64
+    seq@2: u64
+    history@3: [32]u8
+    state@4: [32]u8
+}
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "SigningKey",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type SigningKey {
+    scheme@1: SigningKey.SignatureScheme
+    public_key@2: bytes
+    law key_length (Value)
+    law uncompressed_point (Value): The first byte of public_key is 4.
+}
+"####,
+        holds: &["SigningKey.SignatureScheme"],
+    },
+    Type {
+        name: "SigningKey.SignatureScheme",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"enum SigningKey.SignatureScheme { Ed25519=1, EcdsaP256=2 }
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "Source",
+        entity: Some(61),
+        linked: true,
+        split: false,
+        text: r####"// One origin per source. Its owner controls publication and the
+// credential used to fetch from it. Deployments pin a definition.
+// Availability and credential selection follow the current version.
+type Source {
+    id@1: u64
+    name@2: string
+    space_id@3: ?u64
+    available_to@4: []u64
+    origin@5: oneof { SourceRepository@1: Source.SourceRepository | SourceImage@2: Source.SourceImage }
+    verification@6: oneof { PinnedInput@1: Source.PinnedInput | SignedInput@2: Source.SignedInput }
+    credential@7: ?SecretRef
+    law availability (Value): A local source has an empty available_to and
+        serves only its owning space. A cluster source serves exactly the
+        distinct spaces in available_to. An empty list shares it with none.
+    law scope_fixed (Instance)
+    law source_name (Entity)
+    law credential_scope (Global): A local source pins a secret of its own
+        space. A cluster source pins only a system secret with purpose
+        SourceCredential dedicated to this origin.
+    law dedicated_credential (Global): Two cluster sources pinning the same
+        credential secret must have the same origin. A credential may be
+        rotated without changing a deployment pin.
+    law deletion (Global): No live deployment or active assignment pins this
+        source and no grant or template names it.
+    law administration (Access): Use cluster_source for a cluster source and
+        space_source in the owning space otherwise. Creation requires manage.
+        Update and delete require view and manage. A consumer with source.use
+        in a space served by this source can also view the definition.
+    law credential_access (Access): Attaching a credential requires
+        secret.reveal in the owning space or cluster.configure for a system
+        credential. No source permission conveys secret.reveal.
+}
+"####,
+        holds: &[
+            "Source.SourceRepository",
+            "Source.SourceImage",
+            "Source.PinnedInput",
+            "Source.SignedInput",
+            "SecretRef",
+        ],
+    },
+    Type {
+        name: "Source.PinnedInput",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type Source.PinnedInput {
+}
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "Source.SignedInput",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type Source.SignedInput {
+    // Ed25519 public keys accepted for this origin.
+    signing_keys@1: [][32]u8
+    law keys_required (Value)
+}
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "Source.SourceImage",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type Source.SourceImage {
+    image@1: string
+}
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "Source.SourceRepository",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type Source.SourceRepository {
+    repo@1: string
+}
+"####,
+        holds: &[],
     },
     Type {
         name: "SourceCheck",
@@ -6721,9 +8127,11 @@ type SigningContext {
         split: false,
         text: r####"type SourceCheck {
     source@1: oneof { Repository@1: SourceCheck.Repository | Image@2: SourceCheck.Image }
+    space_id@2: u64
+    definition@3: SourceRef
 }
 "####,
-        holds: &["SourceCheck.Repository", "SourceCheck.Image"],
+        holds: &["SourceCheck.Repository", "SourceCheck.Image", "SourceRef"],
     },
     Type {
         name: "SourceCheck.Image",
@@ -6780,6 +8188,20 @@ type SigningContext {
         holds: &[],
     },
     Type {
+        name: "SourceRef",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type SourceRef {
+    source_id@1: u64
+    version@2: u32
+    law version_exists (Global): The referenced version is a retained source
+        definition.
+}
+"####,
+        holds: &[],
+    },
+    Type {
         name: "SourceVersions",
         entity: None,
         linked: false,
@@ -6818,13 +8240,26 @@ type SigningContext {
         holds: &["Version"],
     },
     Type {
+        name: "SourceWrapper",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type SourceWrapper {
+    metadata@1: WriteMetadata
+    value@2: Source
+}
+"####,
+        holds: &["WriteMetadata", "Source"],
+    },
+    Type {
         name: "Space",
         entity: Some(8),
         linked: true,
         split: false,
-        text: r####"// There is no space 0. What the cluster itself holds, the system secrets,
-// is in no space. Creation reserves the first pending CustodialKey
-// in the same block. An assigned custodian initiates its mint later.
+        text: r####"// There is no space 0. Cluster resources are in no space. Creation reserves the first pending CustodialKey
+// in the same block. An entitled custodian initiates its mint later. A
+// custody scope names the space by its number alone, so an entitlement of
+// the control state can name a space that is gone, and then covers nothing.
 type Space {
     id@1: u64
     name@2: string
@@ -6833,122 +8268,246 @@ type Space {
     law builtin_space_undeletable (Instance): The default space (1) cannot be
         deleted.
     law space_name (Entity)
-    law delete_needs_unused (Global): A Space cannot be deleted while a
-        Deployment, Secret, PlainValue, VaultDirectory, Asset or
-        AssetDirectory is in it, or while an address reference of a
-        Deployment, a NetworkPolicy, a NodeAccessPolicy, a SpaceDomainPolicy,
-        an AuthzGrant, an AuthzGrantTemplate or an explicit space list in a
-        CustodyAssignment names it.
-    law permissions (Access): Viewing a Space requires it to be visible.
-        Creating, updating or deleting one requires space.manage.
+    law delete_needs_unused (Global): Deletion requires the removal of local
+        grants, templates, service accounts, sources, deployments,
+        publications, network policies, files and directories. No
+        DomainAllocation, NodeAccessPolicy or cluster Source may still select
+        this space by ID. An external connectivity reference does not prevent
+        deletion.
+    law permissions (Access): A Space is visible to a viewer if and only if
+        the viewer holds space.manage, holds space_administration.recover as a
+        person or, after delegation and denies, holds at least one permission
+        on an entity in that space. A permission covering future entities
+        counts even when the space is empty. Visibility of the Space grants no
+        access to its contents. The space register belongs to the cluster.
+        Creating, updating or deleting a Space requires space.manage. The
+        first administrator is appointed by a separate SpaceGrant.
 }
 "####,
         holds: &[],
     },
     Type {
-        name: "SpaceDomainPolicy",
-        entity: Some(21),
+        name: "SpaceGrant",
+        entity: Some(57),
         linked: true,
         split: false,
-        text: r####"type SpaceDomainPolicy {
+        text: r####"type SpaceGrant {
+    id@1: u64
+    space_id@2: u64
+    name@3: ?string
+    disabled@4: bool
+    subjects@5: oneof { AuthzExactUsers@1: AuthzExactUsers | AuthzAllUsers@2: AuthzAllUsers | AuthzExactServiceAccounts@3: AuthzExactServiceAccounts | AuthzExactClusterServiceAccounts@4: AuthzExactClusterServiceAccounts }
+    terms@6: SpaceGrantTerms
+    law one_space (Instance)
+    law grant_name (Entity)
+    law scope (Global): A cluster account may be a subject in any space. Every
+        named space account and deployment belongs to the grant's space,
+        including targets in a template binding. Each named source is local or
+        cluster-owned. Adding an exact source target requires availability to
+        this space. Withdrawal leaves an existing binding inactive for that
+        source. Only a user may hold space_access.manage. A template must be
+        shared or belong to this space.
+    law write (Access): A user requires space_access.manage in this space to
+        create a grant and also space_access.view there to update or delete
+        one. The only exception is the appointment described by recovery.
+    law recovery (Access): A user acting in person with
+        space_administration.recover may create an enabled SpaceGrant for one
+        approved user, including themselves, binding the built-in space_admin
+        template without target restrictions. This grants no authority for
+        other mutations in the same write.
+    law view (Access): A subject views each grant selecting it. Other reads
+        require space_access.view in this space.
+}
+"####,
+        holds: &[
+            "AuthzExactUsers",
+            "AuthzAllUsers",
+            "AuthzExactServiceAccounts",
+            "AuthzExactClusterServiceAccounts",
+            "SpaceGrantTerms",
+        ],
+    },
+    Type {
+        name: "SpaceGrantTemplate",
+        entity: Some(59),
+        linked: true,
+        split: false,
+        text: r####"// A shared definition is cluster-managed. A local definition is
+// visible and bindable only in its own space. Only SpaceGrant binds
+// either form. The binding always supplies exactly one space.
+type SpaceGrantTemplate {
+    id@1: u64
+    space_id@2: ?u64
+    name@3: string
+    builtin@4: SpaceGrantTemplate.SpaceTemplateBuiltin
+    spec@5: SpaceRules
+    law builtin_reserved (Instance): Only bootstrap creates SpaceAdmin, the
+        shared space_admin template at ID 1. It grants a person
+        space_access.view and space_access.manage and all permissions of the
+        network_policy, service_account, space_source, source, secret,
+        plain_value and asset families plus deployment.view,
+        deployment.view_logs, deployment.write, deployment.delete and
+        deployment.manage_ingress in the binding space. None is delegated to
+        agents.
+    law fixed (Instance)
+    law builtin_read_only (Instance)
+    law builtin_undeletable (Instance)
+    law template_name (Entity)
+    law local_targets (Global): Shared templates have no exact target
+        selectors. A local template can name only local deployments, local
+        service accounts and local or cluster sources.
+    law retained (Global): No SpaceGrant binds this template.
+    law permissions (Access): Viewing requires the applicable access view
+        permission or a visible binding. A person with
+        space_administration.recover can also see the built-in SpaceAdmin
+        definition. Creation requires manage and an update or deletion
+        requires view and manage. Use cluster_access for shared definitions
+        and space_access in the owning space otherwise.
+}
+"####,
+        holds: &["SpaceGrantTemplate.SpaceTemplateBuiltin", "SpaceRules"],
+    },
+    Type {
+        name: "SpaceGrantTemplate.SpaceTemplateBuiltin",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"enum SpaceGrantTemplate.SpaceTemplateBuiltin { None=1, SpaceAdmin=2 }
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "SpaceGrantTemplateWrapper",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type SpaceGrantTemplateWrapper {
+    metadata@1: WriteMetadata
+    value@2: SpaceGrantTemplate
+}
+"####,
+        holds: &["WriteMetadata", "SpaceGrantTemplate"],
+    },
+    Type {
+        name: "SpaceGrantTerms",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type SpaceGrantTerms {
+    grant@1: oneof { SpaceRules@1: SpaceRules | SpaceTemplateBinding@2: SpaceTemplateBinding }
+}
+"####,
+        holds: &["SpaceRules", "SpaceTemplateBinding"],
+    },
+    Type {
+        name: "SpaceGrantWrapper",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type SpaceGrantWrapper {
+    metadata@1: WriteMetadata
+    value@2: SpaceGrant
+}
+"####,
+        holds: &["WriteMetadata", "SpaceGrant"],
+    },
+    Type {
+        name: "SpaceRule",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type SpaceRule {
+    effect@1: oneof { AuthzAllow@1: AuthzAllow | AuthzDeny@2: AuthzDeny }
+    kind@2: oneof { AuthzDeploymentRule@1: AuthzDeploymentRule | AuthzSecretRule@2: AuthzSecretRule | AuthzPlainValueRule@3: AuthzPlainValueRule | AuthzAssetRule@4: AuthzAssetRule | AuthzNetworkPolicyRule@5: AuthzNetworkPolicyRule | AuthzServiceAccountRule@6: AuthzServiceAccountRule | AuthzCustodyRule@14: AuthzCustodyRule | AuthzSpaceAccessRule@15: AuthzSpaceAccessRule | AuthzSpaceSourceRule@18: AuthzSpaceSourceRule | AuthzSourceRule@19: AuthzSourceRule }
+    law permissions_stated_once (Value): Each rule lists one or more distinct
+        permissions.
+    law administration (Value)
+}
+"####,
+        holds: &[
+            "AuthzAllow",
+            "AuthzDeny",
+            "AuthzDeploymentRule",
+            "AuthzSecretRule",
+            "AuthzPlainValueRule",
+            "AuthzAssetRule",
+            "AuthzNetworkPolicyRule",
+            "AuthzServiceAccountRule",
+            "AuthzCustodyRule",
+            "AuthzSpaceAccessRule",
+            "AuthzSpaceSourceRule",
+            "AuthzSourceRule",
+        ],
+    },
+    Type {
+        name: "SpaceRules",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type SpaceRules {
+    rules@1: []SpaceRule
+    law rules_not_empty (Value)
+}
+"####,
+        holds: &["SpaceRule"],
+    },
+    Type {
+        name: "SpaceServiceAccount",
+        entity: Some(32),
+        linked: true,
+        split: false,
+        text: r####"// An instance acts as the account named by its pinned deployment
+// version. The account has no independent credential.
+type SpaceServiceAccount {
     id@1: u64
     name@2: string
-    disabled@3: bool
-    rule@4: SpaceDomainPolicy.SpaceDomainRule
-    law domain_policy_name (Entity)
-    law permissions (Access): Viewing a SpaceDomainPolicy requires
-        space_domain_policy.view. Creating one requires
-        space_domain_policy.manage. Updating or deleting one requires both.
-}
-"####,
-        holds: &["SpaceDomainPolicy.SpaceDomainRule"],
-    },
-    Type {
-        name: "SpaceDomainPolicy.SpaceDomainRule",
-        entity: None,
-        linked: false,
-        split: false,
-        text: r####"type SpaceDomainPolicy.SpaceDomainRule {
-    effect@1: SpaceDomainPolicy.SpaceDomainRule.SpaceDomainEffect
-    selector@2: SpaceDomainPolicy.SpaceDomainRule.SpaceDomainSelector
-}
-"####,
-        holds: &[
-            "SpaceDomainPolicy.SpaceDomainRule.SpaceDomainEffect",
-            "SpaceDomainPolicy.SpaceDomainRule.SpaceDomainSelector",
-        ],
-    },
-    Type {
-        name: "SpaceDomainPolicy.SpaceDomainRule.SpaceDomainEffect",
-        entity: None,
-        linked: false,
-        split: false,
-        text: r####"enum SpaceDomainPolicy.SpaceDomainRule.SpaceDomainEffect { Allow=1, Deny=2 }
-"####,
-        holds: &[],
-    },
-    Type {
-        name: "SpaceDomainPolicy.SpaceDomainRule.SpaceDomainSelector",
-        entity: None,
-        linked: false,
-        split: false,
-        text: r####"type SpaceDomainPolicy.SpaceDomainRule.SpaceDomainSelector {
-    spaces@1: oneof { AuthzSpaceValues@1: AuthzSpaceValues | AuthzAllSpaces@2: AuthzAllSpaces }
-    domains@2: oneof { ExactDomains@1: SpaceDomainPolicy.SpaceDomainRule.SpaceDomainSelector.ExactDomains | AllDomains@2: SpaceDomainPolicy.SpaceDomainRule.SpaceDomainSelector.AllDomains }
-    law spaces_max_256_values (Value): The list of spaces holds no more than
-        256 values.
-    law spaces_sorted_unique (Value): The list of spaces is in ascending order
-        and holds no value twice.
-}
-"####,
-        holds: &[
-            "AuthzSpaceValues",
-            "AuthzAllSpaces",
-            "SpaceDomainPolicy.SpaceDomainRule.SpaceDomainSelector.ExactDomains",
-            "SpaceDomainPolicy.SpaceDomainRule.SpaceDomainSelector.AllDomains",
-        ],
-    },
-    Type {
-        name: "SpaceDomainPolicy.SpaceDomainRule.SpaceDomainSelector.AllDomains",
-        entity: None,
-        linked: false,
-        split: false,
-        text: r####"type SpaceDomainPolicy.SpaceDomainRule.SpaceDomainSelector.AllDomains {
-    // Every domain but these.
-    excluding@1: []string
-    law max_256_values (Value)
-    law sorted_unique (Value): excluding is in ascending order and holds no
-        value twice.
+    space_id@3: u64
+    law fixed_space (Instance)
+    law service_account_name (Entity)
+    law delete_needs_unused (Global): No Deployment in use, SpaceGrant or
+        local SpaceGrantTemplate names the account. Historical sessions do not
+        prevent deletion.
+    law permissions (Access): Viewing requires service_account.view. Creating
+        requires service_account.manage. Updating or deleting requires both in
+        the owning space. An account holds view and run_as on itself.
 }
 "####,
         holds: &[],
     },
     Type {
-        name: "SpaceDomainPolicy.SpaceDomainRule.SpaceDomainSelector.ExactDomains",
+        name: "SpaceServiceAccountWrapper",
         entity: None,
         linked: false,
         split: false,
-        text: r####"type SpaceDomainPolicy.SpaceDomainRule.SpaceDomainSelector.ExactDomains {
-    domains@1: []string
-    law not_empty (Value)
-    law max_256_values (Value)
-    law sorted_unique (Value): domains is in ascending order and holds no
-        value twice.
-}
-"####,
-        holds: &[],
-    },
-    Type {
-        name: "SpaceDomainPolicyWrapper",
-        entity: None,
-        linked: false,
-        split: false,
-        text: r####"type SpaceDomainPolicyWrapper {
+        text: r####"type SpaceServiceAccountWrapper {
     metadata@1: WriteMetadata
-    value@2: SpaceDomainPolicy
+    value@2: SpaceServiceAccount
 }
 "####,
-        holds: &["WriteMetadata", "SpaceDomainPolicy"],
+        holds: &["WriteMetadata", "SpaceServiceAccount"],
+    },
+    Type {
+        name: "SpaceTemplateBinding",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"// Optional target lists narrow the corresponding family of a reusable
+// template to resources chosen in this binding's space.
+type SpaceTemplateBinding {
+    template_id@1: u64
+    deployments@2: ?AuthzDeploymentValues
+    service_accounts@3: ?AuthzServiceAccountValues
+    sources@4: ?AuthzSourceValues
+    law applicable_targets (Global): A target list is permitted only for a
+        family present in the template. Intersect it with each rule's targets
+        in that family. An empty intersection covers nothing.
+}
+"####,
+        holds: &[
+            "AuthzDeploymentValues",
+            "AuthzServiceAccountValues",
+            "AuthzSourceValues",
+        ],
     },
     Type {
         name: "SpaceWrapper",
@@ -6975,6 +8534,20 @@ type Stale {
         holds: &[],
     },
     Type {
+        name: "StandbyAssignment",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type StandbyAssignment {
+    id@1: u32
+    principal_id@2: u32
+    law fixed_principal (Instance)
+    law one_per_principal (Entity)
+}
+"####,
+        holds: &[],
+    },
+    Type {
         name: "StoredContent",
         entity: None,
         linked: false,
@@ -6989,75 +8562,18 @@ type Stale {
         holds: &[],
     },
     Type {
-        name: "StreamBlock.WriteEvent.Mutation",
-        entity: None,
-        linked: false,
-        split: false,
-        text: r####"type StreamBlock.WriteEvent.Mutation {
-    header@1: StreamBlock.WriteEvent.Mutation.MutationHeader
-    // Native entity encoding, absent on delete. See StoredMutationBody.
-    body@2: StreamBlock.WriteEvent.Mutation.MutationBody
-    law payload_of_a_change (Value)
-}
-"####,
-        holds: &[
-            "StreamBlock.WriteEvent.Mutation.MutationHeader",
-            "StreamBlock.WriteEvent.Mutation.MutationBody",
-        ],
-    },
-    Type {
-        name: "StreamBlock.WriteEvent.Mutation.MutationBody",
-        entity: None,
-        linked: false,
-        split: false,
-        text: r####"type StreamBlock.WriteEvent.Mutation.MutationBody {
-    payload@1: ?bytes
-}
-"####,
-        holds: &[],
-    },
-    Type {
-        name: "StreamBlock.WriteEvent.Mutation.MutationHeader",
-        entity: None,
-        linked: false,
-        split: false,
-        text: r####"type StreamBlock.WriteEvent.Mutation.MutationHeader {
-    // Global entity tag.
-    entity_type@1: u32
-    kind@2: StreamBlock.WriteEvent.Mutation.MutationHeader.MutationKind
-    entity_id@3: u64
-    // Create and Clone start at 1. Update and Delete add 1.
-    version@4: u32
-    source_id@5: u64
-    law fields_of_a_kind (Value)
-}
-"####,
-        holds: &["StreamBlock.WriteEvent.Mutation.MutationHeader.MutationKind"],
-    },
-    Type {
-        name: "StreamBlock.WriteEvent.Mutation.MutationHeader.MutationKind",
-        entity: None,
-        linked: false,
-        split: false,
-        text: r####"enum StreamBlock.WriteEvent.Mutation.MutationHeader.MutationKind { Create=1, Update=2, Delete=3, Clone=4 }
-"####,
-        holds: &[],
-    },
-    Type {
         name: "StreamHead",
         entity: None,
         linked: false,
         split: false,
-        text: r####"// An absent stream keeps its previous head. H denotes
-// SHA-256 over concatenated inputs. Encode records in canonical tag order.
-// M = H(H(mutation header), accepted body commitment)
-// E = H(H(event header), M..., H(signature bytes or empty))
-// hash = H(previous hash, stream tag, block_seq, time, E...)
-// Hash the stream tag as big-endian u32 (core 3, reported 4) and epoch,
-// block sequence and time as big-endian 64-bit integers.
+        text: r####"// A branch head commits to its ordered history and its materialised state.
+// For the branch tag (core 3 or reported 4), select writes affecting it.
+// Each selected write contributes its global position and the hash of
+// the entire event, including the other partition in a mixed write.
+// The history hash covers the previous hash, branch tag, block number,
+// time and ordered contributions. See §8 of the protocol for the bytes.
+// An untouched branch keeps its previous head.
 type StreamHead {
-    // Advances once per event in this stream.
-    write_seq@1: u64
     hash@2: [32]u8
     // Commits to retained versions, write metadata, next IDs and prune
     // counts. Projections have no separate root.
@@ -7078,17 +8594,29 @@ type StreamHead {
         holds: &["PlainValueRef"],
     },
     Type {
-        name: "SymmetricWrap",
+        name: "SuggestedGrant",
         entity: None,
         linked: false,
         split: false,
-        text: r####"// The recipient and key purpose determine the symmetric wrapping key.
-type SymmetricWrap {
-    nonce@1: bytes
-    ciphertext@2: bytes
+        text: r####"// Invitations suggest terms only. Every eventual grant is a separate
+// create for the approved user, checked at the time of approval.
+type SuggestedGrant {
+    suggestion@1: oneof { ClusterGrantTerms@1: ClusterGrantTerms | SuggestedSpaceGrant@2: SuggestedGrant.SuggestedSpaceGrant }
 }
 "####,
-        holds: &[],
+        holds: &["ClusterGrantTerms", "SuggestedGrant.SuggestedSpaceGrant"],
+    },
+    Type {
+        name: "SuggestedGrant.SuggestedSpaceGrant",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type SuggestedGrant.SuggestedSpaceGrant {
+    space_id@1: u64
+    terms@2: SpaceGrantTerms
+}
+"####,
+        holds: &["SpaceGrantTerms"],
     },
     Type {
         name: "SystemConfig",
@@ -7096,10 +8624,12 @@ type SymmetricWrap {
         linked: true,
         split: true,
         text: r####"type SystemConfig {
+    // Always 1. The singleton needs no key. The field stays so that the
+    // stored bytes of a SystemConfig do not change.
     id@1: u8
     settings@2: SystemConfig.ClusterSettings
     network_ula_prefix@3: [6]u8
-    // Selected at genesis for every space and the system scope.
+    // Selected at genesis for every scope.
     custody_suite@4: CustodySuite
     law listeners_disjoint (Value): The public and cluster listeners may use
         the same port only if their address sets are disjoint. AnyAddress
@@ -7111,9 +8641,9 @@ type SymmetricWrap {
     law fixed_after_creation (Instance)
     law host_kind_fixed (Instance): An update cannot change settings.host from
         one alternative to the other.
-    law primary_credentials (Global): SystemConfig may pin only administrator-
-        managed system secrets. A primary must be able to open them without a
-        release through a custodian.
+    law system_credentials (Global): SystemConfig may pin only system secrets
+        with purpose Administrator. They are sealed to the leader scope, which
+        the leader opens itself.
     law permissions (Access): Viewing SystemConfig requires cluster.view. A
         client update requires cluster.view and cluster.configure. This
         includes changing retention on a SelfHosted cluster.
@@ -7132,7 +8662,6 @@ type SymmetricWrap {
         linked: false,
         split: false,
         text: r####"type SystemConfig.ClusterSettings {
-    repo@1: SystemConfig.ClusterSettings.RepoSettings
     // Where asset content is stored. An AssetContent states the version
     // of the settings that locates its copy.
     assets@2: oneof { HostStore@1: HostStore | S3Target@2: S3Target }  [redacted partition]
@@ -7150,10 +8679,10 @@ type SymmetricWrap {
     // The effective policy for both hosting modes. Changing it affects
     // eligibility at the next System.Prune. See materialised/retention.dm.
     retention@6: RetentionPolicy
+    discovery@7: ?Discovery
 }
 "####,
         holds: &[
-            "SystemConfig.ClusterSettings.RepoSettings",
             "HostStore",
             "S3Target",
             "SystemConfig.ClusterSettings.AuthSettings",
@@ -7162,6 +8691,7 @@ type SymmetricWrap {
             "SystemConfig.ClusterSettings.ManagedHost",
             "SystemConfig.ClusterSettings.SelfHosted",
             "RetentionPolicy",
+            "Discovery",
         ],
     },
     Type {
@@ -7193,12 +8723,14 @@ type SymmetricWrap {
         linked: false,
         split: false,
         text: r####"type SystemConfig.ClusterSettings.AuthSettings {
-    // on: a user signs in with a passkey alone, and an invite or a
-    // recovery sets one
-    require_passkey@1: BoolSetting
+    // Canonical browser origin, independent of proxy and listener
+    // addresses. Its DNS hostname is the passkey relying party ID.
+    // A change requires a permanent signing key in both modes
+    // and revokes every live passkey. Absent disables passkeys.
+    public_origin@2: ?string
 }
 "####,
-        holds: &["BoolSetting"],
+        holds: &[],
     },
     Type {
         name: "SystemConfig.ClusterSettings.ManagedHost",
@@ -7209,17 +8741,6 @@ type SymmetricWrap {
 }
 "####,
         holds: &[],
-    },
-    Type {
-        name: "SystemConfig.ClusterSettings.RepoSettings",
-        entity: None,
-        linked: false,
-        split: false,
-        text: r####"type SystemConfig.ClusterSettings.RepoSettings {
-    github_token@1: ?SecretRef
-}
-"####,
-        holds: &["SecretRef"],
     },
     Type {
         name: "SystemConfig.ClusterSettings.SelfHosted",
@@ -7296,9 +8817,7 @@ type SymmetricWrap {
         split: false,
         text: r####"type SystemConfig.ClusterSettings.SelfHosted.PublicListener {
     listen@1: ListenAddress
-    // The names by which clients reach the cluster: the
-    // names of the certificate of LocalCa and of Acme, and
-    // the origins of passkeys.
+    // Names on the LocalCa or Acme certificate.
     hostnames@2: StringSetting
     // PlainHttp: no TLS, for a local or an evaluation install;
     // passkeys use localhost. LocalCa: a certificate issued
@@ -7372,6 +8891,15 @@ type SymmetricWrap {
         holds: &["WriteMetadata", "SystemConfig"],
     },
     Type {
+        name: "SystemSecretPurpose",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"enum SystemSecretPurpose { Administrator=1, SourceCredential=2, WorkloadCaCertificate=3, WorkloadCaKey=4, IngressCertificate=5 }
+"####,
+        holds: &[],
+    },
+    Type {
         name: "TimeRange",
         entity: None,
         linked: false,
@@ -7382,6 +8910,22 @@ type SymmetricWrap {
 }
 "####,
         holds: &[],
+    },
+    Type {
+        name: "TransferRequest",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"// A donor receives the signed request and the attempt binding, never
+// the offset of the receiver.
+type TransferRequest {
+    custody@1: CustodyKeyContext
+    source@2: CustodySource
+    request@3: KeyRequest
+    join_id@4: [32]u8
+}
+"####,
+        holds: &["CustodyKeyContext", "CustodySource", "KeyRequest"],
     },
     Type {
         name: "TransferTicket",
@@ -7405,16 +8949,14 @@ type TransferTicket {
 // Only Active users can sign in, use sessions or manage their account.
 // UnapprovedLocked and RecoveringLocked users have no access until a cluster
 // admin approves them. Recovery preserves grants and ends existing sessions.
-// A rejected user releases its name and email. No user is deleted.
+// Every user has a UserProfile keyed by the same ID. Rejecting a user
+// releases the profile's name and email. Both records remain in history.
 // See docs/engineering/auth.md.
 // A passkey of the user is a UserKey record. This record holds the
 // WebAuthn user handle, which every passkey of the user is registered under.
 type User {
     id@1: u64
-    name@2: ?string  [redacted partition]
     web_authn_id@3: bytes  [redacted partition]
-    email@4: ?string  [redacted partition]
-    password_hash@5: ?string  [redacted partition]
     status@6: User.UserStatus
     // the invite the user followed
     invite@7: ?u64
@@ -7424,15 +8966,12 @@ type User {
     law rejected_from_unapproved (Instance)
     law rejected_is_final (Instance)
     law never_deleted (Instance)
-    law user_name (Entity)
-    law user_email (Entity)
-    law rename (Access): Only the user (themselves and not their agent)
-        renames a User, and not while the user is Rejected. Every other change
-        of a User is made by the UserApproval operation or an account
-        operation, which state their own access.
     law view (Access): A User views itself. Viewing another User requires
         user.view. Viewing another User that is not Active requires a cluster
-        admin as well.
+        admin as well. Only the owner in person and cluster administrators in
+        person see the WebAuthn handle in the viewer. A validated recovery
+        link separately grants access to the target User, including the
+        handle.
 }
 "####,
         holds: &["User.UserStatus"],
@@ -7468,7 +9007,7 @@ type User {
 // a deployment, a service account or a grant template that a suggestion
 // names may be deleted or changed later, and no delete law lists an
 // invite. The suggestion is then not offered.
-// - For signed links link_key is empty. The administrator pre-signs a
+// - The administrator signs a
 // UserInviteKey create for each copy. Registration records the create
 // without consuming a use. The private seed stays in the URL fragment.
 // - A create states a max_uses of 1 to 1000.
@@ -7480,11 +9019,8 @@ type UserInvite {
     // the users created with the invite
     uses@4: u32
     expires_at@5: i64
-    revoked_at@6: ?i64
-    grants@7: []oneof { AuthzRules@1: AuthzRules | AuthzTemplateGrant@2: AuthzGrant.AuthzTemplateGrant }
-    // Legacy bearer. An empty value disables bearer redemption. Signed
-    // redemption proves possession of the corresponding UserInviteKey.
-    link_key@8: string  [redacted partition]
+    status@6: UserInvite.UserInviteStatus
+    grants@7: []SuggestedGrant
     law uses_within_limit (Value)
     law uses_only_grow (Instance)
     law revoked_once (Instance)
@@ -7494,27 +9030,36 @@ type UserInvite {
         UserInvite.
 }
 "####,
-        holds: &["AuthzRules", "AuthzGrant.AuthzTemplateGrant"],
+        holds: &["UserInvite.UserInviteStatus", "SuggestedGrant"],
+    },
+    Type {
+        name: "UserInvite.UserInviteStatus",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"enum UserInvite.UserInviteStatus { Active=1, Revoked=2 }
+"####,
+        holds: &[],
     },
     Type {
         name: "UserInviteKey",
         entity: Some(47),
         linked: true,
         split: false,
-        text: r####"// One copy of a UserInvite link. The issuer signs the create with
-// ID zero at copy time. Registration assigns the ID independently of
-// redemption. Both operations require a live issuer and an open parent.
+        text: r####"// One copy of a UserInvite link. The issuer registers the public key before sharing the URL.
+// Expiry or revocation of the temporary signing key leaves copies valid.
+// Each use requires the active permanent credential, active user and open parent.
 type UserInviteKey {
     id@1: u64
     invite_id@2: u64
     issuer_signing_key_id@3: u64
     public_key@4: [32]u8
     law issuer (Access): Only a live cluster administrator's own
-        UserSigningKey can sign this create. Each use must recheck that
-        authority and the parent policy.
+        UserSigningKey can sign this create. Each use rechecks the user’s
+        current authority and the parent policy.
     law unique_copy (Global): The public key must be unique across
-        UserInviteKey, UserRecoveryKey and NodeInviteKey records, including
-        spent and expired copies.
+        UserInviteKey, UserRecoveryKey, NodeInviteKey and
+        AgentSessionInviteKey records, including spent and expired copies.
     law immutable_key (Instance)
     law permanent (Instance)
 }
@@ -7539,26 +9084,34 @@ type UserInviteKey {
         linked: true,
         split: false,
         text: r####"// A permanent verification credential. Its ID and binding survive revocation.
-// VerifiedWrites endorses the initial set by root or admission signature.
+// A root or admission signature endorses the initial set.
 // On upgrade the accepted prefix supplies the live permanent keys.
 // Registering a further key requires a fresh proof by a live key of this user.
-// A WebAuthnKey is a passkey of the user and also signs the user in.
-// Under TrustedPrimary the primary creates and revokes a key on the word of
-// a session, an invite or a recovery.
+// WebAuthn, Ed25519 and P-256 keys can authenticate a fresh session.
+// A signing phrase derives an Ed25519 key locally. Only the public key
+// is recorded. A public origin is required only for WebAuthn.
 type UserKey {
     id@1: u64
     user_id@2: u64
-    material@3: oneof { WebAuthnKey@1: UserKey.WebAuthnKey | ExternalSigningKey@2: UserKey.ExternalSigningKey }
-    revoked_at@4: ?i64
+    material@3: oneof { WebAuthnKey@1: UserKey.WebAuthnKey | ExternalSigningKey@2: UserKey.ExternalSigningKey | P256SigningKey@3: UserKey.P256SigningKey }
+    status@4: UserKey.UserKeyStatus
     // A name the account page shows. No one types it.
     label@5: string
     law binding (Instance)
     law revoke_once (Instance)
     law permanent (Instance)
     law credential_id (Entity)
+    law retain_signing_key (Global): In both modes, RevokeUserKey must leave
+        at least one other active permanent UserKey for the author. Passkeys
+        and native keys both count.
 }
 "####,
-        holds: &["UserKey.WebAuthnKey", "UserKey.ExternalSigningKey"],
+        holds: &[
+            "UserKey.WebAuthnKey",
+            "UserKey.ExternalSigningKey",
+            "UserKey.P256SigningKey",
+            "UserKey.UserKeyStatus",
+        ],
     },
     Type {
         name: "UserKey.ExternalSigningKey",
@@ -7568,6 +9121,26 @@ type UserKey {
         text: r####"type UserKey.ExternalSigningKey {
     public_key@1: [32]u8
 }
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "UserKey.P256SigningKey",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type UserKey.P256SigningKey {
+    public_key@1: [65]u8
+}
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "UserKey.UserKeyStatus",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"enum UserKey.UserKeyStatus { Active=1, Revoked=2 }
 "####,
         holds: &[],
     },
@@ -7585,41 +9158,67 @@ type UserKey {
         holds: &[],
     },
     Type {
-        name: "UserLink",
-        entity: None,
-        linked: false,
-        split: false,
-        text: r####"type UserLink {
-    token@1: string
+        name: "UserProfile",
+        entity: Some(66),
+        linked: true,
+        split: true,
+        text: r####"// A user's name and email have their own version, independent of account
+// status and credentials. A rejected user's profile remains readable under
+// the same access rules as the account.
+type UserProfile {
+    user_id@1: u64
+    name@2: ?string  [redacted partition]
+    email@4: ?string  [redacted partition]
+    law fixed_after_creation (Instance)
+    law never_deleted (Instance)
+    law paired (Global): Create exactly one UserProfile immediately after its
+        User in the same write, using the assigned user ID. Both records start
+        at version 1 and then advance independently.
+    law user_name (Global): A name, when present, is unique among profiles of
+        users whose status is not Rejected.
+    law user_email (Global): An email, when present, is unique among profiles
+        of users whose status is not Rejected.
+    law rename (Access): Only an active user acting in person may update their
+        own UserProfile through EntityWrites. A rename changes only the name
+        and supplies a nonempty, trimmed name.
+    law view (Access): A viewer receives a UserProfile exactly when it may
+        view the corresponding User.
 }
 "####,
         holds: &[],
     },
     Type {
+        name: "UserProfileWrapper",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type UserProfileWrapper {
+    metadata@1: WriteMetadata
+    value@2: UserProfile
+}
+"####,
+        holds: &["WriteMetadata", "UserProfile"],
+    },
+    Type {
         name: "UserRecovery",
         entity: Some(28),
         linked: true,
-        split: true,
-        text: r####"// A link the user it names follows once to set new credentials. The write is
-// authored by the recovery: it drops every credential and session the user
-// held and makes the user RecoveringLocked until a cluster admin approves.
-// The grants stay on the user throughout.
+        split: false,
+        text: r####"// A single-use recovery link for one account. Signed redemption replaces
+// the user's permanent keys and sets RecoveringLocked until approval.
+// The leader closes sessions and revokes open agent
+// invites through System.EndSessions in the same block. Grants survive.
 // See docs/engineering/auth.md.
 //
 // - A recovery is created by a cluster admin, as an ordinary write.
-// - For signed links link_key is empty. The administrator pre-signs a
+// - The administrator signs a
 // UserRecoveryKey create for each copy. Registration records the create
 // without consuming a use. The private seed stays in the URL fragment.
 type UserRecovery {
     id@1: u64
     user_id@2: u64
     expires_at@3: i64
-    revoked_at@4: ?i64
-    // one use
-    redeemed_at@5: ?i64
-    // Legacy bearer. An empty value disables bearer redemption. Signed
-    // redemption proves possession of the corresponding UserRecoveryKey.
-    link_key@6: string  [redacted partition]
+    status@4: UserRecovery.UserRecoveryStatus
     law revoked_once (Instance)
     law redeemed_once (Instance)
     law never_deleted (Instance)
@@ -7628,6 +9227,15 @@ type UserRecovery {
         UserRecovery.
 }
 "####,
+        holds: &["UserRecovery.UserRecoveryStatus"],
+    },
+    Type {
+        name: "UserRecovery.UserRecoveryStatus",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"enum UserRecovery.UserRecoveryStatus { Active=1, Revoked=2, Redeemed=3 }
+"####,
         holds: &[],
     },
     Type {
@@ -7635,9 +9243,9 @@ type UserRecovery {
         entity: Some(48),
         linked: true,
         split: false,
-        text: r####"// One copy of a UserRecovery link. The issuer signs the create with
-// ID zero at copy time. Registration assigns the ID independently of
-// redemption. Both operations require a live issuer and an open parent.
+        text: r####"// One copy of a UserRecovery link. The issuer registers the public key before sharing the URL.
+// Expiry or revocation of the temporary signing key leaves copies valid.
+// Each use requires the active permanent credential, active user and open parent.
 type UserRecoveryKey {
     id@1: u64
     recovery_id@2: u64
@@ -7645,11 +9253,11 @@ type UserRecoveryKey {
     public_key@4: [32]u8
     target_user_id@5: u64
     law issuer (Access): Only a live cluster administrator's own
-        UserSigningKey can sign this create. Each use must recheck that
-        authority and the parent policy.
+        UserSigningKey can sign this create. Each use rechecks the user’s
+        current authority and the parent policy.
     law unique_copy (Global): The public key must be unique across
-        UserInviteKey, UserRecoveryKey and NodeInviteKey records, including
-        spent and expired copies.
+        UserInviteKey, UserRecoveryKey, NodeInviteKey and
+        AgentSessionInviteKey records, including spent and expired copies.
     law immutable_key (Instance)
     law permanent (Instance)
 }
@@ -7679,13 +9287,14 @@ type UserSession {
     id@1: u64
     session_id@2: string
     user_id@3: u64
-    expires_at@4: i64
-    revoked_at@5: ?i64
+    lifetime@4: i64
+    status@5: UserSession.UserSessionStatus
     requesting_address@6: string  [redacted partition]
     user_agent@7: string  [redacted partition]
     token_hash@8: ?bytes  [redacted partition]
-    // The passkey of the sign-in. A password sign-in names none.
+    // The permanent key used to sign in. Absent on some migrated sessions.
     user_key_id@9: ?u64
+    law lifetime_bound (Value)
     law revoked_once (Instance)
     law never_deleted (Instance)
     law fixed_after_creation (Instance)
@@ -7695,6 +9304,15 @@ type UserSession {
     law owner (Access): A UserSession is owned by its user. Only that user
         (themselves and not their agent) views or revokes it.
 }
+"####,
+        holds: &["UserSession.UserSessionStatus"],
+    },
+    Type {
+        name: "UserSession.UserSessionStatus",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"enum UserSession.UserSessionStatus { Active=1, Revoked=2 }
 "####,
         holds: &[],
     },
@@ -7716,20 +9334,29 @@ type UserSession {
         linked: true,
         split: false,
         text: r####"// Temporary Ed25519 write authority. The authorising proof travels on
-// the create. A session ID is an association, independent of read access.
+// the create. The lifetime is independent of read access.
 // Revoking the parent invalidates every child immediately.
 type UserSigningKey {
     id@1: u64
     user_id@2: u64
     user_key_id@3: u64
-    session_id@4: u64
     public_key@5: [32]u8
-    expires_at@6: i64
-    revoked_at@7: ?i64
+    lifetime@6: i64
+    status@7: UserSigningKey.UserSigningKeyStatus
+    law lifetime_bound (Value)
     law binding (Instance)
     law revoke_once (Instance)
     law permanent (Instance)
 }
+"####,
+        holds: &["UserSigningKey.UserSigningKeyStatus"],
+    },
+    Type {
+        name: "UserSigningKey.UserSigningKeyStatus",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"enum UserSigningKey.UserSigningKeyStatus { Active=1, Revoked=2 }
 "####,
         holds: &[],
     },
@@ -7785,6 +9412,40 @@ type UserSigningKey {
 }
 "####,
         holds: &["WriteMetadata", "VaultDirectory"],
+    },
+    Type {
+        name: "VerificationLevel",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"// Workers that replay history derive their projection from scoped records.
+// All operational replay authenticates the history from genesis.
+enum VerificationLevel { Projection=1, Entities=3 }
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "VerificationPolicy",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"type VerificationPolicy {
+    write_trust@1: VerificationPolicy.WriteTrust
+    worker_minimum@2: VerificationLevel
+    // Whether the leader may supply worker projections directly.
+    leader_projections@3: bool
+}
+"####,
+        holds: &["VerificationPolicy.WriteTrust", "VerificationLevel"],
+    },
+    Type {
+        name: "VerificationPolicy.WriteTrust",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"enum VerificationPolicy.WriteTrust { TrustedLeader=1, VerifiedWrites=2 }
+"####,
+        holds: &[],
     },
     Type {
         name: "Version",
@@ -7931,15 +9592,17 @@ type UserSigningKey {
 //
 // - The part is cut by the scope of the viewer: the paths its grants and
 // the node access policies let it take. The primary computes the scope
-// and sends nothing outside it. No viewer takes a keyslot, a root key,
+// and sends nothing outside it. No viewer takes a guard key record,
 // a custody record or a chunk record.
 // - The part holds the view state of a list and not the list. Where a tree
 // holds more of a list than its view state, a descriptor states how many
 // elements the list holds.
-// - Viewer leaves omit secret contents, user credentials and token hashes.
+// - Viewer leaves omit secret contents.
+// Owners in person receive the complete User and their session token
+// hashes. An agent receives the hash of its own session only.
 // An authorized viewer receives the link key with each invite or recovery.
 // Asset views omit storage keys, archive settings and upload session bindings.
-// - The block metadata includes the stream seals. The paths have no
+// - The block metadata includes the block seal. The paths have no
 // separate hashes or inclusion proofs.
 // - The receipt of a write is a BlockFrame with a core frame alone: the
 // leaves the core tree holds for what the write touched, cut by the scope
@@ -7966,7 +9629,7 @@ type ViewerMessage {
     // A message for each visible deployment targeted by an Ingress
     // the primary cannot serve as stated.
     ingress_diagnostics@5: ?ViewerMessage.IngressDiagnosticList
-    // Only viewers with cluster.view receive these flags.
+    // Only viewers with cluster.view receive this status.
     secrets_status@6: ?ViewerMessage.SecretsStatus
     // derived for the viewer from the node access policies: the spaces each
     // node the viewer takes may run, within the spaces the viewer takes
@@ -8061,9 +9724,12 @@ type ViewerMessage {
         text: r####"type ViewerMessage.NodeAccessList.NodeAccess {
     node_id@1: u64
     run_deployment_spaces@2: []u64
-    // Derived from the accepted ControlRecord for visible nodes.
+    // Derived for visible nodes from the control state: the node is
+    // bound to the principal of the LeaderAssignment, or of a
+    // StandbyAssignment.
     leader@3: bool
     standby@4: bool
+    principal_id@5: ?u32
 }
 "####,
         holds: &[],
@@ -8074,12 +9740,10 @@ type ViewerMessage {
         linked: false,
         split: false,
         text: r####"type ViewerMessage.SecretsStatus {
-    // the master key is loaded
+    // the leader holds the current guard version
     unlocked@1: bool
-    // a root key that is not revoked exists
-    root_key_configured@2: bool
-    // no user authored the root key that is not revoked
-    root_key_rotation_due@3: bool
+    // The current guard version, absent while the vault is locked.
+    guard_version@5: ?u32
 }
 "####,
         holds: &[],
@@ -8168,29 +9832,55 @@ type Violation {
         holds: &[],
     },
     Type {
-        name: "WrapKey",
+        name: "WrappingKey",
         entity: None,
         linked: false,
         split: false,
-        text: r####"// The root's encryption scheme is independent of the custody suite.
-// HPKE with X25519 is the classical candidate for custodial recovery.
-// ML-KEM-768 is the proposed post-quantum option. The complete encryption
-// profiles and key derivations still require cryptographic review.
-type WrapKey {
-    scheme@1: WrapKey.RecoveryScheme
+        text: r####"type WrappingKey {
+    scheme@1: WrappingKey.WrappingScheme
     public_key@2: bytes
+    law key_length (Value)
 }
 "####,
-        holds: &["WrapKey.RecoveryScheme"],
+        holds: &["WrappingKey.WrappingScheme"],
     },
     Type {
-        name: "WrapKey.RecoveryScheme",
+        name: "WrappingKey.WrappingScheme",
         entity: None,
         linked: false,
         split: false,
-        text: r####"enum WrapKey.RecoveryScheme { MlKem768=1, HpkeX25519=2 }
+        text: r####"enum WrappingKey.WrappingScheme { HpkeX25519=1, MlKem768X25519=2 }
 "####,
         holds: &[],
+    },
+    Type {
+        name: "WrappingKeyRef",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"// One version of one wrapping recipient of the control state: the
+// destination of a recovery copy. The version is the version of the
+// WrappingRecipient entity, which advances when its key is replaced.
+type WrappingKeyRef {
+    recipient_id@1: u32
+    version@2: u32
+}
+"####,
+        holds: &[],
+    },
+    Type {
+        name: "WrappingRecipient",
+        entity: None,
+        linked: false,
+        split: false,
+        text: r####"// A destination of recovery copies. Its version is the version of its
+// wrapping key: an update replaces the key.
+type WrappingRecipient {
+    id@1: u32
+    wrapping_key@2: WrappingKey
+}
+"####,
+        holds: &["WrappingKey"],
     },
     Type {
         name: "WriteMetadata",
@@ -8199,7 +9889,7 @@ type WrapKey {
         split: false,
         text: r####"// State trees retain acceptance and authorship. Proofs stay in the log.
 type WriteMetadata {
-    // Block position, stream position and leader acceptance time.
+    // Block position, global write position and leader acceptance time.
     acceptance@1: WriteMetadata.Acceptance
     // Event principal, session and author time with the resulting version.
     authorship@2: WriteMetadata.Authorship
@@ -8363,10 +10053,10 @@ With the Python module
 
 Require deployment view access, including for deleted deployments. Return
 retained configurations and statuses newest block first. Independent Ingress
-versions are outside deployment history. Within a block, list configurations
-then statuses, newest write first in each stream. Break status ties by
-instance ID then newest version. Include final instances. The node observation
-time does not order writes.
+versions are outside deployment history. Within a block, list the newest write
+first across both partitions. For the same write, list configurations first,
+then statuses by instance ID and newest version. Include final instances. The
+node observation time does not order writes.
 
 Sequence: the state, who sends, the message, the state after
     start       you      Request@1: u64               Processing
@@ -8405,45 +10095,40 @@ With the Python module
         holds: &["Empty", "LoginMethods", "Failure"],
     },
     Operation {
-        name: "PasswordLogin",
-        number: 8,
-        text: r####"PasswordLogin: operation 8, 65544 in a frame
-
-Authenticate this connection after session creation commits. Refuse while
-another operation that binds a session is pending.
-
-Sequence: the state, who sends, the message, the state after
-    start       you      Request@1: PasswordCredentials  Processing
-    Processing  primary  Authenticated@2: SignedIn       end
-    Processing  primary  Refused@3: Failure              end
-
-With the Python module
-    reply = c.call("PasswordLogin", {"username": "", "password": ""})
-    # Refused or Failed raises od.Refused.
-"####,
-        holds: &["PasswordCredentials", "SignedIn", "Failure"],
-    },
-    Operation {
         name: "RevokeSession",
         number: 9,
         text: r####"RevokeSession: operation 9, 65545 in a frame
 
-Revoke the named user session and terminate its connections.
+Close a read session using the authenticated connection in either trust mode.
+Supply a nonce. A write proof is optional.
 
 Sequence: the state, who sends, the message, the state after
-    start       you      Request@1: u64      Processing
-    Processing  primary  Result@2: Empty     end
-    Processing  primary  Refused@3: Failure  end
+    start       you      Request@1: ProposedWrite   Processing
+    Processing  primary  Written@2: BlockFrame      end
+    Processing  primary  Refused@3: OperationError  end
 
 Rules
-    own_session (Access): A user (themselves and not their agent) revokes a
-        session of their own that is not yet revoked.
+    own_session (Access): The caller is the owning user in person. Submit
+        exactly one complete UserSession update at the next version. Change
+        only status from Active to Revoked.
 
 With the Python module
-    reply = c.call("RevokeSession", 0)
+    reply = c.call("RevokeSession", {
+        "header": {
+            "author_kind": "User",
+            "author": 0,
+            "session": None,
+            "author_time": 0,
+            "operation_id": 0,
+            "nonce": bytes(8),
+        },
+        "mutations": [],
+        "signature": None,
+        "signing_context_hint": None,
+    })
     # Refused or Failed raises od.Refused.
 "####,
-        holds: &["Empty", "Failure"],
+        holds: &["ProposedWrite", "BlockFrame", "OperationError"],
     },
     Operation {
         name: "Account",
@@ -8469,359 +10154,74 @@ With the Python module
         holds: &["Empty", "AccountView", "Failure"],
     },
     Operation {
-        name: "RenameAccount",
-        number: 11,
-        text: r####"RenameAccount: operation 11, 65547 in a frame
-
-Set the name of the bound user.
-
-Sequence: the state, who sends, the message, the state after
-    start       you      Request@1: string     Processing
-    Processing  primary  Result@2: BlockFrame  end
-    Processing  primary  Refused@3: Failure    end
-
-Rules
-    own_account (Access): A user (themselves and not their agent) renames
-        their own account.
-
-With the Python module
-    reply = c.call("RenameAccount", "")
-    # Refused or Failed raises od.Refused.
-"####,
-        holds: &["BlockFrame", "Failure"],
-    },
-    Operation {
-        name: "ChangePassword",
-        number: 12,
-        text: r####"ChangePassword: operation 12, 65548 in a frame
-
-Set the password of the bound user.
-
-Sequence: the state, who sends, the message, the state after
-    start       you      Request@1: PasswordChange  Processing
-    Processing  primary  Result@2: Empty            end
-    Processing  primary  Refused@3: Failure         end
-
-Rules
-    own_account (Access): A user (themselves and not their agent) who is
-        Active changes the credentials of their own account.
-
-With the Python module
-    reply = c.call("ChangePassword", {"current": None, "next": ""})
-    # Refused or Failed raises od.Refused.
-"####,
-        holds: &["PasswordChange", "Empty", "Failure"],
-    },
-    Operation {
-        name: "PasskeyRegister",
-        number: 13,
-        text: r####"PasskeyRegister: operation 13, 65549 in a frame
-
-Bind the registration challenge to the signed-in user. Create the UserKey of
-the passkey and return the updated account.
-
-Sequence: the state, who sends, the message, the state after
-    start          you      Begin@1: Empty                    Starting
-    Starting       primary  Challenge@2: RegistrationOptions  AwaitingProof
-    Starting       primary  Refused@5: Failure                end
-    AwaitingProof  you      Proof@3: PasskeyRegistration      Verifying
-    Verifying      primary  Registered@4: AccountView         end
-    Verifying      primary  Refused@5: Failure                end
-
-Rules
-    own_account (Access): A user (themselves and not their agent) who is
-        Active changes the credentials of their own account.
-
-With the Python module
-    exchange = c.open("PasskeyRegister", message="Begin")
-    message, value = c.next("PasskeyRegister", exchange)
-    # c.next gives one message of the sequence at a time, as its name and value.
-    # c.send("PasskeyRegister", exchange, value, message="Proof") sends Proof.
-"####,
-        holds: &[
-            "Empty",
-            "RegistrationOptions",
-            "PasskeyRegistration",
-            "AccountView",
-            "Failure",
-        ],
-    },
-    Operation {
-        name: "DeletePasskey",
-        number: 14,
-        text: r####"DeletePasskey: operation 14, 65550 in a frame
-
-Revoke the UserKey of the WebAuthn credential ID, subject to the active sign-
-in policy.
-
-Sequence: the state, who sends, the message, the state after
-    start       you      Request@1: bytes    Processing
-    Processing  primary  Result@2: Empty     end
-    Processing  primary  Refused@3: Failure  end
-
-Rules
-    own_account (Access): A user (themselves and not their agent) removes a
-        passkey of their own account.
-
-With the Python module
-    reply = c.call("DeletePasskey", b'')
-    # Refused or Failed raises od.Refused.
-"####,
-        holds: &["Empty", "Failure"],
-    },
-    Operation {
         name: "RootAdmins",
         number: 15,
         text: r####"RootAdmins: operation 15, 65551 in a frame
 
-List accounts eligible for root recovery.
+Any one signer of the root reads the administrator list.
 
 Sequence: the state, who sends, the message, the state after
-    start       you      Request@1: RootProof   Processing
-    Processing  primary  Result@2: []RootAdmin  end
-    Processing  primary  Refused@3: Failure     end
+    start          you      Begin@1: Empty             Starting
+    Starting       primary  Challenge@2: KeyChallenge  AwaitingProof
+    Starting       primary  Refused@5: Failure         end
+    AwaitingProof  you      Proof@3: RootSignerAnswer  Verifying
+    Verifying      primary  Result@4: []RootAdmin      end
+    Verifying      primary  Refused@5: Failure         end
 
 Rules
-    root_key (Access): The author is a root key that is not revoked.
+    signer (Access): One signer of RootSigning of the current control state
+        signs the one-use challenge.
 
 With the Python module
-    reply = c.call("RootAdmins", {"root_key_id": 0, "proof": b''})
-    # Refused or Failed raises od.Refused.
+    exchange = c.open("RootAdmins", message="Begin")
+    message, value = c.next("RootAdmins", exchange)
+    # c.next gives one message of the sequence at a time, as its name and value.
+    # c.send("RootAdmins", exchange, value, message="Proof") sends Proof.
 "####,
-        holds: &["RootProof", "RootAdmin", "Failure"],
-    },
-    Operation {
-        name: "CreateRootAdmin",
-        number: 16,
-        text: r####"CreateRootAdmin: operation 16, 65552 in a frame
-
-Create the user and grant and authenticate this connection.
-
-Sequence: the state, who sends, the message, the state after
-    start       you      Request@1: NewAdmin        Processing
-    Processing  primary  Authenticated@2: SignedIn  end
-    Processing  primary  Refused@3: Failure         end
-
-Rules
-    root_key (Access): The author is a root key that is not revoked.
-
-With the Python module
-    reply = c.call("CreateRootAdmin", {"proof": {"root_key_id": 0, "proof": b''}, "name": "", "password": None})
-    # Refused or Failed raises od.Refused.
-"####,
-        holds: &["NewAdmin", "SignedIn", "Failure"],
+        holds: &[
+            "Empty",
+            "KeyChallenge",
+            "RootSignerAnswer",
+            "RootAdmin",
+            "Failure",
+        ],
     },
     Operation {
         name: "RecoverRootAdmin",
         number: 17,
         text: r####"RecoverRootAdmin: operation 17, 65553 in a frame
 
-Replace credentials, invalidate existing sessions and authenticate this
-connection.
+The root signs a complete replacement of the sign-in methods of an
+administrator. Sign in separately with the new credential after commit.
 
 Sequence: the state, who sends, the message, the state after
-    start       you      Request@1: AdminRecovery   Processing
-    Processing  primary  Authenticated@2: SignedIn  end
-    Processing  primary  Refused@3: Failure         end
+    start       you      Request@1: ProposedWrite  Processing
+    Processing  primary  Result@2: Empty           end
+    Processing  primary  Refused@3: Failure        end
 
 Rules
-    root_key (Access): The author is a root key that is not revoked. The user
-        to recover is an approved user who is a cluster admin.
+    root (Access): The author is the root: the write carries a RootWriteProof
+        of the threshold of RootSigning of the current control state, and its
+        author ID is the current control_seq. The user to recover is an
+        approved user who is a cluster admin.
 
 With the Python module
-    reply = c.call("RecoverRootAdmin", {"proof": {"root_key_id": 0, "proof": b''}, "user_id": 0, "password": None})
-    # Refused or Failed raises od.Refused.
-"####,
-        holds: &["AdminRecovery", "SignedIn", "Failure"],
-    },
-    Operation {
-        name: "RotateRootKey",
-        number: 18,
-        text: r####"RotateRootKey: operation 18, 65554 in a frame
-
-Authenticate the administrator's choice of key and strategy before preparing
-recovery. Only Symmetric takes the Slots and Wrapped steps. For Asymmetric the
-holders wrap their SMKs to the new public key. The customer checks the
-proposed root and each recovery path locally. Confirmation binds the exact
-prepared set to the replacement root. Recheck the administrator, previous root
-and coverage at commit. Cancellation leaves the active root unchanged but
-cannot retract recovery material already delivered.
-
-Sequence: the state, who sends, the message, the state after
-    start       you      Request@1: RootReplacement  Preparing
-    Preparing   primary  Slots@6: RootSlotRequest    Wrapping
-    Wrapping    you      Wrapped@7: []SymmetricWrap  Staging
-    Staging     primary  Prepared@2: PreparedRoot    Checking
-    Staging     primary  Refused@5: Failure          end
-    Preparing   primary  Prepared@2: PreparedRoot    Checking
-    Preparing   primary  Refused@5: Failure          end
-    Checking    you      Confirm@3: RootProof        Committing
-    Committing  primary  Result@4: u64               end
-    Committing  primary  Refused@5: Failure          end
-
-Rules
-    cluster_admin (Access): The author is a cluster admin acting in person. An
-        agent session cannot rotate the root key.
-
-With the Python module
-    exchange = c.open("RotateRootKey", {
-        "kdf_salt": b'',
-        "recovery_public_key": {"scheme": "MlKem768", "public_key": b''},
-        "smk_recovery": "Symmetric",
+    reply = c.call("RecoverRootAdmin", {
+        "header": {
+            "author_kind": "User",
+            "author": 0,
+            "session": None,
+            "author_time": 0,
+            "operation_id": 0,
+            "nonce": bytes(8),
+        },
+        "mutations": [],
+        "signature": None,
+        "signing_context_hint": None,
     })
-    message, value = c.next("RotateRootKey", exchange)
-    # c.next gives one message of the sequence at a time, as its name and value.
-    # c.send("RotateRootKey", exchange, value, message="Confirm") sends Confirm.
-    # c.send("RotateRootKey", exchange, value, message="Wrapped") sends Wrapped.
-"####,
-        holds: &[
-            "RootReplacement",
-            "PreparedRoot",
-            "RootProof",
-            "Failure",
-            "RootSlotRequest",
-            "SymmetricWrap",
-        ],
-    },
-    Operation {
-        name: "LinkInfo",
-        number: 19,
-        text: r####"LinkInfo: operation 19, 65555 in a frame
-
-Return public details of a live invite or recovery link.
-
-Sequence: the state, who sends, the message, the state after
-    start       you      Request@1: UserLink    Processing
-    Processing  primary  Result@2: LinkDetails  end
-    Processing  primary  Refused@3: Failure     end
-
-Rules
-    link (Access): The author is a user invite that is not revoked, expired or
-        used up, or a user recovery that is not revoked, redeemed or expired.
-
-With the Python module
-    reply = c.call("LinkInfo", {"token": ""})
     # Refused or Failed raises od.Refused.
 "####,
-        holds: &["UserLink", "LinkDetails", "Failure"],
-    },
-    Operation {
-        name: "AcceptInvite",
-        number: 20,
-        text: r####"AcceptInvite: operation 20, 65556 in a frame
-
-Consume one invite use with user creation. If a passkey is requested, require
-its proof before acceptance. Return the locked user ID. Approval and sign-in
-are separate operations.
-
-Sequence: the state, who sends, the message, the state after
-    start        you      Begin@1: InviteAcceptance         Checking
-    Checking     primary  Challenge@2: RegistrationOptions  Registering
-    Checking     primary  PendingApproval@4: u64            end
-    Checking     primary  Refused@5: Failure                end
-    Registering  you      Proof@3: PasskeyRegistration      Verifying
-    Verifying    primary  PendingApproval@4: u64            end
-    Verifying    primary  Refused@5: Failure                end
-
-Rules
-    link (Access): The author is a user invite.
-
-With the Python module
-    exchange = c.open("AcceptInvite", {
-        "link": {"token": ""},
-        "name": "",
-        "credentials": {"password": None, "register_passkey": False},
-    }, message="Begin")
-    message, value = c.next("AcceptInvite", exchange)
-    # c.next gives one message of the sequence at a time, as its name and value.
-    # c.send("AcceptInvite", exchange, value, message="Proof") sends Proof.
-"####,
-        holds: &[
-            "InviteAcceptance",
-            "RegistrationOptions",
-            "PasskeyRegistration",
-            "Failure",
-        ],
-    },
-    Operation {
-        name: "RedeemRecovery",
-        number: 21,
-        text: r####"RedeemRecovery: operation 21, 65557 in a frame
-
-Consume the recovery link, replace credentials and revoke existing sessions.
-If a passkey is requested, require its proof before acceptance. Return the
-locked user ID. Approval and sign-in are separate operations.
-
-Sequence: the state, who sends, the message, the state after
-    start        you      Begin@1: RecoveryRedemption       Checking
-    Checking     primary  Challenge@2: RegistrationOptions  Registering
-    Checking     primary  PendingApproval@4: u64            end
-    Checking     primary  Refused@5: Failure                end
-    Registering  you      Proof@3: PasskeyRegistration      Verifying
-    Verifying    primary  PendingApproval@4: u64            end
-    Verifying    primary  Refused@5: Failure                end
-
-Rules
-    link (Access): The author is a user recovery that is not revoked, redeemed
-        or expired. Its user is an approved user.
-
-With the Python module
-    exchange = c.open("RedeemRecovery", {
-        "link": {"token": ""},
-        "credentials": {"password": None, "register_passkey": False},
-    }, message="Begin")
-    message, value = c.next("RedeemRecovery", exchange)
-    # c.next gives one message of the sequence at a time, as its name and value.
-    # c.send("RedeemRecovery", exchange, value, message="Proof") sends Proof.
-"####,
-        holds: &[
-            "RecoveryRedemption",
-            "RegistrationOptions",
-            "PasskeyRegistration",
-            "Failure",
-        ],
-    },
-    Operation {
-        name: "CreateInvite",
-        number: 22,
-        text: r####"CreateInvite: operation 22, 65558 in a frame
-
-The proposed grants take effect only through approval.
-
-Sequence: the state, who sends, the message, the state after
-    start       you      Request@1: Invitation  Processing
-    Processing  primary  Result@2: CreatedLink  end
-    Processing  primary  Refused@3: Failure     end
-
-Rules
-    cluster_admin (Access): The author is a cluster admin.
-
-With the Python module
-    reply = c.call("CreateInvite", {"label": None, "max_uses": 0, "expires_in_days": None, "grants": []})
-    # Refused or Failed raises od.Refused.
-"####,
-        holds: &["Invitation", "CreatedLink", "Failure"],
-    },
-    Operation {
-        name: "CreateRecovery",
-        number: 23,
-        text: r####"CreateRecovery: operation 23, 65559 in a frame
-
-Create a recovery link for the requested user ID.
-
-Sequence: the state, who sends, the message, the state after
-    start       you      Request@1: u64         Processing
-    Processing  primary  Result@2: CreatedLink  end
-    Processing  primary  Refused@3: Failure     end
-
-Rules
-    cluster_admin (Access): The author is a cluster admin.
-
-With the Python module
-    reply = c.call("CreateRecovery", 0)
-    # Refused or Failed raises od.Refused.
-"####,
-        holds: &["CreatedLink", "Failure"],
+        holds: &["ProposedWrite", "Empty", "Failure"],
     },
     Operation {
         name: "RequestAgentSession",
@@ -8836,12 +10236,13 @@ Sequence: the state, who sends, the message, the state after
     Processing  primary  Refused@3: Failure             end
 
 Rules
-    link (Access): The author is an agent session invite. The request is for
-        the user of the invite.
+    link (Access): Verify the registered copy key belongs to this invitation
+        and signed the intent. Enforce the request window and nonce. The
+        request is for the user of the invite.
 
 With the Python module
-    reply = c.call("RequestAgentSession", {"link": "", "signing_key": None})
-    # Refused or Failed raises od.Refused.
+    print(c.request(link))
+    # Show the approval code to the owner. The module saves the private key and credential.
 "####,
         holds: &["AgentAccessRequest", "AgentRequest", "Failure"],
     },
@@ -8850,8 +10251,8 @@ With the Python module
         number: 25,
         text: r####"CollectAgentSession: operation 25, 65561 in a frame
 
-Present the opaque pickup secret returned by RequestAgentSession. Only the
-first successful collection may yield its credential.
+Present the pickup secret. Propose the key activation alone. The leader
+activates the session in the following write.
 
 Sequence: the state, who sends, the message, the state after
     start       you      Request@1: AgentCollection  Processing
@@ -8860,60 +10261,41 @@ Sequence: the state, who sends, the message, the state after
 
 Rules
     pickup (Access): The author is the requester of the agent session. Reading
-        the outcome requires that the token is not yet collected, that a
+        the outcome requires that the session is not yet active, that a
         pending request has not expired, and that an approval is less than 15
-        minutes old. Collecting the token requires, as well, the session to be
-        Approved and its user to be Active.
+        minutes old. Activation requires, as well, the session to be Approved
+        and its user to be Active.
 
 With the Python module
-    reply = c.call("CollectAgentSession", {"pickup_secret": b'', "activation": None})
-    # Refused or Failed raises od.Refused.
+    c.collect()
+    # Poll for approval, activate the key and resume the session.
 "####,
         holds: &["AgentCollection", "AgentPickup", "Failure"],
-    },
-    Operation {
-        name: "CreateAgentSession",
-        number: 26,
-        text: r####"CreateAgentSession: operation 26, 65562 in a frame
-
-Create an immediately usable delegation for the bound user.
-
-Sequence: the state, who sends, the message, the state after
-    start       you      Request@1: Empty           Processing
-    Processing  primary  Result@2: AgentCredential  end
-    Processing  primary  Refused@3: Failure         end
-
-Rules
-    own_user (Access): A user (themselves and not their agent) creates an
-        agent session for themselves alone.
-
-With the Python module
-    reply = c.call("CreateAgentSession")
-    # Refused or Failed raises od.Refused.
-"####,
-        holds: &["Empty", "AgentCredential", "Failure"],
     },
     Operation {
         name: "RevokeAgentSession",
         number: 27,
         text: r####"RevokeAgentSession: operation 27, 65563 in a frame
 
-Reject a pending request or revoke an active delegation.
+Close a read session using the authenticated connection in either trust mode.
+Supply a nonce. A write proof is optional.
 
 Sequence: the state, who sends, the message, the state after
-    start       you      Request@1: u64      Processing
-    Processing  primary  Result@2: Empty     end
-    Processing  primary  Refused@3: Failure  end
+    start       you      Request@1: ProposedWrite   Processing
+    Processing  primary  Written@2: BlockFrame      end
+    Processing  primary  Refused@3: OperationError  end
 
 Rules
-    owner (Access): An agent session is revoked by its user (themselves and
-        not their agent), or by the agent session itself.
+    owner (Access): The owner may reject a Pending request or revoke an
+        Approved or Active session. An agent may revoke its own Active
+        session. Submit exactly one complete AgentSession update at the next
+        version and change only status.
 
 With the Python module
-    reply = c.call("RevokeAgentSession", 0)
-    # Refused or Failed raises od.Refused.
+    c.revoke_session()
+    # Closes this read session. The signing key is independent.
 "####,
-        holds: &["Empty", "Failure"],
+        holds: &["ProposedWrite", "BlockFrame", "OperationError"],
     },
     Operation {
         name: "EntityWrites",
@@ -8922,16 +10304,19 @@ With the Python module
 
 Create, update or delete eligible entities in one write. Reference only
 entities live before this write. A pin may use a version updated here. Neither
-placeholders nor guessed IDs may refer to a create in this write. On a Node
-update, retain reported.key_material if omitted. In VerifiedWrites the
+placeholders nor guessed IDs may refer to a create in this write. A user may
+rename their own account with a complete UserProfile update. In both modes the
 author's permanent UserKey must sign the entire write if it creates a service
-account, changes a grant or grant template, or accepts a worker's enrolment
-(EnrollmentRequested to MemberActive). An Ingress targets existing
-deployments. Its edit writes no deployment version and requires no replacement
-instance.
+account, changes a grant or grant template, changes the public origin, or
+accepts a worker's enrolment (EnrollmentRequested to MemberActive). An Ingress
+targets existing deployments. Its edit writes no deployment version and
+requires no replacement instance. Create each PlainValue or Asset immediately
+followed by its placement. Rename a file or change its directory by updating
+the placement alone. To delete a file, delete the placement immediately before
+its resource.
 
 Sequence: the state, who sends, the message, the state after
-    start       you      Request@1: AuthoredWrite   Processing
+    start       you      Request@1: ProposedWrite   Processing
     Processing  primary  Written@2: BlockFrame      end
     Processing  primary  Refused@3: OperationError  end
 
@@ -8940,16 +10325,21 @@ Rules
 
 With the Python module
     reply = c.call("EntityWrites", {
-        "author_kind": "User",
-        "author": 0,
-        "session": None,
-        "author_time": 0,
+        "header": {
+            "author_kind": "User",
+            "author": 0,
+            "session": None,
+            "author_time": 0,
+            "operation_id": 0,
+            "nonce": bytes(8),
+        },
         "mutations": [],
         "signature": None,
+        "signing_context_hint": None,
     })
     # Refused or Failed raises od.Refused.
 "####,
-        holds: &["AuthoredWrite", "BlockFrame", "OperationError"],
+        holds: &["ProposedWrite", "BlockFrame", "OperationError"],
     },
     Operation {
         name: "StateSnapshot",
@@ -9050,8 +10440,9 @@ Sequence: the state, who sends, the message, the state after
     Processing  primary  Refused@3: Failure        end
 
 Rules
-    view (Access): Reading the versions of a Deployment requires
-        deployment.view on it. The deployment is live.
+    view (Access): The deployment is live. Listing upstream versions requires
+        deployment.view and source.use in its space. Check current
+        availability before any lookup.
 
 With the Python module
     reply = c.call("DeploymentVersions", {"deployment_id": 0, "selected_branch": None})
@@ -9073,8 +10464,8 @@ Sequence: the state, who sends, the message, the state after
     Processing  primary  Refused@3: Failure    end
 
 Rules
-    cluster_configure (Access): Resetting the Nix stores requires
-        cluster.configure.
+    cluster_configure (Access): Only a user acting in person with
+        cluster.configure may reset the Nix stores in TrustedLeader.
 
 With the Python module
     reply = c.call("ResetNixStore", "")
@@ -9087,8 +10478,7 @@ With the Python module
         number: 34,
         text: r####"ValidateRepository: operation 34, 65570 in a frame
 
-Check the supplied source and requested selections. A configured repository
-token stays on the server.
+Check selections against the named definition. No credential is returned.
 
 Sequence: the state, who sends, the message, the state after
     start       you      Request@1: SourceCheck    Processing
@@ -9096,8 +10486,10 @@ Sequence: the state, who sends, the message, the state after
     Processing  primary  Refused@3: Failure        end
 
 Rules
-    may_deploy (Access): Validating a repository requires deployment.write in
-        at least one live space.
+    may_deploy (Access): The author holds deployment.write and source.use in
+        the specified space. The source is currently available there and its
+        origin matches the request exactly. Never forward credentials to a
+        caller-selected alternative origin.
 
 With the Python module
     reply = c.call("ValidateRepository", {
@@ -9111,6 +10503,8 @@ With the Python module
                 "list_commits": False,
             },
         },
+        "space_id": 0,
+        "definition": {"source_id": 0, "version": 0},
     })
     # Refused or Failed raises od.Refused.
 "####,
@@ -9341,7 +10735,9 @@ With the Python module
         number: 44,
         text: r####"RevealSecret: operation 44, 65580 in a frame
 
-Recheck the binding and reveal authorization for this exact version.
+Transient. Verify the exact version, requester, single-use recipient key,
+observed block and expiry before forwarding the same request. The end
+requester signs the release digest in both trust modes.
 
 Sequence: the state, who sends, the message, the state after
     start       you      Request@1: ReleaseRequest  Processing
@@ -9349,26 +10745,26 @@ Sequence: the state, who sends, the message, the state after
     Processing  primary  Refused@3: Failure         end
 
 Rules
-    reveal (Access): Revealing a Secret requires secret.reveal on it.
-        Revealing a system secret that is not internal requires
-        cluster.configure. An internal secret is revealed to no author.
+    reveal (Access): The request states SessionReveal. Revealing a Secret
+        requires secret.reveal on it. Revealing a system secret that is not
+        internal requires cluster.configure. An internal secret is revealed to
+        no author.
 
 With the Python module
     reply = c.call("RevealSecret", {
         "context": {
             "cluster": bytes(32),
-            "requester": "UserSession",
+            "requester": "InstanceSession",
             "requester_id": 0,
             "reference": {"secret_id": 0, "version": 0},
-            "content_hash": bytes(32),
             "expires_at": 0,
-            "observed_core_head": bytes(32),
+            "observed_block": 0,
             "purpose": "SessionReveal",
-            "custodial": False,
-            "issued_at": 0,
+            "control_head": bytes(32),
+            "instance_id": None,
         },
-        "recipient": {"public_key": bytes(32), "request_id": bytes(32)},
-        "signature": None,
+        "recipient": {"public_key": bytes(32)},
+        "signature": bytes(64),
     })
     # Refused or Failed raises od.Refused.
 "####,
@@ -9400,56 +10796,11 @@ With the Python module
         holds: &["CertificateQuery", "CertificateCheck", "Failure"],
     },
     Operation {
-        name: "UnlockSecrets",
-        number: 46,
-        text: r####"UnlockSecrets: operation 46, 65582 in a frame
-
-A root proof authorizes opening the local machine slots. If the machine key is
-lost, the customer must restore the slots offline.
-
-Sequence: the state, who sends, the message, the state after
-    start       you      Request@1: RootProof     Processing
-    Processing  primary  Result@2: SecretsStatus  end
-    Processing  primary  Refused@3: Failure       end
-
-Rules
-    root_key (Access): The author is a root key that is not revoked.
-
-With the Python module
-    reply = c.call("UnlockSecrets", {"root_key_id": 0, "proof": b''})
-    # Refused or Failed raises od.Refused.
-"####,
-        holds: &["RootProof", "SecretsStatus", "Failure"],
-    },
-    Operation {
-        name: "ClusterCaFingerprint",
-        number: 47,
-        text: r####"ClusterCaFingerprint: operation 47, 65583 in a frame
-
-A caller allowed to create nodes can obtain the SHA-256 digest of the cluster
-CA public key encoded as DER SubjectPublicKeyInfo.
-
-Sequence: the state, who sends, the message, the state after
-    start       you      Request@1: Empty    Processing
-    Processing  primary  Result@2: [32]u8    end
-    Processing  primary  Refused@3: Failure  end
-
-Rules
-    may_enrol (Access): Reading the fingerprint of the cluster authority
-        requires node.enrol.
-
-With the Python module
-    reply = c.call("ClusterCaFingerprint")
-    # Refused or Failed raises od.Refused.
-"####,
-        holds: &["Empty", "Failure"],
-    },
-    Operation {
         name: "EnrollmentRequest",
         number: 48,
         text: r####"EnrollmentRequest: operation 48, 65584 in a frame
 
-Verify the invite and signed CSR against the proposed node identifier. The
+Verify the invite and signed CSR against the proposed TLS key fingerprint. The
 committed receipt contains only the requested node.
 
 Sequence: the state, who sends, the message, the state after
@@ -9458,27 +10809,29 @@ Sequence: the state, who sends, the message, the state after
     Processing  primary  Refused@3: OperationError  end
 
 Rules
-    link (Access): The author is a node invite. The identifier of the node is
-        that of the key in the certificate request.
-    signing_identity (Access): For a signed invitation, verify the
-        NodeInviteKey signature over the proposal and a separate proof from
-        the proposed signing key. The signed CSR binds Node.signing_public_key
-        through its organizational unit. Admission approves that exact key.
+    link (Access): The author is a node invite. The TLS key fingerprint of the
+        node is that of the key in the certificate request.
+    signing_identity (Access): Verify the NodeInviteKey signature over the
+        proposal and Node.enrollment_signature under the proposed signing key.
+        Admission approves that exact key.
 
 With the Python module
     reply = c.call("EnrollmentRequest", {
-        "invite": "",
         "write": {
-            "author_kind": "User",
-            "author": 0,
-            "session": None,
-            "author_time": 0,
+            "header": {
+                "author_kind": "User",
+                "author": 0,
+                "session": None,
+                "author_time": 0,
+                "operation_id": 0,
+                "nonce": bytes(8),
+            },
             "mutations": [],
             "signature": None,
+            "signing_context_hint": None,
         },
         "certificate_request": b'',
         "cluster_protocol_version": 0,
-        "worker_signature": None,
     })
     # Refused or Failed raises od.Refused.
 "####,
@@ -9489,29 +10842,36 @@ With the Python module
         number: 49,
         text: r####"EnrollmentStatus: operation 49, 65585 in a frame
 
-Poll with a signed CSR for the same key, including after restart or expiry. A
-current secondary member receives a freshly issued certificate.
+Poll with proof of the existing TLS key. Acceptance returns the assigned
+identity, routes and signed control history.
 
 Sequence: the state, who sends, the message, the state after
-    start     you      Request@1: CertificateRequest  Checking
-    Checking  primary  Unknown@2: Empty               end
-    Checking  primary  Pending@3: Empty               end
-    Checking  primary  Rejected@4: Empty              end
-    Checking  primary  Accepted@5: NodeCertificate    end
-    Checking  primary  Refused@6: Failure             end
+    start     you      Request@1: CertificateRequest   Checking
+    Checking  primary  Unknown@2: Empty                end
+    Checking  primary  Pending@3: Empty                end
+    Checking  primary  Rejected@4: Empty               end
+    Checking  primary  Accepted@5: EnrollmentAccepted  end
+    Checking  primary  Refused@6: Failure              end
 
 Rules
-    key (Access): The author is the machine of the node asked about.
+    key (Access): Verify the CSR signature under the requested public key and
+        check current membership before returning an accepted result.
 
 With the Python module
     reply = c.call("EnrollmentStatus", {
         "certificate_request": b'',
         "cluster_protocol_version": 0,
         "software_version": "",
+        "checkpoint": None,
     })
     # Refused or Failed raises od.Refused.
 "####,
-        holds: &["CertificateRequest", "Empty", "NodeCertificate", "Failure"],
+        holds: &[
+            "CertificateRequest",
+            "Empty",
+            "EnrollmentAccepted",
+            "Failure",
+        ],
     },
     Operation {
         name: "DeploymentMove",
@@ -9519,30 +10879,36 @@ With the Python module
         text: r####"DeploymentMove: operation 50, 65586 in a frame
 
 Move a deployment and update its references. Delete or retarget every Ingress
-naming the deployment before moving it across spaces. In VerifiedWrites a move
+naming the deployment before moving it across spaces. In both modes a move
 that changes a grant or grant template requires the author's permanent UserKey
 to sign the entire write.
 
 Sequence: the state, who sends, the message, the state after
-    start       you      Request@1: AuthoredWrite   Processing
+    start       you      Request@1: ProposedWrite   Processing
     Processing  primary  Written@2: BlockFrame      end
     Processing  primary  Refused@3: OperationError  end
 
 Rules
-    cluster_admin (Access): The author is a cluster admin.
+    move_authority (Access): The author has permission to delete the original,
+        create the clone and make each referring edit in its own scope.
 
 With the Python module
     reply = c.call("DeploymentMove", {
-        "author_kind": "User",
-        "author": 0,
-        "session": None,
-        "author_time": 0,
+        "header": {
+            "author_kind": "User",
+            "author": 0,
+            "session": None,
+            "author_time": 0,
+            "operation_id": 0,
+            "nonce": bytes(8),
+        },
         "mutations": [],
         "signature": None,
+        "signing_context_hint": None,
     })
     # Refused or Failed raises od.Refused.
 "####,
-        holds: &["AuthoredWrite", "BlockFrame", "OperationError"],
+        holds: &["ProposedWrite", "BlockFrame", "OperationError"],
     },
     Operation {
         name: "PlainValueMove",
@@ -9552,25 +10918,31 @@ With the Python module
 Move a plain value and update its references.
 
 Sequence: the state, who sends, the message, the state after
-    start       you      Request@1: AuthoredWrite   Processing
+    start       you      Request@1: ProposedWrite   Processing
     Processing  primary  Written@2: BlockFrame      end
     Processing  primary  Refused@3: OperationError  end
 
 Rules
-    cluster_admin (Access): The author is a cluster admin.
+    move_authority (Access): The author has permission to delete the original,
+        create the clone and make each referring edit in its own scope.
 
 With the Python module
     reply = c.call("PlainValueMove", {
-        "author_kind": "User",
-        "author": 0,
-        "session": None,
-        "author_time": 0,
+        "header": {
+            "author_kind": "User",
+            "author": 0,
+            "session": None,
+            "author_time": 0,
+            "operation_id": 0,
+            "nonce": bytes(8),
+        },
         "mutations": [],
         "signature": None,
+        "signing_context_hint": None,
     })
     # Refused or Failed raises od.Refused.
 "####,
-        holds: &["AuthoredWrite", "BlockFrame", "OperationError"],
+        holds: &["ProposedWrite", "BlockFrame", "OperationError"],
     },
     Operation {
         name: "AssetMove",
@@ -9580,35 +10952,42 @@ With the Python module
 Move an asset and update its references.
 
 Sequence: the state, who sends, the message, the state after
-    start       you      Request@1: AuthoredWrite   Processing
+    start       you      Request@1: ProposedWrite   Processing
     Processing  primary  Written@2: BlockFrame      end
     Processing  primary  Refused@3: OperationError  end
 
 Rules
-    cluster_admin (Access): The author is a cluster admin.
+    move_authority (Access): The author has permission to delete the original,
+        create the clone and make each referring edit in its own scope.
 
 With the Python module
     reply = c.call("AssetMove", {
-        "author_kind": "User",
-        "author": 0,
-        "session": None,
-        "author_time": 0,
+        "header": {
+            "author_kind": "User",
+            "author": 0,
+            "session": None,
+            "author_time": 0,
+            "operation_id": 0,
+            "nonce": bytes(8),
+        },
         "mutations": [],
         "signature": None,
+        "signing_context_hint": None,
     })
     # Refused or Failed raises od.Refused.
 "####,
-        holds: &["AuthoredWrite", "BlockFrame", "OperationError"],
+        holds: &["ProposedWrite", "BlockFrame", "OperationError"],
     },
     Operation {
         name: "SecretValue",
         number: 53,
         text: r####"SecretValue: operation 53, 65589 in a frame
 
-Create one secret or update its value and optionally repin deployments and
-ingress certificates. For custody, sign the placement and encrypted parts as
-specified by CustodialWriteParts. For primary credentials the leader replaces
-value with PrimarySealed.
+Create a secret and its placement or update its value and optionally repin
+deployments and ingress certificates. The client encrypts the value to the key
+of the scope of the secret: its space, or the leader scope for a secret of the
+cluster. The placement is present only on creation. Sign the encrypted parts
+as specified by CustodialWriteParts.
 
 Sequence: the state, who sends, the message, the state after
     start       you      Request@1: SecretWrite     Processing
@@ -9616,65 +10995,61 @@ Sequence: the state, who sends, the message, the state after
     Processing  primary  Refused@3: OperationError  end
 
 Rules
-    mutations (Access): The secret and each Deployment or Ingress updated with
-        it pass the access laws of their roots.
+    mutations (Access): The author must satisfy the access laws of the Secret,
+        its initial SecretPlacement on creation and each Deployment or Ingress
+        updated with it.
 
 With the Python module
     reply = c.call("SecretValue", {
         "write": {
-            "author_kind": "User",
-            "author": 0,
-            "session": None,
-            "author_time": 0,
+            "header": {
+                "author_kind": "User",
+                "author": 0,
+                "session": None,
+                "author_time": 0,
+                "operation_id": 0,
+                "nonce": bytes(8),
+            },
             "mutations": [],
             "signature": None,
+            "signing_context_hint": None,
         },
-        "parts": None,
+        "parts": {
+            "custody": {
+                "cluster": bytes(32),
+                "suite": "Standard",
+                "key": {
+                    "id": 0,
+                    "scope": {"kind": {"SpaceScope": {"id": 0}}},
+                    "epoch": 0,
+                    "state": {"Pending": {}},
+                },
+            },
+            "encrypted_value": b'',
+            "wrap": {
+                "point": bytes(32),
+                "ciphertext": b'',
+                "challenge": bytes(32),
+                "response": bytes(32),
+                "second": None,
+                "origin": bytes(32),
+            },
+        },
     })
     # Refused or Failed raises od.Refused.
 "####,
         holds: &["SecretWrite", "BlockFrame", "OperationError"],
-    },
-    Operation {
-        name: "SecretPlacement",
-        number: 54,
-        text: r####"SecretPlacement: operation 54, 65590 in a frame
-
-Sign the new placement with value and sealed absent. Copy the entire seal from
-the preceding version, even after key rotation.
-
-Sequence: the state, who sends, the message, the state after
-    start       you      Request@1: AuthoredWrite   Processing
-    Processing  primary  Written@2: BlockFrame      end
-    Processing  primary  Refused@3: OperationError  end
-
-Rules
-    mutations (Access): Each secret passes what the access laws of Secret
-        require for updating.
-
-With the Python module
-    reply = c.call("SecretPlacement", {
-        "author_kind": "User",
-        "author": 0,
-        "session": None,
-        "author_time": 0,
-        "mutations": [],
-        "signature": None,
-    })
-    # Refused or Failed raises od.Refused.
-"####,
-        holds: &["AuthoredWrite", "BlockFrame", "OperationError"],
     },
     Operation {
         name: "SecretMove",
         number: 55,
         text: r####"SecretMove: operation 55, 65591 in a frame
 
-The authorized client opens the pinned source and supplies fresh encrypted
-parts for the destination. Omit value and sealed in the clone. Use the
-custodial digest and seal the wrap against the clone's new ID. Include each
-referring Ingress with only its certificate pin changed to the clone and
-version 1.
+The authorised client opens the pinned source and supplies fresh encrypted
+parts for the destination. Omit sealed in the clone. Create its placement
+under the same name, update each affected Deployment or Ingress pin to version
+1 of the clone, then delete the source placement and secret. The leader seals
+the wrap against the assigned ID of the clone.
 
 Sequence: the state, who sends, the message, the state after
     start       you      Request@1: SecretWrite     Processing
@@ -9682,57 +11057,52 @@ Sequence: the state, who sends, the message, the state after
     Processing  primary  Refused@3: OperationError  end
 
 Rules
-    cluster_admin (Access): The author is a cluster admin. A system secret
-        does not move, and no secret becomes one. Each certificate pin update
-        also requires ingress management on the target deployment and
-        secret.view in the destination space.
+    move_authority (Access): The author has permission to delete the original,
+        create the clone and make each referring edit in its own scope. A
+        system secret does not move, and no secret becomes one. Each
+        certificate pin update also requires ingress management on the target
+        deployment and secret.view in the destination space.
 
 With the Python module
     reply = c.call("SecretMove", {
         "write": {
-            "author_kind": "User",
-            "author": 0,
-            "session": None,
-            "author_time": 0,
+            "header": {
+                "author_kind": "User",
+                "author": 0,
+                "session": None,
+                "author_time": 0,
+                "operation_id": 0,
+                "nonce": bytes(8),
+            },
             "mutations": [],
             "signature": None,
+            "signing_context_hint": None,
         },
-        "parts": None,
+        "parts": {
+            "custody": {
+                "cluster": bytes(32),
+                "suite": "Standard",
+                "key": {
+                    "id": 0,
+                    "scope": {"kind": {"SpaceScope": {"id": 0}}},
+                    "epoch": 0,
+                    "state": {"Pending": {}},
+                },
+            },
+            "encrypted_value": b'',
+            "wrap": {
+                "point": bytes(32),
+                "ciphertext": b'',
+                "challenge": bytes(32),
+                "response": bytes(32),
+                "second": None,
+                "origin": bytes(32),
+            },
+        },
     })
     # Refused or Failed raises od.Refused.
 "####,
         holds: &["SecretWrite", "BlockFrame", "OperationError"],
-    },
-    Operation {
-        name: "ViewedUpdates",
-        number: 56,
-        text: r####"ViewedUpdates: operation 56, 65592 in a frame
-
-Sign the visible update. Restore omitted credentials, token hashes and link
-keys from the preceding version.
-
-Sequence: the state, who sends, the message, the state after
-    start       you      Request@1: AuthoredWrite   Processing
-    Processing  primary  Written@2: BlockFrame      end
-    Processing  primary  Refused@3: OperationError  end
-
-Rules
-    mutations (Access): Each update passes what the access laws of its root
-        require for it: the revocation of a link or of a session, the decision
-        on an agent session, or the rename of the author's own user.
-
-With the Python module
-    reply = c.call("ViewedUpdates", {
-        "author_kind": "User",
-        "author": 0,
-        "session": None,
-        "author_time": 0,
-        "mutations": [],
-        "signature": None,
-    })
-    # Refused or Failed raises od.Refused.
-"####,
-        holds: &["AuthoredWrite", "BlockFrame", "OperationError"],
     },
     Operation {
         name: "UserApproval",
@@ -9740,78 +11110,62 @@ With the Python module
         text: r####"UserApproval: operation 57, 65593 in a frame
 
 Approve a user with grants or reject the pending account. The approver signs
-the decision and all grant creates together. In VerifiedWrites activation
-after invitation or recovery requires the approver's permanent UserKey.
-Rejection uses a UserSigningKey. Both bind the pending user's unrevoked
-credentials by admission digest. Retain the user's preceding authentication
-data and password hash.
+the decision and all grant creates together. In both modes activation after
+invitation or recovery requires the approver's permanent UserKey. Rejection
+uses a UserSigningKey. Both bind the pending user's unrevoked credentials by
+admission digest. Submit the complete User and change only its status.
 
 Sequence: the state, who sends, the message, the state after
-    start       you      Request@1: AuthoredWrite   Processing
+    start       you      Request@1: ProposedWrite   Processing
     Processing  primary  Written@2: BlockFrame      end
     Processing  primary  Refused@3: OperationError  end
 
 Rules
-    cluster_admin (Access): The author is a cluster admin.
+    cluster_admin (Access): The author is a cluster admin. Only initial
+        approval may include grants. Each create must separately pass the
+        grant access laws against the preceding state. The approved user may
+        be named as a subject.
 
 With the Python module
     reply = c.call("UserApproval", {
-        "author_kind": "User",
-        "author": 0,
-        "session": None,
-        "author_time": 0,
+        "header": {
+            "author_kind": "User",
+            "author": 0,
+            "session": None,
+            "author_time": 0,
+            "operation_id": 0,
+            "nonce": bytes(8),
+        },
         "mutations": [],
         "signature": None,
+        "signing_context_hint": None,
     })
     # Refused or Failed raises od.Refused.
 "####,
-        holds: &["AuthoredWrite", "BlockFrame", "OperationError"],
+        holds: &["ProposedWrite", "BlockFrame", "OperationError"],
     },
     Operation {
         name: "CustodialKey",
         number: 58,
         text: r####"CustodialKey: operation 58, 65594 in a frame
 
-Return the established write key. A pending latest epoch returns Unavailable
-until the custodian completes its exchange.
+Return the established write key of a scope. A pending latest epoch returns
+Unavailable until the custodian completes its exchange.
 
 Sequence: the state, who sends, the message, the state after
-    start       you      Request@1: u64               Processing
-    Processing  primary  Result@2: CustodyKeyContext  end
-    Processing  primary  Refused@3: Failure           end
+    start       you      Request@1: CustodialKeyRequest  Processing
+    Processing  primary  Result@2: CustodyKeyContext     end
+    Processing  primary  Refused@3: Failure              end
 
 Rules
-    session (Access): An authenticated session can request a public space
-        encryption key. The write checks access.
+    session (Access): An authenticated session can request the public
+        encryption key of any scope. The write checks access.
 
 With the Python module
-    reply = c.call("CustodialKey", 0)
+    reply = c.call("CustodialKey", {"scope": {"kind": {"SpaceScope": {"id": 0}}}})
     # Refused or Failed raises od.Refused.
 "####,
-        holds: &["CustodyKeyContext", "Failure"],
-    },
-    Operation {
-        name: "PrepareReveal",
-        number: 59,
-        text: r####"PrepareReveal: operation 59, 65595 in a frame
-
-Return the release context of a reveal of this version, which the requester
-binds its ReleaseRequest to.
-
-Sequence: the state, who sends, the message, the state after
-    start       you      Request@1: SecretRef      Processing
-    Processing  primary  Result@2: ReleaseContext  end
-    Processing  primary  Refused@3: Failure        end
-
-Rules
-    session (Access): Preparing a release requires the same authority as
-        revealing the exact version.
-
-With the Python module
-    reply = c.call("PrepareReveal", {"secret_id": 0, "version": 0})
-    # Refused or Failed raises od.Refused.
-"####,
-        holds: &["SecretRef", "ReleaseContext", "Failure"],
+        holds: &["CustodialKeyRequest", "CustodyKeyContext", "Failure"],
     },
     Operation {
         name: "EnableWrites",
@@ -9821,72 +11175,89 @@ With the Python module
 Authorise one temporary public key using an existing permanent credential.
 
 Sequence: the state, who sends, the message, the state after
-    start       you      Request@1: AuthoredWrite   Processing
+    start       you      Request@1: ProposedWrite   Processing
     Processing  primary  Written@2: BlockFrame      end
     Processing  primary  Refused@3: OperationError  end
 
 With the Python module
     reply = c.call("EnableWrites", {
-        "author_kind": "User",
-        "author": 0,
-        "session": None,
-        "author_time": 0,
+        "header": {
+            "author_kind": "User",
+            "author": 0,
+            "session": None,
+            "author_time": 0,
+            "operation_id": 0,
+            "nonce": bytes(8),
+        },
         "mutations": [],
         "signature": None,
+        "signing_context_hint": None,
     })
     # Refused or Failed raises od.Refused.
 "####,
-        holds: &["AuthoredWrite", "BlockFrame", "OperationError"],
+        holds: &["ProposedWrite", "BlockFrame", "OperationError"],
     },
     Operation {
-        name: "RevokeSigningSession",
+        name: "RevokeUserSigningKey",
         number: 61,
-        text: r####"RevokeSigningSession: operation 61, 65597 in a frame
+        text: r####"RevokeUserSigningKey: operation 61, 65597 in a frame
 
-Sign all live key revocations of one session. Also close the reported bearer.
+Revoke one temporary signing key of the authenticated user.
 
 Sequence: the state, who sends, the message, the state after
-    start       you      Request@1: AuthoredWrite  Processing
-    Processing  primary  Result@2: Empty           end
-    Processing  primary  Refused@3: Failure        end
+    start       you      Request@1: ProposedWrite   Processing
+    Processing  primary  Written@2: BlockFrame      end
+    Processing  primary  Refused@3: OperationError  end
 
 With the Python module
-    reply = c.call("RevokeSigningSession", {
-        "author_kind": "User",
-        "author": 0,
-        "session": None,
-        "author_time": 0,
+    reply = c.call("RevokeUserSigningKey", {
+        "header": {
+            "author_kind": "User",
+            "author": 0,
+            "session": None,
+            "author_time": 0,
+            "operation_id": 0,
+            "nonce": bytes(8),
+        },
         "mutations": [],
         "signature": None,
+        "signing_context_hint": None,
     })
     # Refused or Failed raises od.Refused.
 "####,
-        holds: &["AuthoredWrite", "Empty", "Failure"],
+        holds: &["ProposedWrite", "BlockFrame", "OperationError"],
     },
     Operation {
         name: "RevokeUserKey",
         number: 62,
         text: r####"RevokeUserKey: operation 62, 65598 in a frame
 
-Revoke one permanent key using a live permanent credential of its owner.
+Revoke one permanent key of the caller. Keep a usable login method. In both
+modes a live permanent key of the owner signs and another permanent key must
+remain. Both native keys and passkeys qualify.
 
 Sequence: the state, who sends, the message, the state after
-    start       you      Request@1: AuthoredWrite   Processing
+    start       you      Request@1: ProposedWrite   Processing
     Processing  primary  Written@2: BlockFrame      end
     Processing  primary  Refused@3: OperationError  end
 
 With the Python module
     reply = c.call("RevokeUserKey", {
-        "author_kind": "User",
-        "author": 0,
-        "session": None,
-        "author_time": 0,
+        "header": {
+            "author_kind": "User",
+            "author": 0,
+            "session": None,
+            "author_time": 0,
+            "operation_id": 0,
+            "nonce": bytes(8),
+        },
         "mutations": [],
         "signature": None,
+        "signing_context_hint": None,
     })
     # Refused or Failed raises od.Refused.
 "####,
-        holds: &["AuthoredWrite", "BlockFrame", "OperationError"],
+        holds: &["ProposedWrite", "BlockFrame", "OperationError"],
     },
     Operation {
         name: "RegisterUserKey",
@@ -9896,73 +11267,76 @@ With the Python module
 Endorse a new permanent key with an existing credential of its owner.
 
 Sequence: the state, who sends, the message, the state after
-    start       you      Request@1: AuthoredWrite   Processing
+    start       you      Request@1: ProposedWrite   Processing
     Processing  primary  Written@2: BlockFrame      end
     Processing  primary  Refused@3: OperationError  end
 
 With the Python module
     reply = c.call("RegisterUserKey", {
-        "author_kind": "User",
-        "author": 0,
-        "session": None,
-        "author_time": 0,
+        "header": {
+            "author_kind": "User",
+            "author": 0,
+            "session": None,
+            "author_time": 0,
+            "operation_id": 0,
+            "nonce": bytes(8),
+        },
         "mutations": [],
         "signature": None,
+        "signing_context_hint": None,
     })
     # Refused or Failed raises od.Refused.
 "####,
-        holds: &["AuthoredWrite", "BlockFrame", "OperationError"],
+        holds: &["ProposedWrite", "BlockFrame", "OperationError"],
     },
     Operation {
         name: "AdmitAdmin",
         number: 64,
         text: r####"AdmitAdmin: operation 64, 65600 in a frame
 
-The founding administrative key signs a new user, its cluster administrator
-grant and one permanent ES256 credential. No login.
+The root signs a new user, its profile, its cluster administrator grant and
+one permanent credential. No login.
 
 Sequence: the state, who sends, the message, the state after
-    start       you      Request@1: AuthoredWrite  Processing
+    start       you      Request@1: ProposedWrite  Processing
     Processing  primary  Result@2: Empty           end
     Processing  primary  Refused@3: Failure        end
 
 With the Python module
     reply = c.call("AdmitAdmin", {
-        "author_kind": "User",
-        "author": 0,
-        "session": None,
-        "author_time": 0,
+        "header": {
+            "author_kind": "User",
+            "author": 0,
+            "session": None,
+            "author_time": 0,
+            "operation_id": 0,
+            "nonce": bytes(8),
+        },
         "mutations": [],
         "signature": None,
+        "signing_context_hint": None,
     })
     # Refused or Failed raises od.Refused.
 "####,
-        holds: &["AuthoredWrite", "Empty", "Failure"],
+        holds: &["ProposedWrite", "Empty", "Failure"],
     },
     Operation {
         name: "CheckSignedLink",
         number: 65,
         text: r####"CheckSignedLink: operation 65, 65601 in a frame
 
-Check the signed key create and return only public inputs for redemption.
+A validated recovery link discloses the target's complete User.
 
 Sequence: the state, who sends, the message, the state after
-    start       you      Request@1: AuthoredWrite     Processing
+    start       you      Request@1: SignedLinkCheck   Processing
     Processing  primary  Result@2: RedemptionContext  end
     Processing  primary  Refused@3: Failure           end
 
 With the Python module
-    reply = c.call("CheckSignedLink", {
-        "author_kind": "User",
-        "author": 0,
-        "session": None,
-        "author_time": 0,
-        "mutations": [],
-        "signature": None,
-    })
-    # Refused or Failed raises od.Refused.
+    # The browser proves possession of the copy key before requesting
+    # a recovery profile. The link's private seed stays in the browser.
 "####,
-        holds: &["AuthoredWrite", "RedemptionContext", "Failure"],
+        holds: &["SignedLinkCheck", "RedemptionContext", "Failure"],
     },
     Operation {
         name: "CreateSignedLink",
@@ -9973,22 +11347,27 @@ Submit a signed CreateInvite or CreateRecovery and return its allocated parent
 ID.
 
 Sequence: the state, who sends, the message, the state after
-    start       you      Request@1: AuthoredWrite  Processing
+    start       you      Request@1: ProposedWrite  Processing
     Processing  primary  Result@2: u64             end
     Processing  primary  Refused@3: Failure        end
 
 With the Python module
     reply = c.call("CreateSignedLink", {
-        "author_kind": "User",
-        "author": 0,
-        "session": None,
-        "author_time": 0,
+        "header": {
+            "author_kind": "User",
+            "author": 0,
+            "session": None,
+            "author_time": 0,
+            "operation_id": 0,
+            "nonce": bytes(8),
+        },
         "mutations": [],
         "signature": None,
+        "signing_context_hint": None,
     })
     # Refused or Failed raises od.Refused.
 "####,
-        holds: &["AuthoredWrite", "Failure"],
+        holds: &["ProposedWrite", "Failure"],
     },
     Operation {
         name: "SubmitSignedLink",
@@ -9999,50 +11378,498 @@ Submit AcceptInvite or RedeemRecovery signed by the stored copy key. Return
 the locked user ID.
 
 Sequence: the state, who sends, the message, the state after
-    start       you      Request@1: AuthoredWrite  Processing
+    start       you      Request@1: ProposedWrite  Processing
     Processing  primary  Result@2: u64             end
     Processing  primary  Refused@3: Failure        end
 
 With the Python module
     reply = c.call("SubmitSignedLink", {
-        "author_kind": "User",
-        "author": 0,
-        "session": None,
-        "author_time": 0,
+        "header": {
+            "author_kind": "User",
+            "author": 0,
+            "session": None,
+            "author_time": 0,
+            "operation_id": 0,
+            "nonce": bytes(8),
+        },
         "mutations": [],
         "signature": None,
+        "signing_context_hint": None,
     })
     # Refused or Failed raises od.Refused.
 "####,
-        holds: &["AuthoredWrite", "Failure"],
+        holds: &["ProposedWrite", "Failure"],
     },
     Operation {
         name: "RegisterLinkKey",
         number: 68,
         text: r####"RegisterLinkKey: operation 68, 65604 in a frame
 
-Submit a UserInviteKey, UserRecoveryKey or NodeInviteKey in the issuer's
-signed EntityWrites create with ID zero. Return its committed ID, reusing the
-same record for the same copy. This neither consumes a use nor changes
-credentials.
+Register a fresh copy of a user, node or agent invitation or recovery. The
+issuer signs a normal create with ID zero before sharing the URL. Return its
+committed ID. Registration consumes no use.
 
 Sequence: the state, who sends, the message, the state after
-    start       you      Request@1: AuthoredWrite  Processing
+    start       you      Request@1: ProposedWrite  Processing
     Processing  primary  Result@2: u64             end
     Processing  primary  Refused@3: Failure        end
 
 With the Python module
     reply = c.call("RegisterLinkKey", {
-        "author_kind": "User",
-        "author": 0,
-        "session": None,
-        "author_time": 0,
+        "header": {
+            "author_kind": "User",
+            "author": 0,
+            "session": None,
+            "author_time": 0,
+            "operation_id": 0,
+            "nonce": bytes(8),
+        },
         "mutations": [],
         "signature": None,
+        "signing_context_hint": None,
     })
     # Refused or Failed raises od.Refused.
 "####,
-        holds: &["AuthoredWrite", "Failure"],
+        holds: &["ProposedWrite", "Failure"],
+    },
+    Operation {
+        name: "ApproveAgentKey",
+        number: 69,
+        text: r####"ApproveAgentKey: operation 69, 65605 in a frame
+
+Approve the requested key. The leader records the read session approval
+separately.
+
+Sequence: the state, who sends, the message, the state after
+    start       you      Request@1: ProposedWrite   Processing
+    Processing  primary  Written@2: BlockFrame      end
+    Processing  primary  Refused@3: OperationError  end
+
+With the Python module
+    reply = c.call("ApproveAgentKey", {
+        "header": {
+            "author_kind": "User",
+            "author": 0,
+            "session": None,
+            "author_time": 0,
+            "operation_id": 0,
+            "nonce": bytes(8),
+        },
+        "mutations": [],
+        "signature": None,
+        "signing_context_hint": None,
+    })
+    # Refused or Failed raises od.Refused.
+"####,
+        holds: &["ProposedWrite", "BlockFrame", "OperationError"],
+    },
+    Operation {
+        name: "RevokeAgentSigningKey",
+        number: 70,
+        text: r####"RevokeAgentSigningKey: operation 70, 65606 in a frame
+
+Revoke one agent signing key independently of the read session.
+
+Sequence: the state, who sends, the message, the state after
+    start       you      Request@1: ProposedWrite   Processing
+    Processing  primary  Written@2: BlockFrame      end
+    Processing  primary  Refused@3: OperationError  end
+
+With the Python module
+    c.revoke_signing_key()
+    # Revoke the collected key while the connection is still authenticated.
+"####,
+        holds: &["ProposedWrite", "BlockFrame", "OperationError"],
+    },
+    Operation {
+        name: "RevokeLink",
+        number: 71,
+        text: r####"RevokeLink: operation 71, 65607 in a frame
+
+Revoke an invitation or recovery link. Include both partitions.
+
+Sequence: the state, who sends, the message, the state after
+    start       you      Request@1: ProposedWrite   Processing
+    Processing  primary  Written@2: BlockFrame      end
+    Processing  primary  Refused@3: OperationError  end
+
+Rules
+    revoke (Access): Submit one complete update at the next version of
+        UserInvite, UserRecovery, NodeInvite or AgentSessionInvite. Change
+        only status from Active to Revoked. Apply the entity's revocation
+        permissions.
+
+With the Python module
+    reply = c.call("RevokeLink", {
+        "header": {
+            "author_kind": "User",
+            "author": 0,
+            "session": None,
+            "author_time": 0,
+            "operation_id": 0,
+            "nonce": bytes(8),
+        },
+        "mutations": [],
+        "signature": None,
+        "signing_context_hint": None,
+    })
+    # Refused or Failed raises od.Refused.
+"####,
+        holds: &["ProposedWrite", "BlockFrame", "OperationError"],
+    },
+    Operation {
+        name: "KeyLogin",
+        number: 72,
+        text: r####"KeyLogin: operation 72, 65608 in a frame
+
+Prove possession of a live Ed25519 or P-256 key. Consume the challenge once.
+Only the resulting read session enters the log.
+
+Sequence: the state, who sends, the message, the state after
+    start          you      Begin@1: Empty             Starting
+    Starting       primary  Challenge@2: KeyChallenge  AwaitingProof
+    Starting       primary  Refused@5: Failure         end
+    AwaitingProof  you      Proof@3: KeyAssertion      Verifying
+    Verifying      primary  Authenticated@4: SignedIn  end
+    Verifying      primary  Refused@5: Failure         end
+
+With the Python module
+    exchange = c.open("KeyLogin", message="Begin")
+    message, value = c.next("KeyLogin", exchange)
+    # c.next gives one message of the sequence at a time, as its name and value.
+    # c.send("KeyLogin", exchange, value, message="Proof") sends Proof.
+"####,
+        holds: &[
+            "Empty",
+            "KeyChallenge",
+            "KeyAssertion",
+            "SignedIn",
+            "Failure",
+        ],
+    },
+    Operation {
+        name: "RootRecovery",
+        number: 73,
+        text: r####"RootRecovery: operation 73, 65609 in a frame
+
+Read the control sequence, the key inventory, the recovery coverage and the
+pending work of the key reconciler. It supplies no recovery copy. The numbers
+18, 74 and 75 belonged to operations of the earlier key design. None is used
+again.
+
+Sequence: the state, who sends, the message, the state after
+    start          you      Begin@1: Empty               Starting
+    Starting       primary  Challenge@2: KeyChallenge    AwaitingProof
+    Starting       primary  Refused@5: Failure           end
+    AwaitingProof  you      Proof@3: RootSignerAnswer    Verifying
+    Verifying      primary  Result@4: RecoveryInventory  end
+    Verifying      primary  Refused@5: Failure           end
+
+Rules
+    current (Access): One signer of RootSigning of the current control state
+        signs the one-use challenge.
+
+With the Python module
+    exchange = c.open("RootRecovery", message="Begin")
+    message, value = c.next("RootRecovery", exchange)
+    # c.next gives one message of the sequence at a time, as its name and value.
+    # c.send("RootRecovery", exchange, value, message="Proof") sends Proof.
+"####,
+        holds: &[
+            "Empty",
+            "KeyChallenge",
+            "RootSignerAnswer",
+            "RecoveryInventory",
+            "Failure",
+        ],
+    },
+    Operation {
+        name: "RotateCustodialKeys",
+        number: 76,
+        text: r####"RotateCustodialKeys: operation 76, 65612 in a frame
+
+Reserve the next custodial key epoch of one scope: a space, ingress or the
+leader scope. Existing ciphertext retains its original key. The receipt
+confirms reservation. The custodians establish the key of a space or of
+ingress through AcquireCustody. The leader establishes the key of the leader
+scope alone.
+
+Sequence: the state, who sends, the message, the state after
+    start       you      Request@1: ProposedWrite   Processing
+    Processing  primary  Written@2: BlockFrame      end
+    Processing  primary  Refused@3: OperationError  end
+
+Rules
+    rotate (Access): The author holds custody.rotate in the target space or
+        cluster_custody.rotate for ingress and leader scopes. The ordinary
+        author proof covers exactly one CustodialKey create with zero ID, the
+        same scope as the latest established key, the next epoch and Pending
+        state. A pending epoch precludes another reservation.
+
+With the Python module
+    c.rotate_custodial_keys(scope)
+    # Requires delegated custody.rotate. The scope is a space number, "ingress" or "leader". The receipt confirms reservation.
+"####,
+        holds: &["ProposedWrite", "BlockFrame", "OperationError"],
+    },
+    Operation {
+        name: "RestoreCustody",
+        number: 79,
+        text: r####"RestoreCustody: operation 79, 65615 in a frame
+
+A holder of a recovery key takes the part of a donor for one entitled
+principal. Repeat the request while missing is not empty. A request of the
+principal waits for the root for ten seconds after each call. Nothing is
+recorded under this operation. AcquireCustody records the pair of a join under
+Tdh2a. The number 78 is not used: a control decision grants custody.
+
+Sequence: the state, who sends, the message, the state after
+    start       you      Request@1: CustodyRestoreRequest  Processing
+    Processing  primary  Result@2: CustodyRestoreStatus    end
+    Processing  primary  Refused@3: Failure                end
+
+Rules
+    root (Access): One signer of RootSigning of the current control state
+        signs the request, which names the current control head. The recipient
+        principal holds a live entitlement. An answer reaches only the request
+        that it names, and the receiver checks the material against the public
+        key or point.
+
+With the Python module
+    reply = c.call("RestoreCustody", {
+        "control_head": bytes(32),
+        "principal_id": 0,
+        "transfers": [],
+        "nonce": bytes(32),
+        "signer_id": 0,
+        "signature": bytes(64),
+    })
+    # Refused or Failed raises od.Refused.
+"####,
+        holds: &["CustodyRestoreRequest", "CustodyRestoreStatus", "Failure"],
+    },
+    Operation {
+        name: "SubmitControl",
+        number: 80,
+        text: r####"SubmitControl: operation 80, 65616 in a frame
+
+Any caller relays a signed control decision. The leader verifies it and
+applies it through System.ApplyControl at the start of its next block.
+
+Sequence: the state, who sends, the message, the state after
+    start       you      Request@1: ControlSubmission  Processing
+    Processing  primary  Result@2: Empty               end
+    Processing  primary  Refused@3: Failure            end
+
+Rules
+    relay (Access): Any caller relays a decision. The signatures of the
+        decision authorise it under the access laws of ControlWrite, and the
+        caller adds nothing to them.
+    admitted_nodes (Access): The submission may include one Node without
+        worker capabilities for each unbound leader or standby. An appointment
+        requires no Node. A decision that replaces the signing key of the
+        leader is not submitted here.
+
+With the Python module
+    reply = c.call("SubmitControl", {
+        "control_seq": 0,
+        "write": {
+            "changes": {"mutations": [], "effects": None, "operation_id": 0},
+            "signatures": [],
+        },
+        "nodes": [],
+    })
+    # Refused or Failed raises od.Refused.
+"####,
+        holds: &["ControlSubmission", "Empty", "Failure"],
+    },
+    Operation {
+        name: "RotateGuardKey",
+        number: 81,
+        text: r####"RotateGuardKey: operation 81, 65617 in a frame
+
+Reserve the next version of the guard key. Existing values keep the version
+that sealed them. The receipt confirms the reservation. The leader establishes
+the version through EstablishGuardKey.
+
+Sequence: the state, who sends, the message, the state after
+    start       you      Request@1: ProposedWrite   Processing
+    Processing  primary  Written@2: BlockFrame      end
+    Processing  primary  Refused@3: OperationError  end
+
+Rules
+    rotate (Access): The author holds cluster_custody.rotate. The ordinary
+        author proof covers exactly one GuardKey create with zero ID, the
+        version after the highest one and no commitment. A pending version
+        precludes another reservation.
+
+With the Python module
+    reply = c.call("RotateGuardKey", {
+        "header": {
+            "author_kind": "User",
+            "author": 0,
+            "session": None,
+            "author_time": 0,
+            "operation_id": 0,
+            "nonce": bytes(8),
+        },
+        "mutations": [],
+        "signature": None,
+        "signing_context_hint": None,
+    })
+    # Refused or Failed raises od.Refused.
+"####,
+        holds: &["ProposedWrite", "BlockFrame", "OperationError"],
+    },
+    Operation {
+        name: "RecoveryCopies",
+        number: 82,
+        text: r####"RecoveryCopies: operation 82, 65618 in a frame
+
+One signer of the root reads stored recovery copies, to open them with a
+recovery key it holds. Writes nothing.
+
+Sequence: the state, who sends, the message, the state after
+    start          you      Begin@1: Empty                  Starting
+    Starting       primary  Challenge@2: KeyChallenge       AwaitingProof
+    Starting       primary  Refused@5: Failure              end
+    AwaitingProof  you      Proof@3: RecoveryCopiesRequest  Verifying
+    Verifying      primary  Result@4: RecoveryCopyList      end
+    Verifying      primary  Refused@5: Failure              end
+
+Rules
+    signer (Access): One signer of RootSigning of the current control state
+        signs the one-use challenge.
+
+With the Python module
+    exchange = c.open("RecoveryCopies", message="Begin")
+    message, value = c.next("RecoveryCopies", exchange)
+    # c.next gives one message of the sequence at a time, as its name and value.
+    # c.send("RecoveryCopies", exchange, value, message="Proof") sends Proof.
+"####,
+        holds: &[
+            "Empty",
+            "KeyChallenge",
+            "RecoveryCopiesRequest",
+            "RecoveryCopyList",
+            "Failure",
+        ],
+    },
+    Operation {
+        name: "RewrapRecovery",
+        number: 83,
+        text: r####"RewrapRecovery: operation 83, 65619 in a frame
+
+The root creates recovery copies for the current recipients from material that
+the recovery client opened locally with an older recovery key.
+
+Sequence: the state, who sends, the message, the state after
+    start       you      Request@1: ProposedWrite  Processing
+    Processing  primary  Result@2: Empty           end
+    Processing  primary  Refused@3: Failure        end
+
+Rules
+    root (Access): The author is the root: the write carries a RootWriteProof
+        of the threshold of RootSigning of the current control state, and its
+        author ID is the current control_seq. Each mutation is a create of a
+        CustodialKeyRecovery or of a GuardKeyRecovery with zero ID.
+
+With the Python module
+    reply = c.call("RewrapRecovery", {
+        "header": {
+            "author_kind": "User",
+            "author": 0,
+            "session": None,
+            "author_time": 0,
+            "operation_id": 0,
+            "nonce": bytes(8),
+        },
+        "mutations": [],
+        "signature": None,
+        "signing_context_hint": None,
+    })
+    # Refused or Failed raises od.Refused.
+"####,
+        holds: &["ProposedWrite", "Empty", "Failure"],
+    },
+    Operation {
+        name: "RetireRecoveryCopies",
+        number: 84,
+        text: r####"RetireRecoveryCopies: operation 84, 65620 in a frame
+
+The root deletes recovery copies of earlier recipient references once copies
+for the current ones exist.
+
+Sequence: the state, who sends, the message, the state after
+    start       you      Request@1: ProposedWrite  Processing
+    Processing  primary  Result@2: Empty           end
+    Processing  primary  Refused@3: Failure        end
+
+Rules
+    root (Access): The author is the root: the write carries a RootWriteProof
+        of the threshold of RootSigning of the current control state, and its
+        author ID is the current control_seq. Each mutation is a delete of a
+        CustodialKeyRecovery or of a GuardKeyRecovery.
+
+With the Python module
+    reply = c.call("RetireRecoveryCopies", {
+        "header": {
+            "author_kind": "User",
+            "author": 0,
+            "session": None,
+            "author_time": 0,
+            "operation_id": 0,
+            "nonce": bytes(8),
+        },
+        "mutations": [],
+        "signature": None,
+        "signing_context_hint": None,
+    })
+    # Refused or Failed raises od.Refused.
+"####,
+        holds: &["ProposedWrite", "Empty", "Failure"],
+    },
+    Operation {
+        name: "ControlStatus",
+        number: 85,
+        text: r####"ControlStatus: operation 85, 65621 in a frame
+
+What a read session sees of control: the control sequence number, head and
+state, the recovery coverage and the pending work of the key reconciler. The
+caller trusts the leader for it. A reader that verifies takes the control
+sequence itself.
+
+Sequence: the state, who sends, the message, the state after
+    start       you      Request@1: Empty               Processing
+    Processing  primary  Result@2: ControlStatusReport  end
+    Processing  primary  Refused@3: Failure             end
+
+Rules
+    view (Access): The author holds a read session with cluster.view.
+
+With the Python module
+    reply = c.call("ControlStatus")
+    # Refused or Failed raises od.Refused.
+"####,
+        holds: &["Empty", "ControlStatusReport", "Failure"],
+    },
+    Operation {
+        name: "ReadControl",
+        number: 86,
+        text: r####"ReadControl: operation 86, 65622 in a frame
+
+Public evidence for bootstrap and refresh. Verify from a trusted pin.
+
+Sequence: the state, who sends, the message, the state after
+    start       you      Request@1: ControlQuery     Processing
+    Processing  primary  Result@2: ClusterBootstrap  end
+    Processing  primary  Refused@3: Failure          end
+
+With the Python module
+    reply = c.call("ReadControl", {"checkpoint": None, "after": None})
+    # Refused or Failed raises od.Refused.
+"####,
+        holds: &["ControlQuery", "ClusterBootstrap", "Failure"],
     },
 ];
 
@@ -10059,43 +11886,20 @@ pub(crate) const INDEX: &str = r####"Operations, each at /agent/operation/<name>
       6  DeploymentHistory     Require deployment view access, including for
                                deleted deployments.
       7  AuthMethods           Public sign-in policy for this cluster.
-      8  PasswordLogin         Authenticate this connection after session
-                               creation commits.
-      9  RevokeSession         Revoke the named user session and terminate its
-                               connections.
+      9  RevokeSession         Close a read session using the authenticated
+                               connection in either trust mode.
      10  Account               Return the account of the bound user: its name,
                                its sign-in methods, its passkeys and its
                                signing context.
-     11  RenameAccount         Set the name of the bound user.
-     12  ChangePassword        Set the password of the bound user.
-     13  PasskeyRegister       Bind the registration challenge to the signed-
-                               in user.
-     14  DeletePasskey         Revoke the UserKey of the WebAuthn credential
-                               ID, subject to the active sign-in policy.
-     15  RootAdmins            List accounts eligible for root recovery.
-     16  CreateRootAdmin       Create the user and grant and authenticate this
-                               connection.
-     17  RecoverRootAdmin      Replace credentials, invalidate existing
-                               sessions and authenticate this connection.
-     18  RotateRootKey         Authenticate the administrator's choice of key
-                               and strategy before preparing recovery.
-     19  LinkInfo              Return public details of a live invite or
-                               recovery link.
-     20  AcceptInvite          Consume one invite use with user creation.
-     21  RedeemRecovery        Consume the recovery link, replace credentials
-                               and revoke existing sessions.
-     22  CreateInvite          The proposed grants take effect only through
-                               approval.
-     23  CreateRecovery        Create a recovery link for the requested user
-                               ID.
+     15  RootAdmins            Any one signer of the root reads the
+                               administrator list.
+     17  RecoverRootAdmin      The root signs a complete replacement of the
+                               sign-in methods of an administrator.
      24  RequestAgentSession   Consume an agent invite and start a pending
                                request.
-     25  CollectAgentSession   Present the opaque pickup secret returned by
-                               RequestAgentSession.
-     26  CreateAgentSession    Create an immediately usable delegation for the
-                               bound user.
-     27  RevokeAgentSession    Reject a pending request or revoke an active
-                               delegation.
+     25  CollectAgentSession   Present the pickup secret.
+     27  RevokeAgentSession    Close a read session using the authenticated
+                               connection in either trust mode.
      28  EntityWrites          Create, update or delete eligible entities in
                                one write.
      29  StateSnapshot         Return the complete visible state at one
@@ -10107,8 +11911,7 @@ pub(crate) const INDEX: &str = r####"Operations, each at /agent/operation/<name>
                                deployment.
      33  ResetNixStore         Trim the repository and create or advance its
                                NixStoreGeneration once per accepted request.
-     34  ValidateRepository    Check the supplied source and requested
-                               selections.
+     34  ValidateRepository    Check selections against the named definition.
      35  Releases              List available software releases for a version.
      36  ArchiveStatus         Return the state of the archive of logs and
                                metrics for each node.
@@ -10122,73 +11925,92 @@ pub(crate) const INDEX: &str = r####"Operations, each at /agent/operation/<name>
                                metrics.
      41  DownloadAsset         Deliver a pinned version in order.
      42  UploadAsset           Begin declares the exact byte count.
-     44  RevealSecret          Recheck the binding and reveal authorization
-                               for this exact version.
+     44  RevealSecret          Transient.
      45  CheckCertificate      Primary credentials only.
-     46  UnlockSecrets         A root proof authorizes opening the local
-                               machine slots.
-     47  ClusterCaFingerprint  A caller allowed to create nodes can obtain the
-                               SHA-256 digest of the cluster CA public key
-                               encoded as DER SubjectPublicKeyInfo.
      48  EnrollmentRequest     Verify the invite and signed CSR against the
-                               proposed node identifier.
-     49  EnrollmentStatus      Poll with a signed CSR for the same key,
-                               including after restart or expiry.
+                               proposed TLS key fingerprint.
+     49  EnrollmentStatus      Poll with proof of the existing TLS key.
      50  DeploymentMove        Move a deployment and update its references.
      51  PlainValueMove        Move a plain value and update its references.
      52  AssetMove             Move an asset and update its references.
-     53  SecretValue           Create one secret or update its value and
-                               optionally repin deployments and ingress
-                               certificates.
-     54  SecretPlacement       Sign the new placement with value and sealed
-                               absent.
-     55  SecretMove            The authorized client opens the pinned source
+     53  SecretValue           Create a secret and its placement or update its
+                               value and optionally repin deployments and
+                               ingress certificates.
+     55  SecretMove            The authorised client opens the pinned source
                                and supplies fresh encrypted parts for the
                                destination.
-     56  ViewedUpdates         Sign the visible update.
      57  UserApproval          Approve a user with grants or reject the
                                pending account.
-     58  CustodialKey          Return the established write key.
-     59  PrepareReveal         Return the release context of a reveal of this
-                               version, which the requester binds its
-                               ReleaseRequest to.
+     58  CustodialKey          Return the established write key of a scope.
      60  EnableWrites          Authorise one temporary public key using an
                                existing permanent credential.
-     61  RevokeSigningSession  Sign all live key revocations of one session.
-     62  RevokeUserKey         Revoke one permanent key using a live permanent
-                               credential of its owner.
+     61  RevokeUserSigningKey  Revoke one temporary signing key of the
+                               authenticated user.
+     62  RevokeUserKey         Revoke one permanent key of the caller.
      63  RegisterUserKey       Endorse a new permanent key with an existing
                                credential of its owner.
-     64  AdmitAdmin            The founding administrative key signs a new
-                               user, its cluster administrator grant and one
-                               permanent ES256 credential.
-     65  CheckSignedLink       Check the signed key create and return only
-                               public inputs for redemption.
+     64  AdmitAdmin            The root signs a new user, its profile, its
+                               cluster administrator grant and one permanent
+                               credential.
+     65  CheckSignedLink       A validated recovery link discloses the
+                               target's complete User.
      66  CreateSignedLink      Submit a signed CreateInvite or CreateRecovery
                                and return its allocated parent ID.
      67  SubmitSignedLink      Submit AcceptInvite or RedeemRecovery signed by
                                the stored copy key.
-     68  RegisterLinkKey       Submit a UserInviteKey, UserRecoveryKey or
-                               NodeInviteKey in the issuer's signed
-                               EntityWrites create with ID zero.
+     68  RegisterLinkKey       Register a fresh copy of a user, node or agent
+                               invitation or recovery.
+     69  ApproveAgentKey       Approve the requested key.
+     70  RevokeAgentSigningKey Revoke one agent signing key independently of
+                               the read session.
+     71  RevokeLink            Revoke an invitation or recovery link.
+     72  KeyLogin              Prove possession of a live Ed25519 or P-256
+                               key.
+     73  RootRecovery          Read the control sequence, the key inventory,
+                               the recovery coverage and the pending work of
+                               the key reconciler.
+     76  RotateCustodialKeys   Reserve the next custodial key epoch of one
+                               scope: a space, ingress or the leader scope.
+     79  RestoreCustody        A holder of a recovery key takes the part of a
+                               donor for one entitled principal.
+     80  SubmitControl         Any caller relays a signed control decision.
+     81  RotateGuardKey        Reserve the next version of the guard key.
+     82  RecoveryCopies        One signer of the root reads stored recovery
+                               copies, to open them with a recovery key it
+                               holds.
+     83  RewrapRecovery        The root creates recovery copies for the
+                               current recipients from material that the
+                               recovery client opened locally with an older
+                               recovery key.
+     84  RetireRecoveryCopies  The root deletes recovery copies of earlier
+                               recipient references once copies for the
+                               current ones exist.
+     85  ControlStatus         What a read session sees of control: the
+                               control sequence number, head and state, the
+                               recovery coverage and the pending work of the
+                               key reconciler.
+     86  ReadControl           Public evidence for bootstrap and refresh.
 
 Entities, each at /agent/type/<name>.txt or <number>.txt
 
      1 Deployment              2 Instance                3 Node
      4 Secret                  5 PlainValue              6 Asset
      7 NetworkPolicy           8 Space                   9 User
-    10 VaultDirectory         11 AssetDirectory         12 AuthzGrantTemplate
-    13 AuthzGrant             14 SystemConfig           15 InstanceStatus
-    16 NodeObservedStatus     17 AgentSession           18 UserSession
-    19 NixStoreGeneration     20 SecretKeyslot          21 SpaceDomainPolicy
-    22 NodeAccessPolicy       23 LogChunk               24 DeploymentMetricsChunk
-    25 NodeMetricsChunk       26 AcmeIssuanceAttempt    27 UserInvite
-    28 UserRecovery           29 NodeInvite             30 NodeProfile
-    31 NodeReportedStatus     32 ServiceAccount         33 InstanceSession
-    34 RootKey                35 AgentSessionInvite     36 AssetContent
-    37 CustodialKey           38 CustodialKeyRecovery   39 CustodyAssignment
-    40 CustodianPair          41 CustodianContribution  42 ControlRecord
-    43 Ingress                44 UserKey                45 UserSigningKey
-    46 AgentSigningKey        47 UserInviteKey          48 UserRecoveryKey
-    49 NodeInviteKey
+    10 VaultDirectory         11 AssetDirectory         14 SystemConfig
+    15 InstanceStatus         16 NodeObservedStatus     17 AgentSession
+    18 UserSession            19 NixStoreGeneration     22 NodeAccessPolicy
+    23 LogChunk               24 DeploymentMetricsChunk 25 NodeMetricsChunk
+    26 AcmeIssuanceAttempt    27 UserInvite             28 UserRecovery
+    29 NodeInvite             30 NodeProfile            31 NodeReportedStatus
+    32 SpaceServiceAccount    33 InstanceSession        35 AgentSessionInvite
+    36 AssetContent           37 CustodialKey           38 CustodialKeyRecovery
+    40 CustodianPair          41 CustodianContribution  43 Ingress
+    44 UserKey                45 UserSigningKey         46 AgentSigningKey
+    47 UserInviteKey          48 UserRecoveryKey        49 NodeInviteKey
+    50 AgentSessionInviteKey  51 GuardKey               52 GuardKeyRecovery
+    53 ControlWrite           54 PrincipalInventory     55 ParticipantConnectivity
+    56 ClusterGrant           57 SpaceGrant             58 ClusterGrantTemplate
+    59 SpaceGrantTemplate     60 DomainAllocation       61 Source
+    62 ClusterServiceAccount  63 SecretPlacement        64 PlainValuePlacement
+    65 AssetPlacement         66 UserProfile
 "####;

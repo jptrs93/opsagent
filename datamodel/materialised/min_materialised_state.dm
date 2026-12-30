@@ -1,11 +1,11 @@
 import "block"
 import "entities/core"
 
-/// Minimum materialised state is an information contract at a block.
-/// For each stream the holder must retain enough information to compute
-/// its state root from scratch under the agreed hash scheme. A cached
-/// digest alone cannot substitute for its inputs. No hierarchy, record
-/// layout, iteration order or in-memory representation is prescribed.
+/// Minimum materialised state is the information a replica needs at a
+/// block to reproduce retained state and continue applying the protocol
+/// with the same results as replay from genesis. The replica can rebuild
+/// each commitment from this information. Storage layout is independent
+/// of the commitment scheme.
 ///
 /// The inputs include each retained entity version, its identity, write
 /// metadata and value (absent for a retained deletion). Include eligible
@@ -15,6 +15,10 @@ import "entities/core"
 /// The next entity ID and counts of pruned entities and
 /// versions must survive even when the last record of a type disappears.
 ///
+/// Recovery also requires the unexpired request identities for replay
+/// protection. WriteMetadata omits the nonce. A replica can reconstruct
+/// these identities from the corresponding verified event headers.
+///
 /// A snapshot reflects the retained set at its own block. Pruning neither
 /// forces a snapshot nor truncates the log. Log compaction and deletion
 /// of worker files, bucket objects and backups have separate lifecycles.
@@ -23,8 +27,10 @@ import "entities/core"
 /// are excluded. Viewer and node paths, indexes and cached sums are
 /// disposable derivatives. See docs/ubiquitous-language.md, Minimum
 /// materialised state, for the distinction between retained and derived
-/// information. The hash scheme in docs/engineering/refining-the-engine.md
-/// defines composition. storage/state_content.dm gives one encoding.
+/// information. Section 8.4 and Appendix F.9 of the state protocol
+/// specification define how retained records and the ordered changes
+/// to authorisation.dm contribute to the format 5 roots.
+/// storage/state_content.dm gives one encoding of retained versions.
 ///
 /// BlockMeta identifies the checkpoint. Its seal carries the two roots.
 /// The checkpoint envelope is separate from the inputs to those roots.

@@ -1,6 +1,6 @@
 // @generated from datamodel/entities/core/custodial_key_recovery.dm. Do not edit.
 
-use super::AsymmetricWrap;
+use super::{SealedCopy, WrappingKeyRef};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CustodialKeyRecovery {
@@ -12,7 +12,7 @@ pub struct CustodialKeyRecovery {
 pub struct LogicalCustodialKeyRecovery {
     pub id: u64,
     pub key_id: u64,
-    pub root_key_id: u64,
+    pub recipient: WrappingKeyRef,
     pub material: CustodialKeyRecoveryMaterial,
 }
 
@@ -24,13 +24,13 @@ pub enum CustodialKeyRecoveryMaterial {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Standard {
-    pub wrapped_private_key: AsymmetricWrap,
+    pub wrapped_private_key: SealedCopy,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Threshold {
     pub custodian_point: [u8; 32],
-    pub primary_point: [u8; 32],
-    pub wrapped_custodian_share: AsymmetricWrap,
-    pub wrapped_primary_share: AsymmetricWrap,
+    pub leader_point: [u8; 32],
+    pub wrapped_custodian_share: SealedCopy,
+    pub wrapped_leader_share: SealedCopy,
 }

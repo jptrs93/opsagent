@@ -4,6 +4,7 @@
 // switching tabs.
 
 import van from "vanjs-core";
+import {sourcesPage} from "./sources.js";
 import {statusPage} from "./status.js";
 import {deploymentEditorWidget} from "../components/deploymentEditorWidget.js";
 import {api} from "../browser/index.js";
@@ -16,6 +17,7 @@ import {
     nodesS,
     secretRefsS,
     serviceAccountsS,
+    sourcesS,
     spacesS,
     plainValueRefsS,
     vaultDirectoriesS,
@@ -56,6 +58,7 @@ export function deploymentsPage(onOpenLogs = () => {}, options = {}) {
         vaultDirectories: vaultDirectoriesS,
         assetDirectories: assetDirectoriesS,
         serviceAccounts: serviceAccountsS,
+        sources: sourcesS,
     });
 
     const tabs = van.state([]);
@@ -159,6 +162,7 @@ export function deploymentsPage(onOpenLogs = () => {}, options = {}) {
     // Crowded tabs shrink and truncate instead of scrolling.
     const strip = tabStrip({label: "Deployments"},
         tabButton({id: OVERVIEW, activeTab, title: "Overview", testid: `deployments-tab-${OVERVIEW}`}),
+        tabButton({id: "sources", activeTab, title: "Sources", testid: "deployments-tab-sources"}),
         () => div({class: "contents"}, ...tabs.val.map(item => tabButton({
             id: item.id,
             activeTab,
@@ -174,6 +178,7 @@ export function deploymentsPage(onOpenLogs = () => {}, options = {}) {
         }))),
     );
 
+    mountPanel("sources", sourcesPage());
     mountPanel(OVERVIEW, statusPage(onOpenLogs, {onUpdate: openEditTab, onCreate: openCreateTab, onMoved: closeMovedTab, onOpenMetrics: options.onOpenMetrics}));
 
     return div(

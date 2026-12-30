@@ -3,11 +3,10 @@ import {api} from "../browser/index.js";
 
 /**
  * Which login methods the server currently accepts, for pages that render
- * before a session exists (login, the root key page, link landing) and for the account
- * panel. `status` is 'loading' | 'ready' | 'error'. `requirePasskey` means
- * password sign-in is turned off.
+ * before a session exists (login, the root page, link landing) and for the account
+ * panel. `status` is 'loading' | 'ready' | 'error'.
  */
-export const authMethodsS = van.state({status: 'loading', passkeyLoginEnabled: true, requirePasskey: false, localCaAvailable: false, error: ''});
+export const authMethodsS = van.state({status: 'loading', passkeyLoginEnabled: true, localCaAvailable: false, error: ''});
 
 const FRESH_MS = 60_000;
 let loadedAt = 0;
@@ -19,22 +18,22 @@ let loadedAt = 0;
  * dependency on the login state and be rebuilt from scratch the moment a token
  * is stored, as happens during root setup.
  */
-export function loadAuthMethods() {
+export function loadAuthMethods({refresh = false} = {}) {
     queueMicrotask(async () => {
         // rawVal: a read of `.val` here would register the methods state as a
         // dependency of whichever page binding called us, and the 'loading'
         // write below would then rebuild that page, which calls us again.
         const current = authMethodsS.rawVal;
-        if (current.status === 'ready' && Date.now() - loadedAt < FRESH_MS) return;
+        if (!refresh && current.status === 'ready' && Date.now() - loadedAt < FRESH_MS) return;
         if (current.status !== 'loading') {
             authMethodsS.val = {...current, status: 'loading', error: ''};
         }
         try {
             const m = await api.authMethods();
             loadedAt = Date.now();
-            authMethodsS.val = {status: 'ready', signedAdmin: !!m.admin && !!m.passkeyLoginEnabled, passkeyLoginEnabled: !!m.passkeyLoginEnabled, requirePasskey: !!m.requirePasskey, localCaAvailable: !!m.localCaAvailable, error: ''};
+            authMethodsS.val = {status: 'ready', passkeyLoginEnabled: !!m.passkeyLoginEnabled, localCaAvailable: !!m.localCaAvailable, error: ''};
         } catch (e) {
-            authMethodsS.val = {status: 'error', passkeyLoginEnabled: true, requirePasskey: false, localCaAvailable: false, error: e?.message || 'request failed'};
+            authMethodsS.val = {status: 'error', passkeyLoginEnabled: true, localCaAvailable: false, error: e?.message || 'request failed'};
         }
     });
 }

@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/jptrs93/opsagent/rust/reconciler/apigen"
+	"github.com/jptrs93/opsagent/rust/reconciler/lib/repo/githubcredentials"
 )
 
 type SecretProvider interface {
@@ -29,6 +30,7 @@ type Persistence interface {
 }
 
 type RuntimeInputs struct {
+	Sources            githubcredentials.Provider
 	assets             AssetProvider
 	secrets            SecretProvider
 	plainValueProvider PlainValueProvider

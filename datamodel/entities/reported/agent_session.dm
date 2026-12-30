@@ -4,8 +4,8 @@ import "entities/core"
 ///
 /// - An agent requests a session with an agent session invite of the user:
 /// the request is the create of a session in the status pending, authored
-/// by the invite, and invite names it. A session a user creates for itself
-/// is approved from its start and names no invite.
+/// by the invite, and invite names it. Only historical sessions can
+/// start active without an invite.
 /// - A request can be approved for ten minutes, and an approved session can
 /// be collected for fifteen. No write closes one that has expired: the
 /// time of its write says so, and its status stays as it was written.
@@ -21,31 +21,36 @@ type AgentSession@R17 {
         Approved@2
         Rejected@3
         Revoked@4
+        Active@5
         transitions {
-            start -> Pending | Approved
+            start -> Pending | Active
             Pending -> Approved | Rejected
-            Approved -> Revoked
+            Approved -> Active | Revoked
+            Active -> Revoked
         }
     }
-    approved_at@5: ?i64
     requesting_address@6: string [redact]
     approval_code@7: ?core.NonEmptyString [redact]
+    /// Prepared at request time, usable only while Active. Older uncollected
+    /// sessions can lack a token and must be requested again.
     token@8: ?type AgentToken {
         hash@1: ?core.NonEmptyBytes [redact]
         prefix@2: core.NonEmptyString
-        expires_at@3: i64
+        /// Milliseconds from acceptance of the transition to Active.
+        lifetime@3: i64
     }
     /// the invite the request followed
     invite@9: ?core.AgentSessionInvite.id
-    /// Absent for requests without write access. The agent keeps the private key.
+    /// Required on new requests. Older sessions can lack this field.
     requested_signing_key@10: ?[32]u8
+    /// Set on approval. A read-side association for collection and display only.
+    signing_key_id@11: ?core.AgentSigningKey.id
     laws value {
-        token_follows_approval@1 {
-            assert token is absent || status == Approved || status == Revoked
+        token_lifetime@1 where token is present {
+            assert (token?.lifetime ?? 0) > 0 && (token?.lifetime ?? 0) <= 21600000
         }
-        approved_at_follows_status@2 {
-            assert approved_at is absent || status != Pending
-            assert approved_at is present || status == Pending || status == Rejected
+        active_has_token@2 {
+            assert status != Active || token is present
         }
     }
     laws instance {
@@ -66,7 +71,7 @@ type AgentSession@R17 {
     }
     laws access {
         owner@1 {
-            prose "An AgentSession is owned by its user. Only that user (themselves and not their agent) views, approves, rejects or revokes it. The one exception is revocation: an agent session also revokes itself."
+            prose "An AgentSession is owned by its user. That user in person may view, approve, reject or revoke it. An agent may also view and revoke its own session."
         }
     }
 }

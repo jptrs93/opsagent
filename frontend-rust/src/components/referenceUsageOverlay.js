@@ -60,7 +60,7 @@ export function referenceUsageOverlay(resourceType, resourceName, deployments, s
                         deploymentTable,
                     ),
                     settings.length ? div(
-                        h2({class: "mb-2 text-sm font-semibold text-gray-200"}, `System settings (${settings.length})`),
+                        h2({class: "mb-2 text-sm font-semibold text-gray-200"}, `Settings and sources (${settings.length})`),
                         div(
                             {class: "overflow-hidden rounded-lg border border-gray-700 slate:border-line graphite:border-line"},
                             ...settings.map(setting => div(

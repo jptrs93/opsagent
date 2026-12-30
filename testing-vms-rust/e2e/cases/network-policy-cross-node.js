@@ -1,7 +1,9 @@
+import {expect} from '@playwright/test';
 import {
   createNetworkPolicy,
   createNixDockerDeployment,
   deleteNetworkPolicy,
+  deploymentOutputOccurrenceCount,
   readDeploymentOutputMatch,
   NETWORKING_VIRTUAL,
   PORT_FORWARD_TCP,
@@ -13,15 +15,13 @@ import {
   expectProbeDenied,
   FLAKE,
   inboundAddressPattern,
+  okLine,
   targets,
 } from '../helpers/netprobe.js';
 import {NETPOL_SPACE, SERVER, SERVER_PORT} from './network-policy.js';
 
-// Cross-node coverage. Policy binds to delivery into a local attachment, so a
-// packet crossing a tunnel is evaluated once, on the destination node, after
-// decapsulation — same-node and cross-node paths must behave identically. The
-// primary participates on the same terms through its own in-process netmap
-// applier, which nothing else in the suite exercises.
+// Exercise the same declared paths across workers and from the primary.
+// The same-space peer keeps the worker tunnel in use across policy changes.
 //
 // Targets are literal addresses: `.internal` names resolve only on the node
 // holding the deployment, and an address() env ref cannot cross a space
@@ -34,11 +34,26 @@ const REMOTE_NODE = 'worker-1';
 const BULK_BYTES = 2_000_000;
 const FORWARD_HOST_PORT = 18184;
 
+// With its only permitted path withdrawn, the primary can lose the route
+// entirely. Check for a drop or an unreachable route and no fresh successes.
+async function expectPrimaryPathWithdrawn(page) {
+  const count = text => deploymentOutputOccurrenceCount(page, PRIMARY_PROBE, text);
+  const failures = async () => {
+    const prefix = 'netprobe probe=pri8080 stage=connect result=error err=';
+    return await count(prefix + 'timeout') + await count(prefix + 'unreachable');
+  };
+  const before = await failures();
+  await expect.poll(failures, {timeout: 120_000}).toBeGreaterThan(before);
+  const successes = await count(okLine('pri8080'));
+  await expect.poll(failures, {timeout: 120_000}).toBeGreaterThanOrEqual(before + 3);
+  expect(await count(okLine('pri8080'))).toBeLessThanOrEqual(successes);
+}
+
 export const networkPolicyCrossNodeCases = [
   {
     id: 'network-policy-cross-node-same-space-allowed',
     title: 'verify same-space traffic is allowed across nodes',
-    description: 'A peer in the dedicated space on the other worker reaches the server over the node tunnel with no policy, establishing that the cross-node path itself works before anything asserts a denial on it.',
+    description: 'A peer in the dedicated space declares the server and reaches it over the node tunnel without a cross-space rule.',
     requires: ['network-policy-server-created'],
     async run(ctx) {
       ctx.netpolServerAddress = await readDeploymentOutputMatch(ctx.page, SERVER, inboundAddressPattern(SERVER));
@@ -48,6 +63,7 @@ export const networkPolicyCrossNodeCases = [
         space: NETPOL_SPACE,
         flake: FLAKE,
         networkingMode: NETWORKING_VIRTUAL,
+        connectsTo: [SERVER],
         portForwarding: [{protocol: PORT_FORWARD_TCP, hostPort: FORWARD_HOST_PORT, containerPort: SERVER_PORT}],
         env: {
           NETPROBE_NAME: REMOTE_PEER,
@@ -64,7 +80,7 @@ export const networkPolicyCrossNodeCases = [
   {
     id: 'network-policy-cross-node-denied',
     title: 'verify cross-space traffic is denied across nodes',
-    description: 'A global-space probe on the other worker is denied by the destination node after decapsulation, exactly as the same-node probe is.',
+    description: 'A global-space probe on the other worker declares the server but lacks a matching destination policy.',
     requires: ['network-policy-cross-node-same-space-allowed'],
     async run(ctx) {
       await createNixDockerDeployment(ctx.page, {
@@ -72,6 +88,7 @@ export const networkPolicyCrossNodeCases = [
         machine: REMOTE_NODE,
         flake: FLAKE,
         networkingMode: NETWORKING_VIRTUAL,
+        connectsTo: [SERVER],
         env: {
           NETPROBE_NAME: REMOTE,
           NETPROBE_TARGETS: targets({
@@ -86,8 +103,8 @@ export const networkPolicyCrossNodeCases = [
   },
   {
     id: 'network-policy-cross-node-allowed',
-    title: 'allow the cross-node flow with an override policy',
-    description: 'The rule is distributed on the cluster network map and applied by the destination node: the remote probe succeeds without restarting either workload.',
+    title: 'allow the cross-node flow with a destination policy',
+    description: 'The remote probe succeeds once both workers reconcile the new path without restarting either workload.',
     requires: ['network-policy-cross-node-denied'],
     async run(ctx) {
       ctx.netpolCrossNodePolicyId = await createNetworkPolicy(ctx.page, {
@@ -112,7 +129,7 @@ export const networkPolicyCrossNodeCases = [
   {
     id: 'network-policy-primary-node-enforced',
     title: 'verify the primary enforces policy like any other node',
-    description: 'A probe on the primary reaches the worker-hosted server under the same override rule, exercising the primary\'s in-process network map applier rather than the worker session path.',
+    description: 'A probe on the primary reaches the worker-hosted server under the same destination rule, exercising the primary\'s in-process network map applier rather than the worker session path.',
     requires: ['network-policy-cross-node-allowed'],
     async run(ctx) {
       await createNixDockerDeployment(ctx.page, {
@@ -120,6 +137,7 @@ export const networkPolicyCrossNodeCases = [
         machine: 'primary',
         flake: FLAKE,
         networkingMode: NETWORKING_VIRTUAL,
+        connectsTo: [SERVER],
         env: {
           NETPROBE_NAME: PRIMARY_PROBE,
           NETPROBE_TARGETS: targets({
@@ -133,14 +151,14 @@ export const networkPolicyCrossNodeCases = [
   },
   {
     id: 'network-policy-cross-node-revoked',
-    title: 'verify revoking the override re-denies every node',
+    title: 'verify revoking the rule re-denies every node',
     description: 'Deleting the rule republishes the map: fresh connections from both the remote worker and the primary fail again, while same-space traffic across the tunnel is untouched.',
     requires: ['network-policy-primary-node-enforced'],
     async run(ctx) {
       await deleteNetworkPolicy(ctx.page, ctx.netpolCrossNodePolicyId);
       ctx.netpolCrossNodePolicyId = null;
       await expectProbeDenied(ctx.page, {deployment: REMOTE, label: 'x8080'});
-      await expectProbeDenied(ctx.page, {deployment: PRIMARY_PROBE, label: 'pri8080'});
+      await expectPrimaryPathWithdrawn(ctx.page);
       await expectProbeAllowed(ctx.page, {deployment: REMOTE_PEER, label: 'xsame'});
     },
   },

@@ -1,9 +1,8 @@
 package localinputs
 
 import (
+	"bytes"
 	"context"
-	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/jptrs93/opsagent/rust/reconciler/apigen"
@@ -33,27 +32,20 @@ func (m *memDB) DeleteLocalRuntimeInput(kind, refID, refVersion int64) {
 	delete(m.rows, [3]int64{kind, refID, refVersion})
 }
 
-func openStore(t *testing.T, db DB, dir string) *Store {
-	t.Helper()
-	store, err := Open(context.Background(), db, &machinekey.File{Path: filepath.Join(dir, machinekey.FileName)})
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	return store
+func openStore(db DB, seed byte) *Store {
+	return Open(context.Background(), db, bytes.Repeat([]byte{seed}, machinekey.KeyLen))
 }
 
 func TestStoreAndLoadRoundTrip(t *testing.T) {
-	dir := t.TempDir()
 	db := newMemDB()
-	store := openStore(t, db, dir)
+	store := openStore(db, 1)
 
 	if err := store.StoreRuntimeInputs(map[apigen.ValueRef]string{vr(7): "s3cret"}, map[apigen.ValueRef]string{vr(9): "conf"}); err != nil {
 		t.Fatalf("StoreRuntimeInputs: %v", err)
 	}
 
-	// A second Open models a restart: it must reuse the established key file
-	// rather than minting a new one, or every stored value would be lost.
-	reopened := openStore(t, db, dir)
+	// A second Open models a restart, which the worker hands the same key.
+	reopened := openStore(db, 1)
 	secrets, plainValues, err := reopened.LoadRuntimeInputs()
 	if err != nil {
 		t.Fatalf("LoadRuntimeInputs: %v", err)
@@ -70,7 +62,7 @@ func TestStoreAndLoadRoundTrip(t *testing.T) {
 // locally would be strictly worse than the in-memory-only behaviour it replaces.
 func TestStoredValueIsNotPlaintextOnDisk(t *testing.T) {
 	db := newMemDB()
-	store := openStore(t, db, t.TempDir())
+	store := openStore(db, 1)
 
 	if err := store.StoreRuntimeInputs(map[apigen.ValueRef]string{vr(7): "s3cret"}, nil); err != nil {
 		t.Fatalf("StoreRuntimeInputs: %v", err)
@@ -86,7 +78,7 @@ func TestStoredValueIsNotPlaintextOnDisk(t *testing.T) {
 // another slot must not decrypt there.
 func TestCiphertextIsBoundToItsKindIDAndVersion(t *testing.T) {
 	db := newMemDB()
-	store := openStore(t, db, t.TempDir())
+	store := openStore(db, 1)
 
 	if err := store.StoreRuntimeInputs(map[apigen.ValueRef]string{vr(7): "s3cret"}, nil); err != nil {
 		t.Fatalf("StoreRuntimeInputs: %v", err)
@@ -125,17 +117,13 @@ func TestCiphertextIsBoundToItsKindIDAndVersion(t *testing.T) {
 // the primary can refetch nothing, but a secondary can refetch everything. So the
 // unreadable rows must be dropped rather than wedging startup.
 func TestLoadDropsRowsSealedUnderASupersededKey(t *testing.T) {
-	dir := t.TempDir()
 	db := newMemDB()
-	store := openStore(t, db, dir)
+	store := openStore(db, 1)
 	if err := store.StoreRuntimeInputs(map[apigen.ValueRef]string{vr(7): "s3cret"}, nil); err != nil {
 		t.Fatalf("StoreRuntimeInputs: %v", err)
 	}
 
-	if err := os.Remove(filepath.Join(dir, machinekey.FileName)); err != nil {
-		t.Fatalf("removing machine key: %v", err)
-	}
-	rekeyed := openStore(t, db, dir)
+	rekeyed := openStore(db, 2)
 
 	secrets, _, err := rekeyed.LoadRuntimeInputs()
 	if err != nil {
@@ -151,7 +139,7 @@ func TestLoadDropsRowsSealedUnderASupersededKey(t *testing.T) {
 
 func TestRetainRemovesUnreferencedRows(t *testing.T) {
 	db := newMemDB()
-	store := openStore(t, db, t.TempDir())
+	store := openStore(db, 1)
 	if err := store.StoreRuntimeInputs(map[apigen.ValueRef]string{vr(1): "a", vr(2): "b"}, map[apigen.ValueRef]string{vr(3): "c"}); err != nil {
 		t.Fatalf("StoreRuntimeInputs: %v", err)
 	}

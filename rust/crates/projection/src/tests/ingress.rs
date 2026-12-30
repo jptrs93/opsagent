@@ -1,5 +1,5 @@
-use datamodel::entities::reported::*;
 use super::*;
+use datamodel::entities::reported::*;
 use datamodel::{
     block::{BlockSeal, StreamHead},
     materialised::BlockMeta,
@@ -46,7 +46,6 @@ pub(super) fn attempt(ingress: &Ingress) -> AcmeIssuanceAttempt {
 
 fn head(seq: u64) -> BlockMeta {
     let stream = StreamHead {
-        write_seq: seq,
         hash: [0; 32],
         state_root: [0; 32],
     };
@@ -55,6 +54,7 @@ fn head(seq: u64) -> BlockMeta {
         epoch: 1,
         time: 1,
         seal: BlockSeal {
+            write_seq: seq,
             core: stream.clone(),
             reported: stream,
             signature: vec![1],
@@ -71,10 +71,7 @@ fn retarget_rechecks_deployment_view_and_removes_attempts_in_the_same_block() ->
     let mut forest = Forest::default();
     let user = User::from(LogicalUser {
         id: 1,
-        name: None,
         web_authn_id: vec![1],
-        email: None,
-        password_hash: None,
         status: UserStatus::Active,
         invite: None,
     });
@@ -83,31 +80,31 @@ fn retarget_rechecks_deployment_view_and_removes_attempts_in_the_same_block() ->
         id: 1,
         session_id: NonEmptyString("session".into()),
         user_id: 1,
-        expires_at: 100,
-        revoked_at: None,
+        lifetime: 100,
+        status: datamodel::entities::reported::UserSessionStatus::Active,
         requesting_address: String::new(),
         user_agent: String::new(),
         token_hash: None,
     });
-    let grant = AuthzGrant {
+    let grant = SpaceGrant {
         id: 1,
+        space_id: SpaceNumber(2),
         name: None,
         disabled: false,
-        builtin: AuthzGrantBuiltin::None,
-        users: AuthzGrantUsers::AuthzExactUsers(AuthzExactUsers { users: vec![1] }),
-        grant: AuthzGrantGrant::AuthzRules(AuthzRules {
-            rules: vec![AuthzRule {
-                effect: AuthzRuleEffect::AuthzAllow(AuthzAllow {
-                    delegation_allowed: false,
-                }),
-                kind: AuthzRuleKind::AuthzDeploymentRule(AuthzDeploymentRule {
-                    permissions: vec![AuthzDeploymentPermission::View],
-                    scope: AuthzDeploymentRuleScope::AuthzDeploymentValues(AuthzDeploymentValues {
-                        values: vec![3],
+        subjects: SpaceGrantSubjects::AuthzExactUsers(AuthzExactUsers { users: vec![1] }),
+        terms: SpaceGrantTerms {
+            grant: SpaceGrantTermsGrant::SpaceRules(SpaceRules {
+                rules: vec![SpaceRule {
+                    effect: SpaceRuleEffect::AuthzAllow(AuthzAllow {
+                        delegation_allowed: false,
                     }),
-                }),
-            }],
-        }),
+                    kind: SpaceRuleKind::AuthzDeploymentRule(AuthzDeploymentRule {
+                        permissions: vec![AuthzDeploymentPermission::View],
+                        targets: Some(AuthzDeploymentValues { values: vec![3] }),
+                    }),
+                }],
+            }),
+        },
     };
     let route = https(3);
     let mut other = deployment(4, 2, 1);
@@ -120,6 +117,15 @@ fn retarget_rechecks_deployment_view_and_removes_attempts_in_the_same_block() ->
         &mut forest,
         vec![
             (1, user.into()),
+            (
+                1,
+                UserProfile::from(LogicalUserProfile {
+                    user_id: 1,
+                    name: None,
+                    email: None,
+                })
+                .into(),
+            ),
             (1, session.into()),
             (1, grant.into()),
             (1, node().into()),
@@ -134,6 +140,10 @@ fn retarget_rechecks_deployment_view_and_removes_attempts_in_the_same_block() ->
         let view = f.scope(
             &e,
             Identity {
+                kind: datamodel::protocols::SessionKind::User,
+                cluster: [0; 32],
+                write_trust: datamodel::control::WriteTrust::TrustedLeader,
+                observed_block: 0,
                 caller: Caller::UserSession(1),
                 principal_id: 1,
                 expires_at: 100,
@@ -187,10 +197,15 @@ fn ingress_certificate_pin_releases_on_deletion() -> Result<()> {
     }));
     let secret = Secret::from(LogicalSecret {
         id: 1,
-        key: FileName("cert".into()),
         space_id: Some(SpaceNumber(2)),
-        sealed: None,
-        value: Some(NonEmptyBytes(vec![1])),
+        purpose: None,
+        ingress_hostname: None,
+        sealed: Some(super::sealed()),
+    });
+    let placement = SecretPlacement::from(LogicalSecretPlacement {
+        secret_id: 1,
+        space_id: Some(SpaceNumber(2)),
+        key: FileName("cert".into()),
         directory_id: None,
     });
     file.publish(
@@ -199,6 +214,7 @@ fn ingress_certificate_pin_releases_on_deletion() -> Result<()> {
             (1, node().into()),
             (1, deployment(3, 2, 1).into()),
             (1, secret.clone().into()),
+            (1, placement.into()),
             (1, ingress.clone().into()),
         ],
     )?;
@@ -207,7 +223,7 @@ fn ingress_certificate_pin_releases_on_deletion() -> Result<()> {
     let C::SecretWrapper(v) = forest.branches[&(SECRET, 1)].core[&pinned].as_ref() else {
         panic!()
     };
-    assert!(v.value.redacted.value.is_none() && v.value.redacted.sealed.is_none());
+    assert!(v.value.redacted.sealed.is_none());
     file.commit(&mut forest, vec![(2, ingress.into())], true)?;
     assert!(!forest.branches[&(SECRET, 1)].core.contains_key(&pinned));
     Ok(())
@@ -236,26 +252,27 @@ fn issued_certificate_follows_current_publisher_after_reopen() -> Result<()> {
     });
     let secret = Secret::from(LogicalSecret {
         id: pin.secret_id,
-        key: FileName("certificate".into()),
+        purpose: Some(SystemSecretPurpose::IngressCertificate),
+        ingress_hostname: Some(route.hostname.clone()),
         space_id: None,
         // The resource check returns the sealed bytes and public chain.
-        sealed: Some(SecretSealed::CustodialSealed(CustodialSealed {
+        sealed: Some(CustodialSealed {
             key_id: 1,
             encrypted_value: NonEmptyBytes(vec![1]),
             wrap_hash: [1; 32],
-            sealed_dek_wrap: KeeperSeal {
-                keeper_key_version: PositiveU32(1),
+            sealed_dek_wrap: GuardSeal {
+                guard_key_version: PositiveU32(1),
                 ciphertext: NonEmptyBytes(vec![2]),
                 nonce: NonEmptyBytes(vec![3]),
             },
-        })),
-        value: None,
-        directory_id: None,
+        }),
     });
     let mut other = node();
     other.unredacted.id = 2;
     other.unredacted.operator.name = Label("other".into());
-    other.unredacted.reported.identifier = "other".into();
+    other.unredacted.signing_key = NodeSigningKey::ed25519(&[3; 32]);
+    other.unredacted.reported.tls_key_fingerprint = [3; 32];
+    other.unredacted.reported.wg_public_key = [2; 32];
     let mut old = deployment(3, 2, 1);
     let mut new = deployment(4, 2, 2);
     old.unredacted.scheduling.running = false;
@@ -264,6 +281,7 @@ fn issued_certificate_follows_current_publisher_after_reopen() -> Result<()> {
     file.publish(
         &mut forest,
         vec![
+            (1, founding_write().into()),
             (1, node().into()),
             (1, other.into()),
             (1, old.into()),

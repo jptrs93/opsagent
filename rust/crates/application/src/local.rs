@@ -1,10 +1,7 @@
-//! Node-local identity shared by the host bootstrap and the worker.
-use openssl::{
-    base64,
-    pkey::{Id, PKey},
-};
+//! The keys of a node, shared by the leader and the worker of one host.
+use auth::node::MachineKeys;
 use std::{
-    fs::{self, File},
+    fs::File,
     io::{self, Write},
     path::Path,
 };
@@ -19,39 +16,34 @@ pub fn persist(path: &Path, data: &[u8]) -> io::Result<()> {
     File::open(dir)?.sync_all()
 }
 
-/// Keep the same raw, base64-encoded Curve25519 private key as Go's wgkey.
-/// Only the public key leaves the host.
-pub fn wireguard(data_dir: &Path) -> io::Result<String> {
-    let path = data_dir.join("wireguard.key");
-    let key = match fs::read_to_string(&path) {
-        Ok(s) => {
-            let bytes = base64::decode_block(s.trim()).map_err(io::Error::other)?;
-            PKey::private_key_from_raw_bytes(&bytes, Id::X25519)?
-        }
+/// Load or atomically install the independent keys for this machine.
+pub fn machine_keys(data_dir: &Path) -> io::Result<MachineKeys> {
+    let path = data_dir.join(MachineKeys::FILE);
+    match MachineKeys::read(&path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            let key = PKey::generate_x25519()?;
-            let encoded = base64::encode_block(&key.raw_private_key()?);
-            persist(&path, encoded.as_bytes())?;
-            key
+            let machine_keys =
+                MachineKeys::generate().ok_or_else(|| io::Error::other("no randomness"))?;
+            persist(&path, &machine_keys.file().0)?;
+            Ok(machine_keys)
         }
-        Err(e) => return Err(e),
-    };
-    Ok(base64::encode_block(&key.raw_public_key()?))
+        other => other,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::os::unix::fs::PermissionsExt;
     #[test]
-    fn transport_key_survives_a_restart() -> io::Result<()> {
+    fn machine_keys_survive_a_restart_and_a_broken_file_is_kept() -> io::Result<()> {
         let dir = tempfile::tempdir()?;
-        let first = wireguard(dir.path())?;
-        assert_eq!(first, wireguard(dir.path())?);
-        let path = dir.path().join("wireguard.key");
+        let first = machine_keys(dir.path())?;
+        assert_eq!(first.signing_key(), machine_keys(dir.path())?.signing_key());
+        let path = dir.path().join(MachineKeys::FILE);
         assert_eq!(path.metadata()?.permissions().mode() & 0o777, 0o600);
         fs::write(&path, b"broken")?;
-        assert!(wireguard(dir.path()).is_err());
+        assert!(machine_keys(dir.path()).is_err());
         assert_eq!(fs::read(path)?, b"broken");
         Ok(())
     }

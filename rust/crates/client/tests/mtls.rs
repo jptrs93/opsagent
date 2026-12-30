@@ -20,15 +20,30 @@ use tokio_rustls::{
     },
 };
 
-fn identities() -> (Arc<ClientConfig>, TlsAcceptor) {
-    identities_named("primary")
-}
-
-fn identities_named(primary: &str) -> (Arc<ClientConfig>, TlsAcceptor) {
-    let primary = rcgen::generate_simple_self_signed(vec![primary.into()]).unwrap();
-    let member = rcgen::generate_simple_self_signed(vec!["worker".into()]).unwrap();
-    let client = http2::identity(
-        primary.cert.pem().as_bytes(),
+fn identities_with_pin(mismatch: bool) -> (Arc<ClientConfig>, TlsAcceptor, [u8; 32]) {
+    let identity = |name: &str| {
+        let signing_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let cert = rcgen::CertificateParams::new(vec![name.to_owned()])
+            .unwrap()
+            .self_signed(&signing_key)
+            .unwrap();
+        rcgen::CertifiedKey { cert, signing_key }
+    };
+    let primary = identity("member.example");
+    let member = identity("worker");
+    use rcgen::PublicKeyData;
+    let mut pin: [u8; 32] = ::ring::digest::digest(
+        &::ring::digest::SHA256,
+        &primary.signing_key.subject_public_key_info(),
+    )
+    .as_ref()
+    .try_into()
+    .unwrap();
+    if mismatch {
+        pin[0] ^= 1;
+    }
+    let client = http2::participant_identity(
+        vec![[0; 32], pin],
         member.cert.pem().as_bytes(),
         member.signing_key.serialize_pem().as_bytes(),
     )
@@ -50,7 +65,7 @@ fn identities_named(primary: &str) -> (Arc<ClientConfig>, TlsAcceptor) {
         )
         .unwrap();
     config.alpn_protocols = vec![b"h2".to_vec()];
-    (client, TlsAcceptor::from(Arc::new(config)))
+    (client, TlsAcceptor::from(Arc::new(config)), pin)
 }
 
 struct Tunnel {
@@ -77,16 +92,6 @@ impl Tunnel {
         let output = reply.send_response(Response::new(()), false).unwrap();
         tokio::spawn(async move {
             while let Some(Ok((req, mut reply))) = h2.accept().await {
-                if req.uri().path() == "/renewal" {
-                    assert_eq!(req.method(), Method::POST);
-                    let output = reply.send_response(Response::new(()), false).unwrap();
-                    tokio::spawn(answer_renewal(Tunnel {
-                        input: req.into_body(),
-                        output,
-                        decoder: framing::StreamDecoder::default(),
-                    }));
-                    continue;
-                }
                 assert_eq!(req.method(), Method::GET);
                 assert_eq!(req.uri().path(), "/transfer");
                 assert_eq!(req.headers()["authorization"], "Bearer test-ticket");
@@ -135,7 +140,7 @@ impl Tunnel {
 
 fn projection(snapshot: bool, seq: u64) -> ProjectionFrame {
     ProjectionFrame {
-        control: vec![],
+        control: None,
         block_seq: seq,
         snapshot,
         entries: vec![ProjectionEntry {
@@ -158,7 +163,7 @@ fn projection(snapshot: bool, seq: u64) -> ProjectionFrame {
 
 #[tokio::test]
 async fn member_follows_answers_and_downloads_on_one_connection() {
-    let (tls, acceptor) = identities();
+    let (tls, acceptor, pin) = identities_with_pin(false);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let primary = async {
@@ -166,7 +171,7 @@ async fn member_follows_answers_and_downloads_on_one_connection() {
         let follow = peer.read().await;
         assert!(matches!(
             follow.message,
-            Message::Connect(msg::Connect::Hello(_))
+            Message::ClusterSubscribe(msg::ClusterSubscribe::Hello(_))
         ));
         let query = payload::DeploymentVersion {
             deployment_id: 6,
@@ -175,8 +180,7 @@ async fn member_follows_answers_and_downloads_on_one_connection() {
         peer.send(&[
             (
                 follow.id,
-                msg::Connect::Welcome(payload::NodeWelcome {
-                    cluster_protocol_version: datamodel::CLUSTER_PROTOCOL_VERSION,
+                msg::ClusterSubscribe::Welcome(payload::SubscriptionOpening {
                     mode: payload::SubscriptionMode::Projection,
                     head: 7,
                     api: datamodel::wire::ApiEndpoint {
@@ -194,7 +198,7 @@ async fn member_follows_answers_and_downloads_on_one_connection() {
             ),
             (
                 follow.id,
-                msg::Connect::Snapshot(projection(true, 7)).into(),
+                msg::ClusterSubscribe::Snapshot(projection(true, 7)).into(),
             ),
             (
                 ExchangeId(2),
@@ -202,11 +206,7 @@ async fn member_follows_answers_and_downloads_on_one_connection() {
             ),
             (
                 follow.id,
-                msg::Connect::Update(Box::new(payload::NodeUpdate {
-                    projection: projection(false, 8),
-                    core: None,
-                }))
-                .into(),
+                msg::ClusterSubscribe::Update(projection(false, 8)).into(),
             ),
         ]);
         let response = peer.read().await;
@@ -254,30 +254,32 @@ async fn member_follows_answers_and_downloads_on_one_connection() {
         })
         .await
         .unwrap();
+        assert_eq!(member.peer, pin);
         let task = tokio::spawn(pump);
         let mut live = member
             .client
-            .connect(payload::NodeHello {
+            .subscribe(payload::SubscriptionRequest {
+                delegated: false,
                 software_version: "test".into(),
-                cluster_protocol_version: datamodel::CLUSTER_PROTOCOL_VERSION,
-                redacted_through: None,
+                core_through: None,
                 full_through: None,
                 entities: false,
+                checkpoint: None,
             })
             .unwrap();
         assert!(
-            matches!(live.next().await.unwrap(),msg::Connect::Welcome(w) if w.mode==payload::SubscriptionMode::Projection && w.head == 7)
+            matches!(live.next().await.unwrap(),msg::ClusterSubscribe::Welcome(w) if w.mode==payload::SubscriptionMode::Projection && w.head == 7)
         );
         let mut view = client::cluster::NodeProjection::default();
-        let msg::Connect::Snapshot(frame) = live.next().await.unwrap() else {
+        let msg::ClusterSubscribe::Snapshot(frame) = live.next().await.unwrap() else {
             panic!()
         };
         view.apply(frame, true).unwrap();
         assert_eq!(view.leaves[&vec![1, 2]], Vec::<u8>::new());
-        let msg::Connect::Update(update) = live.next().await.unwrap() else {
+        let msg::ClusterSubscribe::Update(update) = live.next().await.unwrap() else {
             panic!()
         };
-        view.apply(update.projection, false).unwrap();
+        view.apply(update, false).unwrap();
         assert_eq!(view.block_seq, 8);
         assert!(view.leaves.is_empty());
         member
@@ -285,11 +287,10 @@ async fn member_follows_answers_and_downloads_on_one_connection() {
             .network_status(payload::NetworkProgress {
                 persisted_seq: 8,
                 applied_seq: 8,
-                reconciliation_error: None,
+                reconciliation_error: false,
             })
             .await
             .unwrap();
-        assert_eq!(member.renew_certificate().await.unwrap().not_after, 42);
         let pin = AssetRef {
             asset_id: 3,
             version: PositiveU32(1),
@@ -311,47 +312,9 @@ async fn member_follows_answers_and_downloads_on_one_connection() {
     .unwrap();
 }
 
-async fn answer_renewal(mut peer: Tunnel) {
-    let frame = peer.read().await;
-    assert!(matches!(
-        frame.message,
-        Message::RenewCertificate(msg::RenewCertificate::Request(_))
-    ));
-    peer.send(&[(
-        frame.id,
-        msg::RenewCertificate::Result(payload::RenewedCertificate {
-            ca_pem: vec![1],
-            certificate_pem: vec![2],
-            not_after: 42,
-        })
-        .into(),
-    )]);
-    peer.input.data().await;
-}
-
 #[tokio::test]
-async fn renewal_uses_its_own_tunnel() {
-    let (tls, acceptor) = identities();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let primary = async {
-        let peer =
-            Tunnel::accept_named(listener, acceptor, "/renewal", "acme.clusters.example").await;
-        answer_renewal(peer).await;
-    };
-    let renew = http2::renew_certificate(address, "acme.clusters.example", tls);
-    let (_, result) = timeout(
-        Duration::from_secs(5),
-        futures_util::future::join(primary, renew),
-    )
-    .await
-    .unwrap();
-    assert_eq!(result.unwrap().not_after, 42);
-}
-
-#[tokio::test]
-async fn the_certificate_must_name_the_primary_even_with_a_trusted_ca() {
-    let (tls, acceptor) = identities_named("worker");
+async fn a_valid_certificate_with_an_unexpected_spki_is_refused() {
+    let (tls, acceptor, _) = identities_with_pin(true);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let primary = async {

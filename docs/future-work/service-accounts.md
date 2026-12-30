@@ -6,13 +6,18 @@ and [instance authentication](../engineering/auth.md#the-session-of-an-instance)
 The [client access gap](rust-primary-remaining-work.md#access-for-agents-and-service-account-workloads)
 affects workloads that cannot use the Rust library.
 
+Both modes require a fresh Ed25519 public key in the [session request](../../datamodel/wire/instance_session.dm).
+The node signs the session binding to the instance and service account.
+The workload signs subsequent writes with its private key. A bearer
+alone suffices for authorised reads.
+
 ## Open questions
 
 - How should a workload discover an API origin reachable under its DNS
   and network policy? What should a client do after an undecodable reply?
-- Review whether a workload should be able to change grants, reveal
-  secrets or see unrelated space names through a cluster-wide rule.
-  Test delegation and revocation while a session is open.
+- Review the operational guidance for assigning cluster accounts. Access
+  administration stays with users. A cluster account needs an explicit
+  grant in a space to reveal its secrets.
 - Decide on renewal limits, issuance rate and pruning. Should a node
   access policy restrict where an account can run?
 - How should an external machine establish an identity? Consider

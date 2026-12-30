@@ -1,39 +1,30 @@
-export const exactSpaces = (values) => ({value: {spaces: {values: [...values]}}});
-export const allSpaces = () => ({value: {allSpaces: {}}});
-export function readSpaceSelector(sel) {
-    if (sel?.value?.allSpaces) return {mode: "all", values: []};
-    const values = sel?.value?.spaces?.values || [];
-    return {mode: values.length ? "list" : "none", values};
+// Template IDs are allocated independently in the two series.
+export const templateKey = template => template.scope + "/" + template.id;
+
+export function grantTemplateKey(record) {
+    const grant = record.terms.grant.value;
+    if (grant.spaceTemplateBinding) return "space/" + grant.spaceTemplateBinding.templateId;
+    if (grant.clusterGrantTemplateId) return "cluster/" + grant.clusterGrantTemplateId;
 }
 
-export const grantTemplateId = record => Number(record.grant.value.template?.templateId || 0);
-export const templateGrantSource = (templateId, args) => ({value: {template: {templateId, args}}});
-
-export const CLUSTER_ADMIN_TEMPLATE_ID = 1;
-const CLUSTER_ADMIN_NAME = "cluster_admin";
-
-export function isClusterAdminGrant(grant, templatesById) {
-    const templateId = grantTemplateId(grant);
-    if (!templateId) return false;
-    const template = templatesById?.get?.(templateId);
-    if (!template) return templateId === CLUSTER_ADMIN_TEMPLATE_ID;
-    return Boolean(template.builtin) && template.name === CLUSTER_ADMIN_NAME;
-}
+// Bootstrap reserves ClusterGrantTemplate 1 even for viewers who cannot read it.
+export const isClusterAdminGrant = grant => grant.terms.grant.value.clusterGrantTemplateId === 1;
 
 // --- the users of a grant ---------------------------------------------------------
 
 // A grant selects either the users it lists, or every user but the ones it
 // lists, or the service accounts it lists. A grant for every user selects no
 // service account.
-export const exactUsersSelector = (ids) => ({value: {exactUsers: {users: [...ids].map(Number)}}});
-export const allUsersExcludingSelector = (ids = []) => ({value: {allUsers: {excluding: [...ids].map(Number)}}});
-export const exactServiceAccountsSelector = (ids) => ({value: {exactServiceAccounts: {serviceAccounts: [...ids].map(Number)}}});
-
-export const grantForAllUsers = (grant) => Boolean(grant?.users?.value?.allUsers);
-export const grantForServiceAccounts = (grant) => Boolean(grant?.users?.value?.exactServiceAccounts);
-export const grantUserIds = (grant) => (grant?.users?.value?.exactUsers?.users || []).map(Number);
-export const grantExcludedUserIds = (grant) => (grant?.users?.value?.allUsers?.excluding || []).map(Number);
-export const grantServiceAccountIds = (grant) => (grant?.users?.value?.exactServiceAccounts?.serviceAccounts || []).map(Number);
+const subjects = grant => grant.subjects.value;
+export const grantForAllUsers = grant => Boolean(subjects(grant).allUsers);
+export const grantForClusterServiceAccounts = grant => Boolean(subjects(grant).exactClusterServiceAccounts);
+export const grantForServiceAccounts = grant => Boolean(subjects(grant).exactServiceAccounts || grantForClusterServiceAccounts(grant));
+export const grantUserIds = grant => (subjects(grant).exactUsers?.users || []).map(Number);
+export const grantExcludedUserIds = grant => (subjects(grant).allUsers?.excluding || []).map(Number);
+export function grantServiceAccountIds(grant) {
+    const {exactServiceAccounts, exactClusterServiceAccounts} = subjects(grant);
+    return ((exactServiceAccounts || exactClusterServiceAccounts)?.serviceAccounts || []).map(Number);
+}
 
 export function grantSelectsUser(grant, userId) {
     const id = Number(userId || 0);
@@ -47,10 +38,10 @@ export const grantsHeldBy = (grants, userId) =>
     (grants || []).filter((g) => !g?.disabled && grantSelectsUser(g, userId));
 
 // describeGrantUsers reads a grant's selector as a short phrase.
-export function describeGrantUsers(grant, userName = (id) => `user ${id}`, accountName = (id) => `service account ${id}`) {
+export function describeGrantUsers(grant, userName = (id) => `user ${id}`, accountName = (id, cluster) => `${cluster ? "cluster " : ""}service account ${id}`) {
     if (grantForServiceAccounts(grant)) {
         const accounts = grantServiceAccountIds(grant);
-        return accounts.length ? accounts.map(accountName).join(", ") : "nobody";
+        return accounts.length ? accounts.map(id => accountName(id, grantForClusterServiceAccounts(grant))).join(", ") : "nobody";
     }
     if (grantForAllUsers(grant)) {
         const excluded = grantExcludedUserIds(grant);
@@ -69,15 +60,15 @@ export function describeGrantUsers(grant, userName = (id) => `user ${id}`, accou
 // template it came from, so a custom access-managing template does not unlock
 // the last cluster_admin here. A grant of service accounts makes no cluster
 // admin, so it is never protected and never counts as another one.
-export function grantRevokeBlock(grant, {grants, templatesById, selfUserId, userId} = {}) {
-    if (!isClusterAdminGrant(grant, templatesById) || grant?.disabled || grantForServiceAccounts(grant)) return null;
+export function grantRevokeBlock(grant, {grants, selfUserId, userId} = {}) {
+    if (!isClusterAdminGrant(grant) || grant?.disabled || grantForServiceAccounts(grant)) return null;
     const self = Number(selfUserId || 0);
     const losesSelf = userId ? Number(userId) === self : grantSelectsUser(grant, self);
     if (self && losesSelf) return "You cannot remove your own cluster_admin grant.";
     const whole = !userId || (!grantForAllUsers(grant) && grantUserIds(grant).length <= 1);
     if (!whole) return null;
     const others = (grants || []).filter((g) =>
-        Number(g?.id || 0) !== Number(grant?.id || 0) && !g?.disabled && !grantForServiceAccounts(g) && isClusterAdminGrant(g, templatesById));
+        Number(g?.id || 0) !== Number(grant?.id || 0) && !g?.disabled && !grantForServiceAccounts(g) && isClusterAdminGrant(g));
     if (!others.length) return "This is the last cluster_admin grant and cannot be removed.";
     return null;
 }

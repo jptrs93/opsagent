@@ -12,7 +12,7 @@ export const groups: Group[] = [
     { slug: 'guides/enrol-a-node', title: 'Enrol a node', sections: [
       ['prerequisites', 'Prerequisites'], ['invite', 'Create a node invite'], ['install', 'Install the agent'],
       ['accept', 'Accept the request'], ['revoke', 'Revoke the invite'],
-      ['after', 'After enrolment'], ['remove', 'Remove a node'],
+      ['after', 'After enrolment'], ['custodian', 'Make the node a custodian'], ['remove', 'Remove a node'],
     ] },
     { slug: 'guides/expose-a-service', title: 'Expose a service', sections: [
       ['choose', 'Choose by the traffic'], ['https', 'HTTPS'], ['passthrough', 'TLS passthrough'],
@@ -22,7 +22,7 @@ export const groups: Group[] = [
       ['reference', 'Reference the address'], ['dns', 'When a name is needed'], ['spaces', 'Across spaces'],
     ] },
     { slug: 'guides/manage-secrets-and-config', title: 'Manage secrets and plain values', sections: [
-      ['create', 'Create a value'], ['reference', 'Use it in a deployment'], ['rotate', 'Change a value'], ['move', 'Move a value'], ['locked', 'If the store is locked'],
+      ['create', 'Create a value'], ['reference', 'Use it in a deployment'], ['rotate', 'Change a value'], ['move', 'Move a value'], ['locked', 'If the store is locked'], ['rotate-keys', 'Rotate encryption keys'], ['root', 'The root and its recovery keys'],
     ] },
     { slug: 'guides/deploy-from-nix-flake', title: 'Deploy from a Nix flake', sections: [
       ['flake', 'What the flake must provide'], ['deployment', 'The deployment'], ['private', 'Private repositories'], ['build', 'What happens on the node'],
@@ -33,7 +33,7 @@ export const groups: Group[] = [
   ] },
   { title: 'Concepts & Design', documents: [
     { slug: 'design/introduction', title: 'Design introduction', sections: [['overview', 'Overview'], ['state', 'Cluster state'], ['reconciliation', 'Node reconciliation']] },
-    { slug: 'design/cluster-state', title: 'Cluster state', sections: [['blocks', 'Blocks'], ['control', 'Leadership and failover'], ['views', 'Views and updates'], ['disk-layout', 'Disk layout']] },
+    { slug: 'design/cluster-state', title: 'Cluster state', sections: [['blocks', 'Blocks'], ['control', 'Control and leadership'], ['root', 'The root of a cluster'], ['views', 'Views and updates'], ['disk-layout', 'Disk layout']] },
     { slug: 'design/networking', title: 'Networking', sections: [
       ['goals', 'Overview'], ['addressing', 'Addressing'], ['discovery', 'Service discovery and load balancing'],
       ['dns', 'DNS'], ['routing', 'Routing and transport'],

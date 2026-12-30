@@ -16,8 +16,8 @@ import {linkUrl} from "../lib/userLinks.js";
 import {loginS} from "../state/login.js";
 import {authzGrantsS, authzTemplatesS, serviceAccountsS, userInvitesS, userRecoveriesS, usersMapS} from "../state/deployments.js";
 import {
-    describeGrantUsers, grantForAllUsers, grantRevokeBlock, grantTemplateId,
-    grantServiceAccountIds, grantUserIds, groupGrantsByUser, isClusterAdminGrant,
+    describeGrantUsers, grantForAllUsers, grantRevokeBlock, grantTemplateKey, templateKey,
+    grantForClusterServiceAccounts, grantServiceAccountIds, grantUserIds, groupGrantsByUser, isClusterAdminGrant,
 } from "../lib/authz.js";
 import {liveAccess} from "../access/live.js";
 import {accountPanel} from "../components/accountPanel.js";
@@ -49,7 +49,6 @@ const sortedUsers = () => [...usersMapS.val.entries()]
     }))
     .sort((a, b) => a.id - b.id);
 
-const templatesById = () => new Map((authzTemplatesS.val || []).map((t) => [Number(t.id), t]));
 export function usersPage({account, isAdmin = () => false, access = liveAccess()} = {}) {
     const activeTab = van.state(USERS);
     const userSearch = van.state("");
@@ -61,9 +60,9 @@ export function usersPage({account, isAdmin = () => false, access = liveAccess()
     const overlayS = van.state(null);
     const {describe, editGrant, editTemplate} = access;
     const userName = (id) => usersMapS.val.get(Number(id))?.name || `user ${id}`;
-    const accountName = (id) => {
-        const account = (serviceAccountsS.val || []).find((a) => a.id === Number(id));
-        return `service account ${account ? account.name : id}`;
+    const accountName = (id, cluster) => {
+        const account = serviceAccountsS.val.find(a => a.id === Number(id) && !a.spaceId === cluster);
+        return `${cluster ? "cluster" : "space"} service account ${account ? account.name : id}`;
     };
 
     const run = async (action) => {
@@ -187,10 +186,8 @@ export function usersPage({account, isAdmin = () => false, access = liveAccess()
     };
 
     const revokeControl = (user, grant, chip) => {
-        const templates = templatesById();
         const blocked = grantRevokeBlock(grant, {
             grants: authzGrantsS.val,
-            templatesById: templates,
             selfUserId: Number(loginS.val?.userId || 0),
             userId: user.id,
         });
@@ -214,7 +211,7 @@ export function usersPage({account, isAdmin = () => false, access = liveAccess()
             onclick: (e) => {
                 // The chip around this button opens the explainer on click.
                 e.stopPropagation();
-                if (!isClusterAdminGrant(grant, templates)) return run(revoke);
+                if (!isClusterAdminGrant(grant)) return run(revoke);
                 overlayS.val = {
                     type: "confirm",
                     title: "Revoke cluster_admin",
@@ -227,12 +224,11 @@ export function usersPage({account, isAdmin = () => false, access = liveAccess()
         }, closeIcon({class: "w-3 h-3"}));
     };
 
-    // A grant chip explains the whole grant: the template's rules with the
-    // bound arguments filled in, or the direct rule.
+    // A grant chip shows direct rules or the rules after applying template bindings.
     const grantChip = (user, grant) => {
         const chip = describe(grant);
         const el = span(
-            {class: `access-chip ${chip.template ? "access-chip-role" : "access-chip-direct"} ${grant.disabled ? "opacity-50" : ""}`,
+            {class: `access-chip ${chip.template ? "access-chip-template" : "access-chip-direct"} ${grant.disabled ? "opacity-50" : ""}`,
                 "data-testid": `grant-chip-${grant.id}`},
             span({class: "access-chip-label"}, chip.label),
             grant.disabled ? span({class: "access-chip-detail"}, "disabled") : "",
@@ -334,7 +330,7 @@ export function usersPage({account, isAdmin = () => false, access = liveAccess()
         },
     });
 
-    const copySigned = (kind, id, userId = 0) => loginS.val?.signedWrites ? rowAction({
+    const copySigned = (kind, id, userId = 0) => rowAction({
         label: "Copy",
         name: "Copy a new signed link",
         testid: `${kind}-copy-${id}`,
@@ -346,7 +342,7 @@ export function usersPage({account, isAdmin = () => false, access = liveAccess()
                 window.alert(error.message);
             }
         },
-    }) : "";
+    });
 
     const inviteRow = (invite) => {
         const status = inviteStatus(invite);
@@ -415,31 +411,28 @@ export function usersPage({account, isAdmin = () => false, access = liveAccess()
         return !query || (name || "").toLowerCase().includes(query);
     };
 
-    const usedBy = (templateId) => {
+    const usedBy = (key) => {
         const names = new Set();
         for (const grant of authzGrantsS.val || []) {
-            if (grantTemplateId(grant) !== Number(templateId)) continue;
+            if (grantTemplateKey(grant) !== key) continue;
             if (grantForAllUsers(grant)) names.add("all users");
             for (const id of grantUserIds(grant)) names.add(userName(id));
-            for (const id of grantServiceAccountIds(grant)) names.add(accountName(id));
+            for (const id of grantServiceAccountIds(grant)) names.add(accountName(id, grantForClusterServiceAccounts(grant)));
         }
         return [...names];
     };
 
     const templateRow = (record) => {
-        const args = access.inputs(record);
-        const holders = usedBy(record.id);
+        const holders = usedBy(templateKey(record));
         return tr(
             {class: "access-row align-top", "data-testid": `template-row-${record.id}`},
             td({class: "min-w-0"},
                 div({class: "flex items-center gap-2 min-w-0"},
                     templateName(record),
                     record.builtin ? span({class: "access-badge access-badge-quiet"}, "built in") : "")),
-            td({class: "access-rule-arg font-mono text-[11px]"},
-                args.length ? args.map((a) => "${" + a.name + "}").join(", ") : span({class: "text-gray-600"}, "—")),
             td({class: "min-w-0"},
                 div({class: "flex flex-col gap-1"},
-                    access.summary("templates", record))),
+                    access.summary(record))),
             td({class: "min-w-0"},
                 holders.length
                     ? div({class: "flex flex-wrap gap-1"}, ...holders.map((name) => span({class: "access-tag"}, name)))
@@ -467,8 +460,8 @@ export function usersPage({account, isAdmin = () => false, access = liveAccess()
         if (!templates.length) return emptyLine(templateSearch.val.trim() ? "No grant templates match your search." : "No grant templates yet.");
         return div({class: "access-table-wrap"},
             table({class: "w-full table-fixed text-[13px]"},
-                colgroup(col({style: "width:15%"}), col({style: "width:9%"}), col({style: "width:58%"}), col({style: "width:12%"}), col({style: "width:6%"})),
-                headerRow(["Name"], ["Arguments"], ["Rules"], ["Granted to"], ["", "w-px"]),
+                colgroup(col({style: "width:25%"}), col({style: "width:43%"}), col({style: "width:26%"}), col({style: "width:6%"})),
+                headerRow(["Name"], ["Scope and rules"], ["Granted to"], ["", "w-px"]),
                 tbody(...templates.map(templateRow))));
     };
 
@@ -499,7 +492,6 @@ export function usersPage({account, isAdmin = () => false, access = liveAccess()
         }
         const blocked = grant.disabled ? null : grantRevokeBlock(grant, {
             grants: authzGrantsS.val,
-            templatesById: templatesById(),
             selfUserId: Number(loginS.val?.userId || 0),
         });
         return button({
@@ -514,12 +506,11 @@ export function usersPage({account, isAdmin = () => false, access = liveAccess()
         }, grant.disabled ? "disabled" : "enabled");
     };
 
-    const grantWhat = grant => access.summary("grants", grant);
+    const grantWhat = grant => access.summary(grant);
 
     const grantRow = (grant) => {
         const blocked = grantRevokeBlock(grant, {
             grants: authzGrantsS.val,
-            templatesById: templatesById(),
             selfUserId: Number(loginS.val?.userId || 0),
         });
         const users = describeGrantUsers(grant, userName, accountName);
@@ -559,10 +550,8 @@ export function usersPage({account, isAdmin = () => false, access = liveAccess()
     const matchesGrantSearch = (grant) => {
         const query = grantSearch.val.trim().toLowerCase();
         if (!query) return true;
-        const templates = templatesById();
         const chip = describe(grant);
-        const source = templates.get(grantTemplateId(grant))?.name || "";
-        return [grant.name || "", describeGrantUsers(grant, userName, accountName), chip.label, source]
+        return [grant.name || "", describeGrantUsers(grant, userName, accountName), chip.label]
             .some(text => text.toLowerCase().includes(query));
     };
 

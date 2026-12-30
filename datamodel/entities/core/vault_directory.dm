@@ -37,13 +37,13 @@ type VaultDirectory@R10 {
 }
 
 laws global filesystem_keys@G3 {
-    secret_plain_value_keys@1 (s: Secret, c: PlainValue, space: Space) where s.space_id == space.id && c.space_id == space.id && s.directory_id == c.directory_id {
+    secret_plain_value_keys@1 (s: SecretPlacement, c: PlainValuePlacement, space: Space) where s.space_id == space.id && c.space_id == space.id && s.directory_id == c.directory_id {
         assert s.key != c.key
     }
-    secret_directory_keys@2 (s: Secret, d: VaultDirectory, space: Space) where s.space_id == space.id && d.space_id == space.id && s.directory_id == d.parent_id {
+    secret_directory_keys@2 (s: SecretPlacement, d: VaultDirectory, space: Space) where s.space_id == space.id && d.space_id == space.id && s.directory_id == d.parent_id {
         assert s.key != d.key
     }
-    plain_value_directory_keys@3 (c: PlainValue, d: VaultDirectory, space: Space) where c.space_id == space.id && d.space_id == space.id && c.directory_id == d.parent_id {
+    plain_value_directory_keys@3 (c: PlainValuePlacement, d: VaultDirectory, space: Space) where c.space_id == space.id && d.space_id == space.id && c.directory_id == d.parent_id {
         assert c.key != d.key
     }
 }

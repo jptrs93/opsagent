@@ -5,30 +5,39 @@ use crate::{
     staging::{Staged, Staging},
 };
 use datamodel::entities::core::*;
+use datamodel::views::{
+    core::{DeploymentView, InstanceView},
+    unredacted as visible,
+};
 use std::collections::{BTreeSet, HashMap};
 
-pub fn node(d: &Deployment) -> u64 {
-    host(&d.unredacted)
+/// A dedicated node is fixed at creation. A dynamic node belongs to an instance.
+pub(crate) fn node(d: &visible::DeploymentView<&[u8]>) -> Option<u64> {
+    scheduled_node(&d.scheduling())
 }
 
-pub(crate) fn host(d: &datamodel::partitions::unredacted::Deployment) -> u64 {
-    let SchedulingPlacement::DedicatedNodesScheduling(p) = &d.scheduling.placement;
-    p.nodes[0]
-}
-
-pub(crate) fn runtime(d: &Deployment) -> &datamodel::partitions::unredacted::ContainerRuntime {
-    &d.unredacted.spec.as_container().container.runtime
-}
-
-pub fn pins(deps: &DeploymentDependencies, mut add: impl FnMut(u32, u64, PositiveU32)) {
-    for s in &deps.secrets {
-        add(SECRET, s.secret_id, s.version);
+pub(crate) fn scheduled_node(
+    scheduling: &datamodel::views::core::SchedulingView<&[u8]>,
+) -> Option<u64> {
+    use datamodel::views::core::SchedulingPlacementView;
+    match scheduling.placement() {
+        SchedulingPlacementView::DedicatedNodesScheduling(p) => p.nodes().next(),
+        SchedulingPlacementView::DynamicScheduling(_) => None,
     }
-    for p in &deps.plain_values {
-        add(PLAIN_VALUE, p.plain_value_id, p.version);
+}
+
+pub fn pins(
+    deps: datamodel::views::core::DeploymentDependenciesView<&[u8]>,
+    mut add: impl FnMut(u32, u64, PositiveU32),
+) {
+    for s in deps.secrets() {
+        add(SECRET, s.secret_id(), s.version());
     }
-    for a in &deps.assets {
-        add(ASSET, a.asset_id, a.version);
+    for p in deps.plain_values() {
+        add(PLAIN_VALUE, p.plain_value_id(), p.version());
+    }
+    for a in deps.assets() {
+        add(ASSET, a.asset_id(), a.version());
     }
 }
 
@@ -46,10 +55,13 @@ pub struct DeploymentNames {
 }
 
 impl DeploymentNames {
-    fn stage_mutation(&mut self, d: &Deployment, add: bool) {
+    fn stage_mutation(&mut self, d: &visible::DeploymentView<&[u8]>, add: bool) {
         self.staged.entries.push((
-            (d.unredacted.space_id, d.unredacted.name.dns_label()),
-            add.then_some(d.unredacted.id),
+            (
+                d.space_id(),
+                DeploymentName(d.name().to_owned()).dns_label(),
+            ),
+            add.then_some(d.id()),
         ));
     }
 
@@ -81,6 +93,10 @@ pub struct Deployments {
     pub placed: BTreeSet<Reservation>,
     pub pending: BTreeSet<Pending>,
     pub draining: BTreeSet<(u64, u64)>,
+    dynamic: BTreeSet<u64>,
+    dynamic_changes: Staged<(u64, bool)>,
+    serving_hosts: BTreeSet<(u64, u64, u64)>,
+    serving_host_changes: Staged<((u64, u64, u64), bool)>,
     placed_changes: Staged<(Reservation, bool)>,
     pending_changes: Staged<(Pending, bool)>,
     draining_changes: Staged<((u64, u64), bool)>,
@@ -92,8 +108,9 @@ pub struct Deployments {
 }
 
 impl Deployments {
-    pub(crate) fn stages(&mut self) -> [&mut dyn Staging; 9] {
+    pub(crate) fn stages(&mut self) -> [&mut dyn Staging; 11] {
         [
+            &mut self.dynamic_changes,
             &mut self.names.staged,
             &mut self.volume_changes,
             &mut self.placement_changes,
@@ -101,19 +118,24 @@ impl Deployments {
             &mut self.serving_changes,
             &mut self.pin_changes,
             &mut self.placed_changes,
+            &mut self.serving_host_changes,
             &mut self.pending_changes,
             &mut self.draining_changes,
         ]
     }
 
-    pub fn name_taken(&self, d: &Deployment) -> bool {
+    pub fn name_taken(&self, d: &DeploymentView) -> bool {
+        let d = d.unredacted();
         self.names
-            .owner(d.unredacted.space_id, &d.unredacted.name)
-            .is_some_and(|owner| owner != d.unredacted.id)
+            .owner(d.space_id(), &DeploymentName(d.name().to_owned()))
+            .is_some_and(|owner| owner != d.id())
     }
 
     pub fn placements(&self) -> impl Iterator<Item = Placement> + '_ {
         self.placement_changes.range(&self.placements, ..)
+    }
+    pub(crate) fn dynamic(&self) -> impl Iterator<Item = u64> + '_ {
+        self.dynamic_changes.range(&self.dynamic, ..)
     }
     pub(crate) fn deployments_on(&self, node: u64) -> impl Iterator<Item = u64> + '_ {
         self.placement_changes
@@ -134,6 +156,15 @@ impl Deployments {
             )
             .map(|(_, _, instance)| instance)
     }
+    pub(crate) fn serving_on(&self, node: u64) -> impl Iterator<Item = u64> + '_ {
+        self.serving_host_changes
+            .range(
+                &self.serving_hosts,
+                (node, 0, 0)..=(node, u64::MAX, u64::MAX),
+            )
+            .map(|(_, d, _)| d)
+    }
+
     pub(crate) fn assigned(&self, node: u64) -> impl Iterator<Item = u64> + '_ {
         self.placed_changes
             .range(
@@ -162,56 +193,66 @@ impl Deployments {
         self.forward_changes
             .get(key, || self.forwards.get(key).copied())
     }
-    pub(crate) fn stage_mutation(&mut self, v: &crate::Entity, add: bool) {
+    pub(crate) fn stage_mutation(&mut self, v: &crate::EntityView, add: bool) {
         match v {
-            crate::Entity::Deployment(d) => self.stage_deployment(d, add),
-            crate::Entity::Instance(i) => self.stage_instance(i, add),
+            crate::EntityView::Deployment(d) => self.stage_deployment(&d.unredacted(), add),
+            crate::EntityView::Instance(i) => self.stage_instance(i, add),
             _ => {}
         }
     }
 
-    fn stage_deployment(&mut self, d: &Deployment, add: bool) {
-        let n = node(d);
-        let id = d.unredacted.id;
+    pub(crate) fn stage_deployment(&mut self, d: &visible::DeploymentView<&[u8]>, add: bool) {
+        let n = scheduled_node(&d.scheduling());
+        let id = d.id();
         let owner = add.then_some(id);
         self.names.stage_mutation(d, add);
         self.volume_changes
             .entries
-            .push((d.unredacted.volume_id.unwrap_or(id), owner));
+            .push((d.volume_id().unwrap_or(id), owner));
+        let Some(n) = n else {
+            if d.scheduling().running() {
+                self.dynamic_changes.entries.push((id, add));
+            }
+            return;
+        };
         self.placement_changes
             .entries
-            .push(((n, d.unredacted.space_id, id), add));
-        for f in &d.unredacted.spec.as_container().networking.port_forwarding {
+            .push(((n, d.space_id(), id), add));
+        for f in d.spec().as_container().networking().port_forwarding() {
             self.forward_changes
                 .entries
-                .push(((n, f.protocol, f.host_port), owner));
+                .push(((n, f.protocol(), f.host_port()), owner));
         }
     }
-    fn stage_instance(&mut self, i: &Instance, add: bool) {
-        let d = &i.deployment;
-        if i.state == InstanceTarget::RunServing {
-            self.serving_changes
+    fn stage_instance(&mut self, i: &InstanceView, add: bool) {
+        let d = i.deployment();
+        if i.state() == InstanceTarget::RunServing {
+            self.serving_host_changes
                 .entries
-                .push(((d.deployment_id, i.instance_ordinal), add.then_some(i.id)));
+                .push(((i.node_id(), d.deployment_id(), i.id()), add));
+            self.serving_changes.entries.push((
+                (d.deployment_id(), i.instance_ordinal()),
+                add.then_some(i.id()),
+            ));
         }
-        if i.state == InstanceTarget::RunDraining {
+        if i.state() == InstanceTarget::RunDraining {
             self.draining_changes
                 .entries
-                .push(((d.deployment_id, i.id), add));
+                .push(((d.deployment_id(), i.id()), add));
         }
-        if i.state != InstanceTarget::Finalized {
-            if i.state == InstanceTarget::Pending {
+        if i.state() != InstanceTarget::Finalized {
+            if i.state() == InstanceTarget::Pending {
                 self.pending_changes
                     .entries
-                    .push(((i.node_id, d.deployment_id, i.id), add));
+                    .push(((i.node_id(), d.deployment_id(), i.id()), add));
             } else {
                 self.placed_changes
                     .entries
-                    .push(((i.node_id, d.deployment_id, d.version, i.id), add));
+                    .push(((i.node_id(), d.deployment_id(), d.version(), i.id()), add));
             }
             self.pin_changes
                 .entries
-                .push(((d.deployment_id, d.version, i.id), add));
+                .push(((d.deployment_id(), d.version(), i.id()), add));
         }
     }
 
@@ -241,12 +282,14 @@ impl Deployments {
     }
     pub(crate) fn apply(&mut self) {
         self.names.apply();
+        self.dynamic_changes.apply_set(&mut self.dynamic);
         self.volume_changes.apply_map(&mut self.volumes);
         self.forward_changes.apply_map(&mut self.forwards);
         self.serving_changes.apply_map(&mut self.serving);
         self.placement_changes.apply_set(&mut self.placements);
         self.pin_changes.apply_set(&mut self.pins);
         self.placed_changes.apply_set(&mut self.placed);
+        self.serving_host_changes.apply_set(&mut self.serving_hosts);
         self.pending_changes.apply_set(&mut self.pending);
         self.draining_changes.apply_set(&mut self.draining);
     }
@@ -263,7 +306,7 @@ mod tests {
         assert!(d.unredacted.name.is_valid());
         let name = DeploymentName("reports-api".into());
         let mut index = DeploymentNames::default();
-        index.stage_mutation(&d, true);
+        index.stage_mutation(&datamodel::views::of(&d.unredacted).as_ref(), true);
         assert_eq!(index.owner(d.unredacted.space_id, &name), Some(42));
         index.apply();
         assert_eq!(index.owner(d.unredacted.space_id, &name), Some(42));
@@ -274,14 +317,14 @@ mod tests {
             committed: index.committed.clone(),
             ..DeploymentNames::default()
         };
-        collision.stage_mutation(&other, true);
+        collision.stage_mutation(&datamodel::views::of(&other.unredacted).as_ref(), true);
         assert!(collision.check_unique().is_err());
         other.unredacted.space_id = SpaceNumber(d.unredacted.space_id.0 + 1);
-        index.stage_mutation(&other, true);
+        index.stage_mutation(&datamodel::views::of(&other.unredacted).as_ref(), true);
         index.check_unique().unwrap();
         index.apply();
-        index.stage_mutation(&other, false);
-        index.stage_mutation(&d, false);
+        index.stage_mutation(&datamodel::views::of(&other.unredacted).as_ref(), false);
+        index.stage_mutation(&datamodel::views::of(&d.unredacted).as_ref(), false);
         assert_eq!(index.owner(d.unredacted.space_id, &name), None);
         index.apply();
         assert!(index.committed.is_empty());

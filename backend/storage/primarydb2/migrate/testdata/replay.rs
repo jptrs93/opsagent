@@ -88,8 +88,6 @@ fn main() {
             tenant,
             origin: "https://example.org".into(),
             rp_id: "example.org".into(),
-            allow_external_keys: false,
-            verify_invites: true,
         };
         let assertion = datamodel::authority::WebAuthnAssertion {
             authenticator_data: data[..37].to_vec(),

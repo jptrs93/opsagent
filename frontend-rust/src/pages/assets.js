@@ -1,6 +1,6 @@
 import van from "vanjs-core";
-import {ASSET, ASSET_DIRECTORY} from "../state/tree.js";
-import {create, created, remove, update, write} from "../state/write.js";
+import {ASSET, ASSET_DIRECTORY, ASSET_PLACEMENT} from "../state/tree.js";
+import {create, created, remove, removePlaced, update, write} from "../state/write.js";
 import {spaceMoveOverlay} from "../components/spaceMoveOverlay.js";
 import {movedSelectionKey} from "../lib/spaceMove.js";
 import {assetEditorOverlay, preloadAssetCodeEditor} from "../components/assetEditor.js";
@@ -301,7 +301,7 @@ export function assetsPage() {
             if (sel.type === "dir") {
                 await write(update(ASSET_DIRECTORY, sel.dir.id, entity => { entity.key = name; }));
             } else if (sel.type === "item") {
-                await write(update(ASSET, sel.item.id, entity => { entity.fs.key = name; }));
+                await write(update(ASSET_PLACEMENT, sel.item.id, entity => { entity.key = name; }));
             }
             renameState.val = null;
         } catch (e) {
@@ -342,7 +342,7 @@ export function assetsPage() {
                     openSpaceMove(item, {spaceId: spaceId.val, directoryId: destination});
                     return;
                 }
-                await write(update(ASSET, item.id, entity => { entity.fs.directoryId = dirIdForWire(destination); }));
+                await write(update(ASSET_PLACEMENT, item.id, entity => { entity.directoryId = dirIdForWire(destination); }));
                 expandTo(spaceId.val, destination);
             },
         };
@@ -403,7 +403,7 @@ export function assetsPage() {
         deleteTarget.val = {
             label: `asset ${item.name}`,
             apply: async () => {
-                await write(remove(ASSET, item.id));
+                await write(removePlaced(ASSET, item.id));
                 selectedKey.val = null;
             },
         };
@@ -834,7 +834,7 @@ export function assetsPage() {
                     entity.parentId = dirIdForWire(destination.directoryId);
                 }));
             } else {
-                await write(update(ASSET, drag.id, entity => { entity.fs.directoryId = dirIdForWire(destination.directoryId); }));
+                await write(update(ASSET_PLACEMENT, drag.id, entity => { entity.directoryId = dirIdForWire(destination.directoryId); }));
             }
             expandTo(destination.spaceId, destination.directoryId);
             selectedKey.val = drag.key;

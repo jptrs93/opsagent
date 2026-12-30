@@ -2,9 +2,31 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {deploymentDnsLabel} from '../lib/deployment.js';
 import {parseIpAddress} from '../lib/ipaddr.js';
+import {externalRoutes, setExternalRoutes} from '../lib/connectivity.js';
 import {editor, record} from './model.js';
+import {LINK_ACTIVE, LINK_REVOKED} from '../lib/userLinks.js';
 
 const choice = (name, value = {}) => ({value: {[name]: value}});
+
+test('rename and approval preserve the full profile including its user handle', () => {
+    const current = {id: 7, name: 'alice', email: 'alice@example.org', webAuthnId: new Uint8Array([1, 2, 3]), invite: 4, status: 2};
+    for (const edit of [{name: 'alice2'}, {status: 1}]) {
+        const next = structuredClone(editor('user', current));
+        Object.assign(next, edit);
+        assert.deepEqual(record('user', next), {...current, ...edit});
+    }
+});
+
+test('link revocation changes only the status of the parent record', () => {
+    for (const kind of ['userInvite', 'nodeInvite', 'agentSessionInvite', 'userRecovery']) {
+        const fields = kind === 'userRecovery' ? {userId: 7} : {label: 'invite', maxUses: 10, uses: 3};
+        if (kind === 'agentSessionInvite') fields.userId = 7;
+        const current = {id: 5, status: LINK_ACTIVE, expiresAt: new Date(9_000), ...fields};
+        const next = structuredClone(editor(kind, current));
+        next.status = LINK_REVOKED;
+        assert.deepEqual(record(kind, next), {...current, status: LINK_REVOKED});
+    }
+});
 const literal = value => ({value: choice('literal', value)});
 
 test('deployment editing preserves the original name, addresses, volume choice and shared memory', () => {
@@ -22,11 +44,16 @@ test('deployment editing preserves the original name, addresses, volume choice a
     }
 });
 
-test('system secrets omit the space and use the ordinary flat file shape', () => {
-    const secret = {key: 'internal.cluster.ca.cert', directoryId: undefined};
-    const form = editor('secret', secret);
-    assert.deepEqual(record('secret', {...form, spaceId: 0}), secret);
-    assert.deepEqual(record('secret', {...form, spaceId: 3}), {...secret, spaceId: 3});
+test('the browser keeps content, placements and server-only asset metadata separate', () => {
+    for (const [kind, entity] of [
+        ['secret', {id: 5, purpose: 2}],
+        ['secretPlacement', {secretId: 5, key: 'builder'}],
+        ['plainValue', {id: 6, spaceId: 3, value: 'config'}],
+        ['plainValuePlacement', {plainValueId: 6, spaceId: 3, directoryId: 2, key: 'config'}],
+        ['assetPlacement', {assetId: 7, spaceId: 3, key: 'file'}],
+    ]) assert.deepEqual(record(kind, editor(kind, entity)), entity);
+    const asset = {id: 7, spaceId: 3, contentId: 8};
+    assert.deepEqual(record('asset', {...asset, sizeBytes: 5, sha256: new Uint8Array(32)}), asset);
 });
 
 test('settings retain independent archive and asset destinations and the retention policy with backup off', () => {
@@ -41,7 +68,8 @@ test('settings retain independent archive and asset destinations and the retenti
         });
         const forever = {keep: choice('forever')};
         const retention = {configuration: forever, instances: forever, statuses: forever, logs: forever, metrics: {keep: choice('days', {days: 30})}};
-        const config = {settings: {host, assets: choice('s3Target', bucket), archive, auth: {}, repo: {}, retention}};
+        const auth = {publicOrigin: 'https://ui.example.org:8443'};
+        const config = {settings: {host, assets: choice('s3Target', bucket), archive, auth, retention}};
         assert.deepEqual(record('systemConfig', editor('systemConfig', config)), config);
     }
 });
@@ -89,4 +117,16 @@ test('deployment forms round trip typed dependency slots in canonical first-use 
     assert.equal(restored.spec.workload.value.container.runtime.envVars['10'].value.secret.secret.version, 7);
     fields.envVars.PASS.value.secret.secretIndex = 9;
     assert.throws(() => editor('deployment', wire), /dependency index/);
+});
+
+test('external routes can be configured independently', () => {
+    const settings = {};
+    setExternalRoutes(settings, 'member', 'gateway.example.org:9443, 192.0.2.12:9443');
+    setExternalRoutes(settings, 'public', 'https://ui.example.org');
+    const {discovery} = settings;
+    assert.equal(externalRoutes(discovery, 'member'), 'gateway.example.org:9443, 192.0.2.12:9443');
+    assert.equal(externalRoutes(discovery, 'public'), 'https://ui.example.org');
+    setExternalRoutes(settings, 'member', '');
+    assert.equal(discovery.routing.member, undefined);
+    assert.equal(externalRoutes(discovery, 'public'), 'https://ui.example.org');
 });

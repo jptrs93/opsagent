@@ -9,12 +9,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -41,6 +44,8 @@ type Reader struct {
 	Smi  func(ctx context.Context, args ...string) ([]byte, error)
 	Ctk  func(ctx context.Context, args ...string) ([]byte, error)
 }
+
+var loggedDeviceIDs sync.Map
 
 // Host reads the capacity of this machine.
 var Host = Reader{Proc: "/proc", Sys: "/sys", Smi: runTool("nvidia-smi"), Ctk: runTool("nvidia-ctk")}
@@ -145,12 +150,12 @@ func diskBytes(dir string) (uint64, error) {
 // empty on a machine without it.
 func (r Reader) NvidiaSoftware(ctx context.Context) (driver, toolkit string) {
 	if b, err := os.ReadFile(filepath.Join(r.Sys, "module/nvidia/version")); err == nil {
-		driver = strings.TrimSpace(string(b))
+		driver = apigen.NormalSoftwareVersion(string(b))
 	}
 	if out, err := r.Ctk(ctx, "--version"); err == nil {
 		line, _, _ := strings.Cut(string(out), "\n")
 		if fields := strings.Fields(line); len(fields) > 0 {
-			toolkit = fields[len(fields)-1]
+			toolkit = apigen.NormalSoftwareVersion(fields[len(fields)-1])
 		}
 	}
 	return driver, toolkit
@@ -178,9 +183,15 @@ func (r Reader) nvidiaGPUs(ctx context.Context) ([]apigen.NodeDevice, error) {
 			return nil, err
 		}
 		fields := driverFields(b)
-		id, model := fields["GPU UUID"], fields["Model"]
+		id, model := fields["GPU UUID"], apigen.NormalDeviceModel(fields["Model"])
 		if id == "" || model == "" {
 			return nil, fmt.Errorf("the GPU at %s has no UUID or no model", dir.Name())
+		}
+		if !apigen.IsDeviceID(id) {
+			if _, logged := loggedDeviceIDs.LoadOrStore(id, struct{}{}); !logged {
+				slog.WarnContext(ctx, fmt.Sprintf("the UUID of the GPU at %s is outside the form of a device id; the node does not state the GPU uuid=%q", dir.Name(), id))
+			}
+			continue
 		}
 		devices = append(devices, apigen.NodeDevice{Kind: apigen.DeviceKind_DEVICE_KIND_NVIDIA_GPU, ID: id, Model: model})
 	}
@@ -193,7 +204,8 @@ func (r Reader) nvidiaGPUs(ctx context.Context) ([]apigen.NodeDevice, error) {
 		}
 	}
 	apigen.SortDevices(devices)
-	return devices, nil
+	devices = slices.CompactFunc(devices, func(a, b apigen.NodeDevice) bool { return a.Kind == b.Kind && a.ID == b.ID })
+	return apigen.First(devices, apigen.MaxDevices), nil
 }
 
 func driverFields(b []byte) map[string]string {

@@ -39,6 +39,7 @@ pub(crate) fn build(
 ) -> Result<Value> {
     let mut builds = BTreeMap::new();
     let mut network = vec![];
+    let mut rule_id = 0_u64;
     let mut instances = vec![];
     let mut attempts = vec![];
     let mut ingress = vec![];
@@ -61,6 +62,9 @@ pub(crate) fn build(
                 let a = Assignment::decode_leaf(*id, bytes).map_err(bad)?;
                 if !a.config.exact_dependencies() {
                     return Err("invalid deployment dependency declaration".into());
+                }
+                if engine::resources::wants_running(a.instance.state) {
+                    assigned_source(p, store, *id, &a)?;
                 }
                 let version = a.instance.deployment.version.0;
                 logs.instance(
@@ -95,7 +99,7 @@ pub(crate) fn build(
                 json!({"path":[3,*id,7],"peer":peer(*id,entry.peer_node,publish)})
             }
             [2, _, 5] => continue,
-            [2, _, 6] => continue,
+            [2, _, 6] | [2, _, 8, _] => continue,
             [2, id, 7, ingress_id] if *id == store.node => {
                 let held = NodeIngress::decode(bytes).map_err(bad)?;
                 if held.ingress.id != *ingress_id {
@@ -110,6 +114,17 @@ pub(crate) fn build(
             }
             [4, _, _, 2, id] => {
                 let placement = Placement::decode_leaf(*id, bytes).map_err(bad)?;
+                // Each packet source is an instance placement, including
+                // during a rollover on the same host. A raw policy alone
+                // never authorises a connection.
+                for destination in &placement.destinations {
+                    rule_id += 1;
+                    network.push(json!({"path":[7,1,path[1],path[2],rule_id],"rule":{
+                        "source":{"space_id":path[1],"deployment_id":path[2],"instance_id":id,"ordinal":placement.ordinal},
+                        "destination":{"space_id":destination.space_id.0,"deployment_id":destination.deployment_id},
+                        "ports":list(&destination.ports,|p|json!({"protocol":p.protocol as u32,"range":{"start":p.range.start.0,"end":p.range.end.0}}))
+                    }}));
+                }
                 json!({"path":[5,path[1],path[2],4,*id],"route":{"hosting_node_id":placement.hosting_node_id,"ordinal":placement.ordinal}})
             }
             [4, _, _, 3, ordinal, id] => {
@@ -120,12 +135,7 @@ pub(crate) fn build(
                 json!({"path":[6,*space,*id],"dns":{"space_id":space,"deployment_id":id,"name":dns.name,
                     "ordinals":list(&dns.ordinals,|n|json!({"ordinal":n}))}})
             }
-            [6, _, _, _, id] => {
-                let rule = PolicyRule::decode_leaf(*id, bytes).map_err(bad)?.rule;
-                let side = |p: RulePeer| json!({"space_id":p.space_id.0,"deployment_id":p.deployment_id.unwrap_or(0)});
-                json!({"path":[7,path[1],path[2],path[3],*id],"rule":{"source":side(rule.source),"destination":side(rule.destination),
-                    "ports":list(&rule.ports,|p|json!({"protocol":p.protocol as u32,"range":{"start":p.range.start.0,"end":p.range.end.0}}))}})
-            }
+            [6, _, _, _, _] => continue,
             [7, _, 2, _] => {
                 attempts.push(attempt(NodeAcmeAttempt::decode(bytes).map_err(bad)?)?);
                 continue;
@@ -149,12 +159,65 @@ pub(crate) fn build(
     }))
 }
 
+fn assigned_source(
+    p: &NodeProjection,
+    store: &Store,
+    id: u64,
+    a: &Assignment,
+) -> Result<AssignedSource> {
+    let bytes = p
+        .leaves
+        .get(&[2, store.node, 8, id][..])
+        .ok_or("missing assigned source")?;
+    let source = AssignedSource::decode_leaf(id, bytes).map_err(|_| "invalid assigned source")?;
+    let spec = a.config.unredacted.spec.as_container();
+    if a.instance.node_id != store.node
+        || a.instance.id != id
+        || !a.config.unredacted.scheduling.running
+        || a.instance.deployment.deployment_id != a.config.unredacted.id
+        || source.version != spec.source_ref.version
+        || !engine::sources::available(&source.definition, a.config.unredacted.space_id)
+        || (!source.available && source.current_credential.is_some())
+    {
+        return Err("source does not match assignment".into());
+    }
+    engine::sources::verify_input(store.control()?.cluster_id, &source.definition, &a.config)?;
+    Ok(source)
+}
+
+/// The child asks again immediately before fetching or starting, including
+/// when the image is cached. An offline session cannot answer this request.
+pub(crate) fn source_for(
+    p: &NodeProjection,
+    store: &Store,
+    frame: &crate::pipe::Frame,
+) -> Option<AssignedSource> {
+    if !matches!(
+        frame.kind.as_str(),
+        "source_available" | "source_credential"
+    ) {
+        return None;
+    }
+    let id = frame.data["InstanceID"].as_u64()?;
+    let bytes = p.leaves.get(&[2, store.node, 2, id][..])?;
+    let a = Assignment::decode_leaf(id, bytes).ok()?;
+    if !engine::resources::wants_running(a.instance.state)
+        || frame.data["DeploymentID"].as_u64()? != a.instance.deployment.deployment_id
+        || frame.data["Version"].as_u64()? != u64::from(a.instance.deployment.version.0)
+    {
+        return None;
+    }
+    assigned_source(p, store, id, &a)
+        .ok()
+        .filter(|source| source.available)
+}
+
 fn peer(id: u64, p: PeerNode, publish: Vec<Value>) -> Value {
     let address = p.underlay_address.map(|v| match v {
         PeerNodeUnderlayAddress::IPv4Address(a) => Ipv4Addr::from(a.octets).to_string(),
         PeerNodeUnderlayAddress::IPv6Address(a) => Ipv6Addr::from(a.octets).to_string(),
     });
-    json!({"node_id":id,"wg_public_key":p.wg_public_key,"wg_listen_port":p.wg_listen_port.0,
+    json!({"node_id":id,"wg_public_key":encode_block(&p.wg_public_key),"wg_listen_port":p.wg_listen_port.0,
         "underlay_address":address,"ingress_publish":publish})
 }
 
@@ -167,7 +230,6 @@ fn assignment(a: Assignment, status: Option<Value>, ula: [u8; 6]) -> Value {
     let i = a.instance;
     let version = i.deployment.version.0;
     let DeploymentSpec::ContainerSpec(container) = d.spec;
-    let SchedulingPlacement::DedicatedNodesScheduling(placement) = d.scheduling.placement;
     let (source, spec_version) = match container.container.source {
         ContainerSource::NixImageBuild(b) => (
             json!({"nix_image_build":{"repo":b.repo.0,"flake":b.flake,
@@ -176,7 +238,9 @@ fn assignment(a: Assignment, status: Option<Value>, ula: [u8; 6]) -> Value {
         ),
         ContainerSource::RemoteImage(b) => (
             json!({"remote_image":{"image":b.image.0}}),
-            b.version.map(|v| v.0),
+            container
+                .artifact_sha256
+                .map(|digest| format!("sha256:{}", hex::encode(digest))),
         ),
     };
     let (strategy, signal) = match container.upgrade_strategy {
@@ -188,11 +252,15 @@ fn assignment(a: Assignment, status: Option<Value>, ula: [u8; 6]) -> Value {
         "source":{"value":source},"runtime":runtime(container.container.runtime,&d.dependencies,ula,d.space_id.0,d.id,i.instance_ordinal),
         "version":spec_version.unwrap_or_default(),
         "upgrade_strategy":strategy,"readiness_signal":readiness}}});
+    let account = container.service_account.map(|value| match value.account {
+        ServiceAccountRefAccount::SpaceServiceAccountId(id) => json!({"kind":"space","id":id}),
+        ServiceAccountRefAccount::ClusterServiceAccountId(id) => json!({"kind":"cluster","id":id}),
+    });
     let deployment = json!({
         "id":d.id,"name":d.name.0,"space_id":d.space_id.0,"volume_id":d.volume_id,
-        "spec":{"workload":workload,"networking":networking(container.networking),"service_account":container.service_account},
+        "spec":{"workload":workload,"networking":networking(container.networking),"service_account":account},
         "scheduling":{"running":d.scheduling.running,"restart_generation":d.scheduling.restart_generation,
-            "placement":{"value":{"dedicated_nodes":{"nodes":placement.nodes}}}}
+            "placement":{"value":{"dedicated_nodes":{"nodes":[i.node_id]}}}}
     });
     json!({
         "instance":{"id":i.id,"node_id":i.node_id,"instance_ordinal":i.instance_ordinal,"state":i.state as u32 - 1,
@@ -309,8 +377,10 @@ fn check_listeners(
             .insert(listener_address(listener));
     }
     let mut used = BTreeSet::new();
+    let host = datamodel::views::of(&host.unredacted);
     for held in ingress {
-        let addresses: BTreeSet<_> = engine::publish_addresses(&held.ingress, &host.unredacted)
+        let view = datamodel::views::of(&held.ingress);
+        let addresses: BTreeSet<_> = engine::publish_addresses(&view.as_ref(), &host.as_ref())
             .into_iter()
             .collect();
         for port in held.ingress.host_ports() {
@@ -389,7 +459,7 @@ fn attempt(a: NodeAcmeAttempt) -> Result<Value> {
         Value::Null
     };
     let failure = if let Some(f) = x.failure {
-        json!({"reason":f.reason,"retry_after":timestamp(f.retry_after)?})
+        json!({"reason":f.reason as u32,"retry_after":timestamp(f.retry_after)?})
     } else {
         Value::Null
     };

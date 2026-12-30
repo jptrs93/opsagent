@@ -1,15 +1,15 @@
 import van from "vanjs-core";
 import {navigate} from "../lib/router.js";
 import {spinnerButton} from "../components/spinnerbutton.js";
-import {authButtonBase, authButtonClass, authCard, authLinkClass, fieldGroup, fieldInput, fieldRow, footerBand, footerText, notice, revealToggle} from "../components/authCard.js";
-import {newPasswordInput, offersPasskey, passwordRequired} from "../components/credentialSteps.js";
+import {authButtonBase, authButtonClass, authCard, authLinkClass, fieldGroup, fieldInput, fieldRow, footerBand, footerText, notice} from "../components/authCard.js";
+import {credentialChoice} from "../components/credentialSteps.js";
 import {api} from "../browser/index.js";
 import {passkeyNotAllowedMessage} from "../util/webauthn.js";
 import {authMethodsS, loadAuthMethods} from "../state/authMethods.js";
 
-const {a, form, input, label, p, span} = van.tags;
+const {a, form, p, span} = van.tags;
 
-// Signed links register the copy key after the passkey prompt. Sign-in follows approval.
+// Check possession of the registered copy key before enrolment. Sign-in follows approval.
 export function linkLandingPage(kind, token) {
     const recovery = kind === "recovery";
     const status = van.state("");
@@ -30,24 +30,19 @@ export function linkLandingPage(kind, token) {
 
     const credentialsForm = () => {
         const nameInput = recovery ? null : fieldInput({type: "text", "data-testid": "landing-name-input", required: true, placeholder: "Choose a username", autocomplete: "username"});
-        const passwordInput = !token.startsWith("signed.") && passwordRequired() ? newPasswordInput("landing-password-input") : null;
-        if (!passwordInput && !offersPasskey()) {
-            return notice("error", "landing-error", "This cluster requires a passkey. Open this link in a browser that supports passkeys.");
-        }
-        const addPasskey = passwordInput && offersPasskey() ? input({type: "checkbox", "data-testid": "landing-add-passkey"}) : null;
-        const submit = spinnerButton(passwordInput ? (recovery ? "Set credentials" : "Create account") : "Register passkey", null, authButtonClass, "submit", null, {base: authButtonBase});
+        const choice = credentialChoice(authMethodsS.val);
+        const submit = spinnerButton(recovery ? "Set replacement key" : "Create account", null, authButtonClass, "submit", null, {base: authButtonBase});
         submit.dataset.testid = "landing-submit";
         return form({
             class: "flex flex-col gap-4",
             onsubmit: async (e) => {
                 e.preventDefault();
+                if (submit.isSubmitting.val) return;
                 submit.isSubmitting.val = true;
                 status.val = "";
                 try {
                     const name = nameInput?.value.trim();
-                    const password = passwordInput?.value;
-                    const registerPasskey = !passwordInput || !!addPasskey?.checked;
-                    await api.setCredentials(recovery, {token, name, password, registerPasskey});
+                    await api.setCredentials({recovery, token, name, kind: choice.kind()});
                     phase.val = "pending";
                 } catch (err) {
                     status.val = notice("error", "landing-error", err?.name === "NotAllowedError"
@@ -61,13 +56,11 @@ export function linkLandingPage(kind, token) {
         recovery
             ? p({class: "text-sm text-gray-400", "data-testid": "landing-recovery-intro"},
                 "Set new credentials for ", span({class: "font-medium text-gray-200"}, userName.val || "your account"),
-                ". Every passkey and session of the account is dropped, and the account is locked until a cluster admin approves it.")
+                ". Recovery revokes the old keys and sessions and locks the account until a cluster admin approves it.")
             : p({class: "text-sm text-gray-400", "data-testid": "landing-invite-intro"},
                 "You are invited to this cluster. Choose the username you will sign in with. A cluster admin approves the account before it can do anything."),
-        nameInput || passwordInput ? fieldGroup(
-            nameInput ? fieldRow("Username", nameInput) : "",
-            passwordInput ? fieldRow("Password", passwordInput, revealToggle(passwordInput)) : "") : "",
-        addPasskey ? label({class: "flex items-center gap-2 text-sm text-gray-300"}, addPasskey, "Also register a passkey") : "",
+        nameInput ? fieldGroup(fieldRow("Username", nameInput)) : "",
+        choice.node,
         submit);
     };
 

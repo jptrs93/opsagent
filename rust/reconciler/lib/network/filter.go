@@ -13,7 +13,6 @@ import (
 
 const (
 	SystemSpaceID int32  = 0
-	GlobalSpaceID int32  = 1
 	DNSPort       uint16 = 53
 )
 
@@ -26,7 +25,10 @@ const (
 	NftChainForward     = "forward"
 	NftChainInput       = "input"
 	NftChainBuildEgress = "build_egress"
+	NftChainExternal    = "external"
 )
+
+const CtStatusDNAT uint32 = 1 << 5
 
 // NetproxyDeploymentID is the deployment the proxy of every node attaches
 // as. Its addresses are those of deployment <node id> in the system space,
@@ -52,6 +54,8 @@ var (
 )
 
 type PolicyPeer struct {
+	InstanceID   int32
+	Ordinal      int32
 	SpaceID      int32
 	DeploymentID int32
 }
@@ -79,9 +83,12 @@ const (
 
 type FilterRule struct {
 	CtEstablished bool
+	CtDNAT        bool
 	IifName       string
+	IifNameInvert bool
 	OifName       string
 	IifSet        string
+	IifSetInvert  bool
 	OifSet        string
 	SrcPairSet    string
 	SrcPairInvert bool
@@ -119,10 +126,12 @@ type FilterState struct {
 	Dispatch     []DispatchElem
 	DstChains    []FilterChain
 	BuildEgress6 FilterChain
+	External6    FilterChain
 	Managed4     []string
 	SrcOK4       []VethAddr
 	Build4       []string
 	BuildEgress4 FilterChain
+	External4    FilterChain
 }
 
 func dstChainName(deploymentID int32) string {
@@ -132,6 +141,7 @@ func dstChainName(deploymentID int32) string {
 func StaticFilterRules6() []FilterRule {
 	return []FilterRule{
 		{CtEstablished: true, Verdict: FilterVerdictAccept},
+		{IifName: WGLinkName, IifNameInvert: true, IifSet: NftSetManaged, IifSetInvert: true, Verdict: FilterVerdictJump, JumpTarget: NftChainExternal},
 		{OifSet: NftSetBlockedOut, Counter: true, Verdict: FilterVerdictDrop},
 		{IifSet: NftSetManaged, SrcPairSet: NftSetSrcOK, SrcPairInvert: true, Counter: true, Verdict: FilterVerdictDrop},
 		{IifSet: NftSetBuild, Verdict: FilterVerdictJump, JumpTarget: NftChainBuildEgress},
@@ -142,6 +152,7 @@ func StaticFilterRules6() []FilterRule {
 func StaticFilterRules4() []FilterRule {
 	return []FilterRule{
 		{CtEstablished: true, Verdict: FilterVerdictAccept},
+		{IifSet: NftSetManaged, IifSetInvert: true, Verdict: FilterVerdictJump, JumpTarget: NftChainExternal},
 		{IifSet: NftSetManaged, Daddr: V4CIDR, Counter: true, Verdict: FilterVerdictDrop},
 		{IifSet: NftSetManaged, SrcPairSet: NftSetSrcOK, SrcPairInvert: true, Counter: true, Verdict: FilterVerdictDrop},
 		{IifSet: NftSetBuild, Verdict: FilterVerdictJump, JumpTarget: NftChainBuildEgress},
@@ -202,6 +213,17 @@ func buildEgressRules(prefix Prefix, hasPrefix bool, dns netip.Addr, peerUnderla
 	return rules
 }
 
+// A packet with no tracked connection matches no rule that reads the
+// connection status: the translated packet returns and the drop after it is
+// unconditional, where a drop on "not translated" would let such a packet pass.
+func externalRules(containers netip.Prefix) []FilterRule {
+	return []FilterRule{
+		{Saddr: containers, Counter: true, Verdict: FilterVerdictDrop},
+		{CtDNAT: true, Verdict: FilterVerdictReturn},
+		{Daddr: containers, Counter: true, Verdict: FilterVerdictDrop},
+	}
+}
+
 func isBuildAttachment(cn *ContainerNet) bool {
 	return cn.DeploymentID == BuildDeploymentID
 }
@@ -220,6 +242,8 @@ func RenderFilterState(prefix Prefix, hasPrefix bool, dns netip.Addr, nets []*Co
 	state := FilterState{
 		BuildEgress6: FilterChain{Name: NftChainBuildEgress, Rules: buildEgressRules(prefix, hasPrefix, dns, peerUnderlays, true)},
 		BuildEgress4: FilterChain{Name: NftChainBuildEgress, Rules: buildEgressRules(prefix, hasPrefix, dns, peerUnderlays, false)},
+		External6:    FilterChain{Name: NftChainExternal},
+		External4:    FilterChain{Name: NftChainExternal, Rules: externalRules(V4CIDR)},
 	}
 	for _, cn := range attachments {
 		state.Managed4 = append(state.Managed4, cn.HostVeth)
@@ -234,6 +258,7 @@ func RenderFilterState(prefix Prefix, hasPrefix bool, dns netip.Addr, nets []*Co
 	if !hasPrefix {
 		return state
 	}
+	state.External6.Rules = externalRules(prefix.CIDR())
 
 	dispatch := map[netip.Addr]string{}
 	spaceByDeployment := map[int32]int32{}
@@ -282,42 +307,25 @@ func RenderFilterState(prefix Prefix, hasPrefix bool, dns netip.Addr, nets []*Co
 				FilterRule{Protocol: unix.IPPROTO_TCP, Port: DNSPort, Verdict: FilterVerdictAccept},
 			)
 		}
-		if spaceID == GlobalSpaceID {
-			chain.Rules = append(chain.Rules, FilterRule{Saddr: prefix.CIDR(), Verdict: FilterVerdictAccept})
-			state.DstChains = append(state.DstChains, chain)
-			continue
-		}
-		if sameSpace, err := prefix.SpaceCIDR(spaceID); err == nil {
-			chain.Rules = append(chain.Rules, FilterRule{Saddr: sameSpace, Verdict: FilterVerdictAccept})
-		}
 		if spaceID != SystemSpaceID {
 			if system, err := prefix.SpaceCIDR(SystemSpaceID); err == nil {
 				chain.Rules = append(chain.Rules, FilterRule{Saddr: system, Verdict: FilterVerdictAccept})
 			}
 		}
-		chain.Rules = append(chain.Rules, overrideFilterRules(prefix, deploymentID, spaceID, rules)...)
+		chain.Rules = append(chain.Rules, placementFilterRules(prefix, deploymentID, spaceID, rules)...)
 		chain.Rules = append(chain.Rules, FilterRule{Saddr: prefix.CIDR(), Counter: true, Verdict: FilterVerdictDrop})
 		state.DstChains = append(state.DstChains, chain)
 	}
 	return state
 }
 
-func overrideFilterRules(prefix Prefix, deploymentID, spaceID int32, rules []PolicyRule) []FilterRule {
+func placementFilterRules(prefix Prefix, deploymentID, spaceID int32, rules []PolicyRule) []FilterRule {
 	var out []FilterRule
 	for _, rule := range rules {
-		if rule.Destination.SpaceID != spaceID {
+		if rule.Destination.SpaceID != spaceID || rule.Destination.DeploymentID != deploymentID {
 			continue
 		}
-		if rule.Destination.DeploymentID != 0 && rule.Destination.DeploymentID != deploymentID {
-			continue
-		}
-		var source netip.Prefix
-		var err error
-		if rule.Source.DeploymentID == 0 {
-			source, err = prefix.SpaceCIDR(rule.Source.SpaceID)
-		} else {
-			source, err = prefix.DeploymentCIDR(rule.Source.SpaceID, rule.Source.DeploymentID)
-		}
+		source, err := prefix.PlacementCIDR(rule.Source.SpaceID, rule.Source.DeploymentID, rule.Source.Ordinal, rule.Source.InstanceID)
 		if err != nil {
 			continue
 		}
@@ -359,11 +367,22 @@ func (r FilterRule) Key(family, chain string) string {
 	if r.CtEstablished {
 		parts = append(parts, "ct established,related")
 	}
+	if r.CtDNAT {
+		parts = append(parts, "ct status dnat")
+	}
 	if r.IifName != "" {
-		parts = append(parts, "iifname "+r.IifName)
+		if r.IifNameInvert {
+			parts = append(parts, "iifname != "+r.IifName)
+		} else {
+			parts = append(parts, "iifname "+r.IifName)
+		}
 	}
 	if r.IifSet != "" {
-		parts = append(parts, "iifname @"+r.IifSet)
+		if r.IifSetInvert {
+			parts = append(parts, "iifname != @"+r.IifSet)
+		} else {
+			parts = append(parts, "iifname @"+r.IifSet)
+		}
 	}
 	if r.OifName != "" {
 		parts = append(parts, "oifname "+r.OifName)
@@ -454,6 +473,12 @@ func (s FilterState) RuleKeys() map[string]int {
 	}
 	for _, rule := range s.BuildEgress4.Rules {
 		keys[rule.Key("ip", s.BuildEgress4.Name)]++
+	}
+	for _, rule := range s.External6.Rules {
+		keys[rule.Key("ip6", s.External6.Name)]++
+	}
+	for _, rule := range s.External4.Rules {
+		keys[rule.Key("ip", s.External4.Name)]++
 	}
 	return keys
 }

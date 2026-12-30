@@ -1,4 +1,4 @@
-use super::{Entity, Result, Staged, update};
+use super::{EntityView, Result, Staged, update};
 use crate::{Error, law};
 use datamodel::entities::core::PositiveU32;
 use std::collections::{BTreeSet, HashMap};
@@ -31,29 +31,33 @@ impl Reports {
         [&mut self.staged, &mut self.days, &mut self.pending_changes]
     }
 
-    pub(super) fn stage_mutation(&mut self, v: &Entity, add: bool) {
+    pub(super) fn stage_mutation(&mut self, v: &EntityView, add: bool) {
         let (key, location) = match v {
-            Entity::LogChunk(c) => (
+            EntityView::LogChunk(c) => (
                 Sequence::Log((
-                    c.unredacted.node_id,
-                    c.unredacted.deployment_id,
-                    c.unredacted.day,
-                    c.unredacted.seq,
+                    c.unredacted().node_id(),
+                    c.unredacted().deployment_id(),
+                    c.unredacted().day(),
+                    c.unredacted().seq(),
                 )),
-                &c.redacted.location,
+                c.redacted().location(),
             ),
-            Entity::DeploymentMetricsChunk(c) => (
+            EntityView::DeploymentMetricsChunk(c) => (
                 Sequence::Deployment((
-                    c.unredacted.node_id,
-                    c.unredacted.deployment_id,
-                    c.unredacted.day,
-                    c.unredacted.seq,
+                    c.unredacted().node_id(),
+                    c.unredacted().deployment_id(),
+                    c.unredacted().day(),
+                    c.unredacted().seq(),
                 )),
-                &c.redacted.location,
+                c.redacted().location(),
             ),
-            Entity::NodeMetricsChunk(c) => (
-                Sequence::Node((c.unredacted.node_id, c.unredacted.day, c.unredacted.seq)),
-                &c.redacted.location,
+            EntityView::NodeMetricsChunk(c) => (
+                Sequence::Node((
+                    c.unredacted().node_id(),
+                    c.unredacted().day(),
+                    c.unredacted().seq(),
+                )),
+                c.redacted().location(),
             ),
             _ => return,
         };
@@ -64,7 +68,7 @@ impl Reports {
         };
         let entry = ((node, day, v.series(), v.id()), add);
         self.days.entries.push(entry);
-        if location.local && location.archive.is_none() {
+        if location.local() && location.archive().is_none() {
             self.pending_changes.entries.push(entry);
         }
         self.staged.entries.push((key, add.then(|| v.id())));
@@ -75,6 +79,21 @@ impl Reports {
         self.pending
             .range((node, 0, 0, 0)..=(node, u32::MAX, u32::MAX, u64::MAX))
             .map(|&(_, _, s, id)| (s, id))
+    }
+
+    /// The chunks of one kind that a node holds without an archive copy,
+    /// with the writes of the open block. A stored chunk leaves before it
+    /// enters again, so the staged changes add up.
+    pub(crate) fn unarchived(&self, node: u64, series: u32) -> usize {
+        let committed = self.pending(node).filter(|&(s, _)| s == series).count();
+        let staged = self.pending_changes.entries.iter();
+        let staged = staged.filter(|((n, _, s, _), _)| (*n, *s) == (node, series));
+        staged.fold(
+            committed,
+            |held, &(_, add)| {
+                if add { held + 1 } else { held - 1 }
+            },
+        )
     }
 
     pub(crate) fn in_days(

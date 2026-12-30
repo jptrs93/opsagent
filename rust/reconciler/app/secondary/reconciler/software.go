@@ -6,6 +6,20 @@ import (
 	"github.com/jptrs93/opsagent/rust/reconciler/apigen"
 )
 
+// The values are those of ProxyFailure in the specification. The worker
+// states the first five, of the binary of the proxy.
+type proxyCause uint8
+
+const (
+	proxyUnknown proxyCause = iota + 1
+	proxyNotFound
+	proxyDownloadFailed
+	proxyHashMismatch
+	proxyInstallFailed
+	proxyImageFailed
+	proxyCrashed
+)
+
 // Rust handles agent upgrades and supplies a verified local proxy binary.
 type software struct {
 	changed func()
@@ -33,25 +47,25 @@ func (s *software) proxyStatus(st apigen.InstanceStatus, config *apigen.Deployme
 }
 
 // Report only the outcome of the proxy release the worker selected.
-func (s *software) outcome() (proxy apigen.Maybe[apigen.ProxyStatus], failures []apigen.ReconcileFailure, settled bool) {
+func (s *software) outcome() (proxy apigen.Maybe[apigen.ProxyStatus], failure proxyCause, settled bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.wanted == "" {
-		return s.proxy, nil, true
+		return s.proxy, 0, true
 	}
 	if !s.proxy.Present || s.proxy.Value.Version != s.wanted {
-		return proxy, nil, false
+		return proxy, 0, false
 	}
 	p := s.proxy.Value
 	switch {
 	case p.Runner.Present && p.Runner.Value.Status == apigen.RunningStatus_RUNNING_STATUS_RUNNING:
 	case p.Runner.Present && p.Runner.Value.Status == apigen.RunningStatus_RUNNING_STATUS_CRASHED:
-		failures = append(failures, apigen.ReconcileFailure{Part: apigen.ReconcilePart_RECONCILE_PART_PROXY, Reason: "the proxy crashed"})
+		failure = proxyCrashed
 	case p.Preparer.Present && (p.Preparer.Value.Inputs == apigen.InputsStatus_INPUTS_STATUS_FAILED ||
 		p.Preparer.Value.Image.Present && p.Preparer.Value.Image.Value == apigen.ImageStatus_IMAGE_STATUS_FAILED):
-		failures = append(failures, apigen.ReconcileFailure{Part: apigen.ReconcilePart_RECONCILE_PART_PROXY, Reason: "the image of the proxy could not be prepared"})
+		failure = proxyImageFailed
 	default:
-		return proxy, nil, false
+		return proxy, 0, false
 	}
-	return s.proxy, failures, true
+	return s.proxy, failure, true
 }

@@ -15,7 +15,7 @@ use std::io;
 use tokio::io::{AsyncRead, AsyncWrite};
 
 mod member;
-pub use member::{Member, connect, identity, renew_certificate};
+pub use member::{Member, connect, participant_identity, pinned_identity};
 
 pub type Body = UnsyncBoxBody<Bytes, io::Error>;
 pub type Sender = http2::SendRequest<Body>;
@@ -82,7 +82,19 @@ async fn open<R: FnMut(Frame) -> Result<(), crate::Error>>(
 }
 
 #[derive(Debug)]
-struct Evicted;
+struct Evicted(Option<[u8; 32]>);
+
+fn bind_eviction(error: io::Error, peer: [u8; 32]) -> io::Error {
+    if is_evicted(&error) {
+        io::Error::new(error.kind(), Evicted(Some(peer)))
+    } else {
+        error
+    }
+}
+
+pub fn evicted_by(error: &io::Error) -> Option<[u8; 32]> {
+    error.get_ref()?.downcast_ref::<Evicted>()?.0
+}
 
 impl std::fmt::Display for Evicted {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -100,7 +112,7 @@ pub fn is_evicted(error: &io::Error) -> bool {
 
 fn status_error(status: StatusCode) -> io::Error {
     let kind = match status {
-        StatusCode::GONE => return io::Error::new(io::ErrorKind::PermissionDenied, Evicted),
+        StatusCode::GONE => return io::Error::new(io::ErrorKind::PermissionDenied, Evicted(None)),
         StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED => io::ErrorKind::PermissionDenied,
         StatusCode::SERVICE_UNAVAILABLE => io::ErrorKind::WouldBlock,
         _ => io::ErrorKind::Other,

@@ -33,26 +33,11 @@ type Store struct {
 	key []byte
 }
 
-// Open loads this node's machine key, establishing one on first use, and
-// returns a Store bound to it.
-//
-// Establishing on a missing key is correct here and would not be on the
-// primary: a node that has never had a key and one whose key was lost want the
-// same thing, because every value the key protects can be refetched. Rows sealed
-// under a superseded key simply stop opening and are dropped by Load.
-func Open(ctx context.Context, db DB, provider machinekey.Provider) (*Store, error) {
-	ctx = logu.AddTag(ctx, "LocalInputs")
-	key, err := provider.Load()
-	if err != nil || len(key) != machinekey.KeyLen {
-		if err == nil {
-			err = fmt.Errorf("machine key is %d bytes, want %d", len(key), machinekey.KeyLen)
-		}
-		slog.InfoContext(ctx, "localinputs: establishing a new machine key", "err", err)
-		if key, err = provider.Establish(); err != nil {
-			return nil, fmt.Errorf("establishing machine key: %w", err)
-		}
-	}
-	return &Store{ctx: ctx, db: db, key: key}, nil
+// Open returns a Store bound to the machine key the worker hands this
+// process. Rows sealed under another key stop opening and are dropped by
+// Load, because every value the key protects can be refetched.
+func Open(ctx context.Context, db DB, key []byte) *Store {
+	return &Store{ctx: logu.AddTag(ctx, "LocalInputs"), db: db, key: key}
 }
 
 // LoadRuntimeInputs returns every locally stored secret and plain value.

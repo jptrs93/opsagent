@@ -57,7 +57,7 @@ type instanceSessions struct {
 
 type sessionListener struct {
 	instanceID uint64
-	account    uint64
+	account    apigen.ServiceAccountRef
 	server     *http.Server
 
 	mu     sync.Mutex
@@ -105,7 +105,7 @@ func (s *instanceSessions) origin() (origin, ca string) {
 func (s *instanceSessions) Align(items []apigen.InstanceState) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	wanted := map[uint64]uint64{}
+	wanted := map[uint64]apigen.ServiceAccountRef{}
 	for i := range items {
 		if account := items[i].Config.Deployment.Spec.ServiceAccount; account.Present {
 			wanted[items[i].Instance.ID] = account.Value
@@ -134,7 +134,7 @@ func (s *instanceSessions) Align(items []apigen.InstanceState) {
 	}
 }
 
-func (s *instanceSessions) listen(instanceID, account uint64) (*sessionListener, error) {
+func (s *instanceSessions) listen(instanceID uint64, account apigen.ServiceAccountRef) (*sessionListener, error) {
 	dir := instancesession.HostDir(s.dir, instanceID)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
@@ -217,8 +217,8 @@ func (s *instanceSessions) answer(l *sessionListener, r *http.Request) apigen.In
 		return sessionRefused("the request does not read")
 	}
 	req, err := apigen.DecodeInstanceSessionRequest(body)
-	if err != nil || len(req.SecretSha256) != 32 {
-		return sessionRefused("the request states no SHA-256 of a secret")
+	if err != nil || len(req.SecretSha256) != 32 || len(req.SigningPublicKey) != 32 {
+		return sessionRefused("the request requires a SHA-256 secret digest and Ed25519 public key")
 	}
 	wait, ok := l.take(time.Now())
 	if !ok {
@@ -228,13 +228,13 @@ func (s *instanceSessions) answer(l *sessionListener, r *http.Request) apigen.In
 	ctx, cancel := context.WithTimeout(r.Context(), sessionWriteTimeout)
 	defer cancel()
 	grant, err := s.writes.CreateSession(ctx, apigen.InstanceSession{
-		ServiceAccountID: l.account, InstanceID: l.instanceID, NodeID: s.nodeID,
+		ServiceAccount: l.account, InstanceID: l.instanceID, NodeID: s.nodeID,
 		SecretHash: req.SecretSha256, SigningPublicKey: req.SigningPublicKey,
 	})
 	if err != nil {
 		return sessionTemporary(sessionRetry, "the node cannot ask the primary now: "+err.Error())
 	}
-	if grant.SessionID == 0 || (req.SigningPublicKey != nil && len(grant.Tenant) != 32) {
+	if grant.SessionID == 0 || grant.ServiceAccount != l.account || len(grant.Tenant) != 32 {
 		return sessionTemporary(sessionRetry, "the primary answered with an incomplete session")
 	}
 	grant.ApiOrigin, grant.ApiCaPem = s.origin()

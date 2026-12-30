@@ -355,13 +355,8 @@ func (g *Manager) validateExactSource(ctx context.Context, repoURL string, commi
 		}
 		return false, fmt.Errorf("fetching exact commit: %w", err)
 	}
-	fetched, err := g.runGit(ctx, repoDir, "rev-parse", "--verify", "FETCH_HEAD^{commit}")
-	if err != nil {
-		return false, fmt.Errorf("verifying fetched commit: %w", err)
-	}
-	fetched = strings.TrimSpace(fetched)
-	if !strings.EqualFold(fetched, commit) {
-		return false, fmt.Errorf("remote returned commit %q instead of requested commit %q", fetched, commit)
+	if err := g.verifyFetchedCommit(ctx, repoDir, commit); err != nil {
+		return false, err
 	}
 	if flakePath == "" {
 		return true, nil
@@ -387,6 +382,18 @@ func (g *Manager) validateExactSource(ctx context.Context, repoURL string, commi
 		return true, fmt.Errorf("flake path %q is not a regular Git file", flakePath)
 	}
 	return true, nil
+}
+
+func (g *Manager) verifyFetchedCommit(ctx context.Context, repoDir, commit string) error {
+	fetched, err := g.runGit(ctx, repoDir, "rev-parse", "--verify", "FETCH_HEAD^{commit}")
+	if err != nil {
+		return fmt.Errorf("verifying fetched commit: %w", err)
+	}
+	fetched = strings.TrimSpace(fetched)
+	if !strings.EqualFold(fetched, commit) {
+		return fmt.Errorf("remote returned commit %q instead of requested commit %q", fetched, commit)
+	}
+	return nil
 }
 
 func isMissingGitRefError(err error) bool {
@@ -423,6 +430,9 @@ func (g *Manager) EnsureCheckout(ctx context.Context, repoURL string, ref string
 		}
 	}
 	if err := g.runGitLogged(ctx, repoDir, logFile, "fetch", "--filter=blob:none", "origin", ref); err != nil {
+		return "", err
+	}
+	if err := g.verifyFetchedCommit(ctx, repoDir, ref); err != nil {
 		return "", err
 	}
 	if err := g.runGitLogged(ctx, repoDir, logFile, "reset", "--hard"); err != nil {

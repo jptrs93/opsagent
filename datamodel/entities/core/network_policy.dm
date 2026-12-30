@@ -24,14 +24,26 @@ type NetworkPolicy@R7 {
             }
         }
     }
+    space_id@6: Space.id
+    laws instance {
+        destination_scope@2 on update {
+            immutable (space_id)
+        }
+    }
     laws global {
+        local_destination@3 {
+            prose "The destination is the owning space or a deployment in it. The source is external. An absent or deleted source matches nothing. A policy never changes the source declaration."
+        }
+        connectivity@4 {
+            prose "The current union of matching policies permits only declared paths. Empty ports covers all ports. Withdrawing the last match removes permission for new connections on every pinned version. No source mutation is required."
+        }
         peers_in_different_spaces@1 {
-            prose "The space of the source is not the space of the destination, where the space of a deployment peer is the space of its deployment."
+            prose "For a live source the space of the source differs from the space of the destination, where the space of a deployment peer is the space of its deployment."
         }
     }
     laws access {
         permissions@1 {
-            prose "Viewing a NetworkPolicy requires network_policy.view. Creating one requires network_policy.manage. Updating or deleting one requires both."
+            prose "Viewing a NetworkPolicy requires network_policy.view. Creating one requires network_policy.manage. Updating or deleting one requires both. All checks use the destination space."
         }
     }
 }

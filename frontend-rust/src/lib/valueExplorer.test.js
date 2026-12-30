@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
     buildRows,
     checkDrop,
-    isInternalSecret,
+    ADMINISTRATOR, SOURCE_CREDENTIAL, WORKLOAD_CA_CERTIFICATE, WORKLOAD_CA_KEY, INGRESS_CERTIFICATE, isInternalSecret,
     vaultSpaces,
     descendantDirIds,
     dirIdForWire,
@@ -284,16 +284,15 @@ test("a drag with no source or no destination never drops", () => {
 test("the vault lists the _system space last, and only for a viewer who was sent a secret in it", () => {
     const spaces = [{id: 0, name: "_system"}, {id: 1, name: "global"}, {id: 2, name: "staging"}];
     assert.deepEqual(vaultSpaces(spaces, [{kind: "secret", spaceId: 1, name: "a"}]).map((s) => s.id), [1, 2]);
-    assert.deepEqual(vaultSpaces(spaces, [{kind: "secret", spaceId: 0, name: "internal.cluster.ca.key"}]).map((s) => s.id), [1, 2, 0]);
+    assert.deepEqual(vaultSpaces(spaces, [{kind: "secret", spaceId: 0, name: "Workload CA key"}]).map((s) => s.id), [1, 2, 0]);
     assert.deepEqual(vaultSpaces([{id: 1, name: "global"}], [{kind: "secret", spaceId: 0, name: "bucket.key"}]), [{id: 1, name: "global"}, {id: 0, name: "_system"}]);
     assert.deepEqual(vaultSpaces(undefined, undefined), []);
 });
 
-test("an internal secret is a _system secret under the internal prefix", () => {
-    assert.equal(isInternalSecret({kind: "secret", spaceId: 0, name: "internal.acme.cert.app.test"}), true);
-    assert.equal(isInternalSecret({kind: "secret", spaceId: 0, name: "bucket.key"}), false);
-    assert.equal(isInternalSecret({kind: "secret", spaceId: 1, name: "internal.mine"}), false);
-    assert.equal(isInternalSecret({kind: "plainValue", spaceId: 0, name: "internal.x"}), false);
+test("system secret purpose determines which records are read-only regardless of name", () => {
+    const row = purpose => ({kind: "secret", spaceId: 0, name: "internal.mine", meta: {purpose}});
+    for (const purpose of [WORKLOAD_CA_CERTIFICATE, WORKLOAD_CA_KEY, INGRESS_CERTIFICATE]) assert.ok(isInternalSecret(row(purpose)));
+    for (const purpose of [ADMINISTRATOR, SOURCE_CREDENTIAL, undefined]) assert.ok(!isInternalSecret(row(purpose)));
 });
 
 test("nothing is dropped into or out of the _system space", () => {

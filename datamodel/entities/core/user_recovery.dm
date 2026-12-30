@@ -1,35 +1,38 @@
-/// A link the user it names follows once to set new credentials. The write is
-/// authored by the recovery: it drops every credential and session the user
-/// held and makes the user RecoveringLocked until a cluster admin approves.
-/// The grants stay on the user throughout.
+/// A single-use recovery link for one account. Signed redemption replaces
+/// the user's permanent keys and sets RecoveringLocked until approval.
+/// The leader closes sessions and revokes open agent
+/// invites through System.EndSessions in the same block. Grants survive.
 /// See docs/engineering/auth.md.
 ///
 /// - A recovery is created by a cluster admin, as an ordinary write.
-/// - For signed links link_key is empty. The administrator pre-signs a
+/// - The administrator signs a
 /// UserRecoveryKey create for each copy. Registration records the create
 /// without consuming a use. The private seed stays in the URL fragment.
 type UserRecovery@R28 {
     id@1: u64 [key]
     user_id@2: User.id
     expires_at@3: i64
-    revoked_at@4: ?i64
-    /// one use
-    redeemed_at@5: ?i64
-    /// Legacy bearer. An empty value disables bearer redemption. Signed
-    /// redemption proves possession of the corresponding UserRecoveryKey.
-    link_key@6: string [redact]
+    status@4: enum UserRecoveryStatus@E12 {
+        Active@1
+        Revoked@2
+        Redeemed@3
+        transitions {
+            start -> Active
+            Active -> Revoked | Redeemed
+        }
+    }
     laws instance {
         revoked_once@1 on update {
-            assert before.revoked_at is absent || before.revoked_at == after.revoked_at
+            assert before.status != Revoked || after.status == Revoked
         }
         redeemed_once@2 on update {
-            assert before.redeemed_at is absent || before.redeemed_at == after.redeemed_at
+            assert before.status != Redeemed || after.status == Redeemed
         }
         never_deleted@3 on delete {
             forbid true
         }
         fixed_after_creation@4 on update {
-            immutable (user_id, link_key, expires_at)
+            immutable (user_id, expires_at)
         }
     }
     laws access {

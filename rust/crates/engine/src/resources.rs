@@ -9,9 +9,9 @@ pub fn wants_running(state: InstanceTarget) -> bool {
     matches!(state, RunServing | RunStandby | RunDraining)
 }
 
-pub(crate) fn member(node: &Node) -> Result<()> {
+pub(crate) fn member_status(status: NodeLifecycleStatus) -> Result<()> {
     use NodeLifecycleStatus::*;
-    match node.unredacted.status {
+    match status {
         MemberActive | MemberDraining => Ok(()),
         _ => Err(Error::Denied),
     }
@@ -25,7 +25,7 @@ pub struct InputRefs {
 
 #[derive(Debug)]
 pub struct Inputs {
-    pub secrets: Vec<(SecretRef, SecretSealed)>,
+    pub secrets: Vec<(SecretRef, CustodialSealed)>,
     pub certificates: std::collections::BTreeMap<(u64, PositiveU32), Vec<u8>>,
     pub plain_values: Vec<(PlainValueRef, String)>,
 }
@@ -33,16 +33,16 @@ pub struct Inputs {
 #[derive(Default)]
 struct Resources {
     pins: BTreeSet<(u32, u64, PositiveU32)>,
-    github: bool,
 }
 
 impl Engine {
     pub fn require_member(&self, node: u64) -> Result<()> {
-        member(
-            &self
-                .latest::<Node>(node)?
+        member_status(
+            self.latest_view::<Node>(node)?
                 .and_then(|r| r.value)
-                .ok_or(Error::Denied)?,
+                .ok_or(Error::Denied)?
+                .unredacted()
+                .status(),
         )
     }
 
@@ -56,7 +56,7 @@ impl Engine {
         self.require_member(node)?;
         let mut status_watermarks = Vec::new();
         for instance_id in self.indexes().laws.deployments.assigned(node) {
-            if let Some(record) = self.latest::<InstanceStatus>(instance_id)? {
+            if let Some(record) = self.latest_view::<InstanceStatus>(instance_id)? {
                 status_watermarks.push(StatusWatermark {
                     instance_id,
                     version: record.metadata.authorship.version.0,
@@ -66,7 +66,7 @@ impl Engine {
         Ok(datamodel::wire::WriteStreamOpening {
             status_watermarks,
             node_status_version: self
-                .latest::<NodeReportedStatus>(node)?
+                .latest_view::<NodeReportedStatus>(node)?
                 .map_or(0, |r| r.metadata.authorship.version.0),
         })
     }
@@ -76,31 +76,19 @@ impl Engine {
         let mut result = Resources::default();
         let mut versions = BTreeSet::new();
         for id in self.indexes().laws.deployments.assigned(node) {
-            let i = self.latest::<Instance>(id)?.unwrap().value.unwrap();
-            let pin = i.deployment;
-            if !wants_running(i.state) || !versions.insert((pin.deployment_id, pin.version)) {
+            let i = self.latest_view::<Instance>(id)?.unwrap().value.unwrap();
+            let pin = i.deployment();
+            if !wants_running(i.state()) || !versions.insert((pin.deployment_id(), pin.version())) {
                 continue;
             }
             let d = self
-                .version::<Deployment>(pin.deployment_id, pin.version.0)?
+                .version_view::<Deployment>(pin.deployment_id(), pin.version().0)?
                 .unwrap()
                 .value
                 .unwrap();
-            deployments::pins(&d.unredacted.dependencies, |kind, id, v| {
+            deployments::pins(d.unredacted().dependencies(), |kind, id, v| {
                 result.pins.insert((kind, id, v));
             });
-            let datamodel::partitions::redacted::DeploymentSpec::ContainerSpec(c) = d.redacted.spec;
-            result.github |=
-                match c.container.source {
-                    ContainerSource::NixImageBuild(_) => true,
-                    ContainerSource::RemoteImage(image) => image
-                        .image
-                        .0
-                        .split_once('/')
-                        .is_some_and(|(registry, path)| {
-                            registry.eq_ignore_ascii_case("ghcr.io") && !path.is_empty()
-                        }),
-                };
         }
         Ok(result)
     }
@@ -137,17 +125,23 @@ impl Engine {
         };
         for r in refs.secrets {
             let sealed = self
-                .version::<Secret>(r.secret_id, r.version.0)?
-                .and_then(|s| s.value?.redacted.sealed)
-                .ok_or(Error::Unavailable)?;
+                .version_view::<Secret>(r.secret_id, r.version.0)?
+                .and_then(|s| s.value)
+                .ok_or(Error::Unavailable)?
+                .redacted()
+                .sealed()
+                .ok_or(Error::Unavailable)?
+                .to_owned_record()?;
             inputs.secrets.push((r, sealed));
         }
         for r in refs.plain_values {
             let value = self
-                .version::<PlainValue>(r.plain_value_id, r.version.0)?
+                .version_view::<PlainValue>(r.plain_value_id, r.version.0)?
                 .and_then(|s| s.value)
                 .ok_or(Error::Unavailable)?;
-            inputs.plain_values.push((r, value.redacted.value));
+            inputs
+                .plain_values
+                .push((r, value.redacted().value().to_owned()));
         }
         Ok(inputs)
     }
@@ -163,26 +157,5 @@ impl Engine {
         self.version::<Asset>(r.asset_id, r.version.0)?
             .and_then(|s| s.value)
             .ok_or(Error::Unavailable)
-    }
-
-    pub fn node_github(&self, node: u64) -> Result<Option<(u64, SecretSealed, i64)>> {
-        if !self.resources(node)?.github {
-            return Err(Error::Denied);
-        }
-        let Some(r) = self
-            .latest::<SystemConfig>(1)?
-            .and_then(|v| v.value?.unredacted.settings.repo.github_token)
-        else {
-            return Ok(None);
-        };
-        let row = self
-            .version::<Secret>(r.secret_id, r.version.0)?
-            .ok_or(Error::Unavailable)?;
-        let sealed = row
-            .value
-            .filter(|s| !crate::permissions::internal_secret(s))
-            .and_then(|s| s.redacted.sealed)
-            .ok_or(Error::Denied)?;
-        Ok(Some((r.secret_id, sealed, row.metadata.acceptance.time)))
     }
 }

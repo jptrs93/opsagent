@@ -8,7 +8,9 @@ import "materialised"
 /// History membership in storage is independent of these paths.
 /// A deployment exposes its current version and versions pinned by active
 /// instances. A deleted deployment disappears with its last active instance.
-/// Values expose the latest version and relevant pins. List descriptors
+/// Values expose the latest version and relevant pins. Each user-managed
+/// resource has one current placement, independent of the versions.
+/// System-managed secrets have no placement. List descriptors
 /// at deployment tags 2 and 3 count versions and instances, respectively.
 /// Counts are administrative summaries, including information outside the view.
 decorator Wrapper<T> {
@@ -20,11 +22,10 @@ type ViewerCore@M {
     cluster@1: type ClusterState {
         system_config@1: leaf Wrapper<core.SystemConfig>
         nodes@2: []leaf Wrapper<core.Node>
-        network_policies@3: []leaf Wrapper<core.NetworkPolicy>
-        space_domain_policies@4: []leaf Wrapper<core.SpaceDomainPolicy>
+        domain_allocations@4: []leaf Wrapper<core.DomainAllocation>
         node_access_policies@5: []leaf Wrapper<core.NodeAccessPolicy>
-        grant_templates@6: []leaf Wrapper<core.AuthzGrantTemplate>
-        grants@7: []leaf Wrapper<core.AuthzGrant>
+        cluster_grant_templates@6: []leaf Wrapper<core.ClusterGrantTemplate>
+        cluster_grants@7: []leaf Wrapper<core.ClusterGrant>
         nix_store_generations@8: []leaf Wrapper<core.NixStoreGeneration>
         /// grouped by hostname, as in the node projection tree
         acme@9: []type AcmeHostnameState {
@@ -35,9 +36,11 @@ type ViewerCore@M {
         user_recoveries@11: []leaf Wrapper<core.UserRecovery>
         node_invites@12: []leaf Wrapper<core.NodeInvite>
         node_profiles@13: []leaf Wrapper<core.NodeProfile>
-        service_accounts@14: []leaf Wrapper<core.ServiceAccount>
         /// the secrets with no space, held for the cluster
         system_secrets@15: []SpaceState.SecretState
+        shared_templates@16: []leaf Wrapper<core.SpaceGrantTemplate>
+        shared_sources@17: []SpaceState.SourceState
+        cluster_service_accounts@18: []leaf Wrapper<core.ClusterServiceAccount>
     }
     spaces@2: []type SpaceState {
         space@1: leaf Wrapper<core.Space>
@@ -54,20 +57,30 @@ type ViewerCore@M {
         secrets@3: []type SecretState@C2 {
             id@1: leaf core.Secret.id
             versions@2: []leaf Wrapper<core.Secret>
+            placement@3: leaf Wrapper<core.SecretPlacement>
         }
         plain_values@4: []type PlainValueState@C3 {
             id@1: leaf core.PlainValue.id
             versions@2: []leaf Wrapper<core.PlainValue>
+            placement@3: leaf Wrapper<core.PlainValuePlacement>
         }
         vault_directories@5: []leaf Wrapper<core.VaultDirectory>
         assets@6: []type AssetState@C4 {
             id@1: leaf core.Asset.id
             versions@2: []leaf Wrapper<AssetView>
+            placement@3: leaf Wrapper<core.AssetPlacement>
         }
         asset_directories@7: []leaf Wrapper<core.AssetDirectory>
         /// Current publications in the space derived from their targets.
         /// The viewer needs deployment.view on every target.
         ingress@9: []leaf Wrapper<core.Ingress>
+        network_policies@10: []leaf Wrapper<core.NetworkPolicy>
+        service_accounts@11: []leaf Wrapper<core.SpaceServiceAccount>
+        grant_templates@12: []leaf Wrapper<core.SpaceGrantTemplate>
+        grants@13: []leaf Wrapper<core.SpaceGrant>
+        sources@14: []type SourceState {
+            versions@1: []leaf Wrapper<core.Source>
+        }
     }
     users@3: []leaf Wrapper<core.User>
     sessions@4: []type UserSessions@C5 {
@@ -165,14 +178,14 @@ type ViewerCore@M {
         }
         vault_directories@10: leaf CoreEntityCounts
         asset_directories@11: leaf CoreEntityCounts
-        grant_templates@12: leaf ReconcilingEntityCounts
-        grants@13: leaf ReconcilingEntityCounts
+        cluster_grant_templates@12: leaf ReconcilingEntityCounts
+        cluster_grants@13: leaf ReconcilingEntityCounts
         system_config@14: leaf ReconcilingEntityCounts
         agent_sessions@15: leaf CoreEntityCounts
         user_sessions@16: leaf CoreEntityCounts
         nix_store_generations@17: leaf ReconcilingEntityCounts
-        keyslots@18: leaf CoreEntityCounts
-        space_domain_policies@19: leaf ReconcilingEntityCounts
+        guard_keys@18: leaf CoreEntityCounts
+        domain_allocations@19: leaf ReconcilingEntityCounts
         node_access_policies@20: leaf ReconcilingEntityCounts
         acme_attempts@21: leaf CoreEntityCounts
         user_invites@22: leaf CoreEntityCounts
@@ -181,14 +194,12 @@ type ViewerCore@M {
         node_profiles@25: leaf CoreEntityCounts
         service_accounts@26: leaf CoreEntityCounts
         instance_sessions@27: leaf CoreEntityCounts
-        root_keys@28: leaf CoreEntityCounts
+        guard_key_recoveries@28: leaf CoreEntityCounts
         agent_session_invites@29: leaf CoreEntityCounts
         custodial_keys@30: leaf CoreEntityCounts
         custodial_key_recoveries@31: leaf CoreEntityCounts
-        custody_assignments@32: leaf CoreEntityCounts
         custodian_pairs@33: leaf CoreEntityCounts
         custodian_contributions@34: leaf CoreEntityCounts
-        control_records@35: leaf CoreEntityCounts
         ingress@36: leaf ReconcilingEntityCounts
         user_keys@37: leaf CoreEntityCounts
         user_signing_keys@38: leaf CoreEntityCounts
@@ -196,7 +207,21 @@ type ViewerCore@M {
         user_invite_keys@40: leaf CoreEntityCounts
         user_recovery_keys@41: leaf CoreEntityCounts
         node_invite_keys@42: leaf CoreEntityCounts
+        agent_session_invite_keys@43: leaf CoreEntityCounts
+        /// The one ControlWrite. Its versions are the control sequence.
+        control_writes@44: leaf CoreEntityCounts
+        principal_inventories@45: leaf CoreEntityCounts
+        participant_connectivity@46: leaf CoreEntityCounts
+        space_grant_templates@47: leaf ReconcilingEntityCounts
+        space_grants@48: leaf ReconcilingEntityCounts
+        sources@49: leaf ReconcilingEntityCounts
+        cluster_service_accounts@50: leaf CoreEntityCounts
+        secret_placements@51: leaf CoreEntityCounts
+        plain_value_placements@52: leaf CoreEntityCounts
+        asset_placements@53: leaf CoreEntityCounts
+        user_profiles@54: leaf CoreEntityCounts
     }
+    user_profiles@6: []leaf Wrapper<core.UserProfile>
 }
 
 /// The viewer can compare bytes without learning storage keys or upload sessions.

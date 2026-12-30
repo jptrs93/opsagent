@@ -156,7 +156,7 @@ function catalogCompletionOptions(namespace, catalogs, text, insideQuotes, selec
     const type = namespace === "address" ? "deployment" : namespace;
     const collection = type === "space" ? refs.spaces
         : type === "node" ? refs.nodes
-            : type === "service_account" ? refs.serviceAccounts
+            : type === "service_account" || type === "cluster_service_account" ? refs.serviceAccounts
             : type === "asset" ? refs.assets
                 : type === "secret" ? refs.secretRefs
                     : type === "plainValue" ? refs.plainValueRefs
@@ -169,7 +169,9 @@ function catalogCompletionOptions(namespace, catalogs, text, insideQuotes, selec
     for (const item of collection) {
         if (item?.deleted || deploymentDeleted(recordOf(item))) continue;
         const itemSpaceID = catalogSpaceID(item, type);
-        if (type === "deployment" && spaceID !== null
+        if (type === "service_account" && !itemSpaceID) continue;
+        if (type === "cluster_service_account" && itemSpaceID) continue;
+        if ((type === "deployment" || type === "service_account") && spaceID !== null
             && itemSpaceID !== undefined && itemSpaceID !== null
             && Number(itemSpaceID) !== Number(spaceID)) continue;
         // Reference locality: only own-space and global secrets, plain values, and
@@ -379,7 +381,7 @@ function schemaCompletion(catalogs, versionCompletions) {
             };
         }
 
-        const reference = /(address|deployment|space|node|service_account)\(\s*(?:"([^"\n]*)|([A-Za-z0-9_.-]*))$/.exec(prefix);
+        const reference = /(address|deployment|space|node|cluster_service_account|service_account)\(\s*(?:"([^"\n]*)|([A-Za-z0-9_.-]*))$/.exec(prefix);
         if (reference) {
             const partial = reference[2] ?? reference[3] ?? "";
             const insideQuotes = reference[2] !== undefined;

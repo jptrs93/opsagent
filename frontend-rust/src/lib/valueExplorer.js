@@ -63,12 +63,21 @@ export function makeItems(secretMetas, plainValues, secretsUnlocked) {
 }
 
 export const SYSTEM_SPACE_ID = 0;
-const INTERNAL_PREFIX = "internal.";
+export const ADMINISTRATOR = 1, SOURCE_CREDENTIAL = 2, WORKLOAD_CA_CERTIFICATE = 3, WORKLOAD_CA_KEY = 4, INGRESS_CERTIFICATE = 5;
+const internal = new Set([WORKLOAD_CA_CERTIFICATE, WORKLOAD_CA_KEY, INGRESS_CERTIFICATE]);
+export const isInternalSecret = item => item.kind === "secret" && internal.has(item.meta.purpose);
 
-// A secret of the _system space under the internal prefix is written by the
-// primary. A cluster admin sees it listed and nothing reveals or changes it.
-export const isInternalSecret = (item) => item?.kind === "secret" && Number(item.spaceId) === SYSTEM_SPACE_ID
-    && String(item.name || "").startsWith(INTERNAL_PREFIX);
+// Internal secrets have no placement. Their purpose and hostname identify
+// the slot even when an administrator uses a similar name in the vault.
+export function purposeLabel({purpose, ingressHostname}) {
+    switch (purpose) {
+        case ADMINISTRATOR: return "Administrator";
+        case SOURCE_CREDENTIAL: return "Source credential";
+        case WORKLOAD_CA_CERTIFICATE: return "Workload CA certificate";
+        case WORKLOAD_CA_KEY: return "Workload CA key";
+        case INGRESS_CERTIFICATE: return `Ingress certificate for ${ingressHostname}`;
+    }
+}
 
 // vaultSpaces lists the spaces of the vault tree: every space but _system,
 // and _system last when the viewer was sent a secret in it. The server sends

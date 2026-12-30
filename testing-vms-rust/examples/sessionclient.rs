@@ -1,11 +1,11 @@
 //! The extended VM workload gets instance credentials from its Unix socket.
 //! Playwright reuses this executable in check mode before and after a stop.
 use base64::{Engine, engine::general_purpose::STANDARD};
-use client::{Client, Error, payload as p};
+use client::{Client, Error, files, payload as p, viewer::Viewer};
 use datamodel::{
-    entities::core::{Label, Space, SpaceNumber},
-    operations::Mutation,
-    wire::OperationErrorRejection,
+    entities::core::{FileName, ServiceAccountRef, SpaceNumber},
+    operations::EntityType,
+    wire::{CoreStateLeafValue as Leaf, OperationErrorRejection},
 };
 use std::{
     env,
@@ -75,7 +75,12 @@ async fn check(origin: &str) -> Result {
             reason: p::Reason::Denied,
             ..
         })) => println!("denied"),
-        Ok(info) if info.kind == p::SessionKind::Instance => {
+        Ok(info)
+            if matches!(
+                info.kind,
+                p::SessionKind::Instance | p::SessionKind::ClusterInstance
+            ) =>
+        {
             client.state_snapshot().await?;
             if !matches!(
                 client.account().await,
@@ -96,7 +101,7 @@ async fn check(origin: &str) -> Result {
 
 async fn run(origin: &str) -> Result {
     let socket = env::var("OPENDEPLOY_SESSION_SOCK_PATH")?;
-    let space = env::var("SESSION_SPACE_NAME")?;
+    let name = env::var("SESSION_VALUE_NAME")?;
     let period = Duration::from_secs(env::var("SESSION_RENEW_SECONDS")?.parse()?);
     let mut count = 0;
     loop {
@@ -111,8 +116,36 @@ async fn run(origin: &str) -> Result {
         let token = session.credential();
         let client = connect(origin).await?;
         let info = client.resume_session(token.clone()).await?;
-        if info.kind != p::SessionKind::Instance {
-            return Err("expected instance session".into());
+        let view = Viewer::snapshot(client.state_snapshot().await?)
+            .map_err(|_| "invalid service account state")?;
+        let (account, space_id) = match info.kind {
+            p::SessionKind::Instance => {
+                let Some(Leaf::SpaceServiceAccountWrapper(account)) =
+                    view.latest(EntityType::SpaceServiceAccount, info.principal_id)
+                else {
+                    return Err("space account missing".into());
+                };
+                (
+                    ServiceAccountRef::space(account.value.id),
+                    account.value.space_id,
+                )
+            }
+            p::SessionKind::ClusterInstance => {
+                let Some(Leaf::ClusterServiceAccountWrapper(account)) =
+                    view.latest(EntityType::ClusterServiceAccount, info.principal_id)
+                else {
+                    return Err("cluster account missing".into());
+                };
+                // Cluster accounts have no implicit space for the test value.
+                (
+                    ServiceAccountRef::cluster(account.value.id),
+                    SpaceNumber(env::var("SESSION_SPACE_ID")?.parse()?),
+                )
+            }
+            _ => return Err("expected instance session".into()),
+        };
+        if session.grant().service_account != account {
+            return Err("account differs from the instance grant".into());
         }
         count += 1;
         println!("sessionclient session result=granted n={count} origin={origin}");
@@ -126,15 +159,17 @@ async fn run(origin: &str) -> Result {
         let mut announced = false;
         while Instant::now() < renew {
             let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as i64;
-            let entity = Space {
-                id: SpaceNumber(0),
-                name: Label(space.clone()),
-            };
+            let mutations = files::create_plain_value(
+                space_id,
+                FileName(name.clone()),
+                None,
+                "created by the instance".into(),
+            );
             let write = session.write(
                 &info,
                 datamodel::operation_id::client::ENTITY_WRITES,
                 now,
-                [Mutation::Create(entity.into())],
+                mutations,
             )?;
             let result = match client.entity_writes(write).await {
                 Ok(_) => "made",
@@ -146,7 +181,7 @@ async fn run(origin: &str) -> Result {
                 Err(error) => return Err(error.into()),
             };
             if !announced || result != "refused class=access" {
-                println!("sessionclient write result={result} space={space} n={count}");
+                println!("sessionclient write result={result} value={name} n={count}");
                 announced = true;
             }
             if result != "refused class=access" {

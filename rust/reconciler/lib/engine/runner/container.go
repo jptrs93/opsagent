@@ -22,11 +22,14 @@ import (
 	"github.com/jptrs93/opsagent/rust/reconciler/ainit"
 	"github.com/jptrs93/opsagent/rust/reconciler/apigen"
 	"github.com/jptrs93/opsagent/rust/reconciler/lib/engine/ctrd"
+	"github.com/jptrs93/opsagent/rust/reconciler/lib/engine/imageref"
+	"github.com/jptrs93/opsagent/rust/reconciler/lib/engine/prepare/nixdocker"
 	"github.com/jptrs93/opsagent/rust/reconciler/lib/engine/prepare/runtimeinputs"
 	"github.com/jptrs93/opsagent/rust/reconciler/lib/instancesession"
 	"github.com/jptrs93/opsagent/rust/reconciler/lib/metrics"
 	"github.com/jptrs93/opsagent/rust/reconciler/lib/network"
 	"github.com/jptrs93/opsagent/rust/reconciler/lib/nodesoftware"
+	"github.com/jptrs93/opsagent/rust/reconciler/lib/repo/githubcredentials"
 	"github.com/jptrs93/opsagent/rust/reconciler/storage"
 	"golang.org/x/sys/unix"
 )
@@ -55,9 +58,10 @@ type containerRunner struct {
 	cancel context.CancelFunc
 	done   chan struct{}
 
-	store         storage.OperatorStore
-	runtimeInputs *runtimeinputs.RuntimeInputs
-	instanceID    uint64
+	store            storage.OperatorStore
+	runtimeInputs    *runtimeinputs.RuntimeInputs
+	expectedArtifact string
+	instanceID       uint64
 	// runsAsAccount is whether the deployment runs as a service account:
 	// its container then mounts the session directory of the instance,
 	// which the core of the node made.
@@ -279,6 +283,12 @@ func buildContainerRunner(ctx context.Context, cancel context.CancelFunc, store 
 		cwd:               cfg.OverrideWorkingDir,
 		networking:        dep.Deployment.Spec.Networking,
 		resources:         cfg.Resources.Value,
+	}
+	source := dep.Deployment.Spec.Container().Source.Value
+	if source.RemoteImage != nil {
+		r.expectedArtifact, _ = imageref.Ref(source.RemoteImage.Image, dep.WorkloadVersion())
+	} else if source.NixImageBuild != nil {
+		r.expectedArtifact = nixdocker.ImageRef(source.NixImageBuild, dep.WorkloadVersion())
 	}
 	r.mounts, r.dataVolumeHost, r.crossMounts = containerMounts(dep)
 	r.runsAsAccount = dep.Deployment.Spec.ServiceAccount.Present
@@ -538,6 +548,25 @@ func (r *containerRunner) run() {
 			return
 		}
 
+		// Reattaching an existing process is allowed after withdrawal. Check
+		// every new spawn, including retries that never enter the preparer.
+		if !r.isNetproxy() {
+			if r.expectedArtifact == "" || r.status.RunningArtifact != r.expectedArtifact {
+				slog.WarnContext(r.ctx, "cached artifact differs from the assigned source")
+				r.notifyArtifactMissing()
+				return
+			}
+			assignment := githubcredentials.Assignment{InstanceID: r.instanceID, DeploymentID: r.deploymentID, Version: r.deploymentVersion}
+			if r.runtimeInputs.Sources == nil || r.runtimeInputs.Sources.CheckSource(r.ctx, assignment) != nil {
+				slog.WarnContext(r.ctx, "waiting for source availability")
+				crashCount++
+				if !r.sleepBackoff(crashCount) {
+					r.updateStatus(apigen.RunningStatus_RUNNING_STATUS_STOPPED, 0)
+					return
+				}
+				continue
+			}
+		}
 		if hadProcess {
 			r.status.NumberOfRestarts++
 		}

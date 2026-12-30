@@ -30,11 +30,11 @@ for the same rule to drift.
 | Area | Treat as settled | Remaining work or decision |
 | --- | --- | --- |
 | Writes and operators | Each tenant serialises writes. Validation sees the proposed operation. A rejected operation leaves earlier accepted work intact. Immediate consequences run after the whole operation. Timed work enters through an engine wake. Replay applies the recorded decisions. | State which consequences are mandatory, who authors them and when a later operation can see them. See [engine behaviour](../engineering/state-engine-iteration.md) and [submission](../../rust/crates/engine/src/submission.rs). |
-| Durability and retention | The written log is authoritative. MatDB can catch up. Each tenant seals independently and the appender can sync several tenants together. Publication waits for the configured durability condition. All five retention classes launch as `Forever`. | [Sparse storage of heads](event-log-storage.md#sparse-stream-heads) every ten tenant blocks is a planned physical optimisation. Logical seals still commit both streams. Checkpoint trust, reader coordination during compaction and eventual pruning remain separate work. |
+| Durability and retention | The written log is authoritative. MatDB can catch up. Each tenant seals independently and the appender can sync several tenants together. Publication waits for the configured durability condition. All five retention classes launch as `Forever`. | [Sparse storage of heads](event-log-storage.md#sparse-stream-heads) every ten tenant blocks is a planned physical optimisation. Logical seals still commit to both branch heads and the global write position. Checkpoint trust, reader coordination during compaction and eventual pruning remain separate work. |
 | Access and disclosure | The engine enforces access. Viewer scope, worker assignments and the unredacted partition answer different questions. A grant change can withdraw visibility without mutating the resource. | Tie [access laws](../../datamodel/entities/core/authz.dm) to read, write, subscription withdrawal and delegated cases. Specify what a verifier can establish from the disclosed fields. |
-| Identity | Read sessions belong in reported. Permanent credentials and temporary signing authority belong in core. The primary checks the live session. A core verifier checks the delegation and its bounds. A user signing key expires no later than its session. | The opt-in browser path now covers signed administrator creation, passkey sign-in, first-write activation and explicit revocation. It also supports [signed user invitations and recovery](../engineering/signed-core.md#copies-approval-and-recovery). Root rotation policy and legacy migration remain open. |
+| Identity | Read sessions belong in reported. Permanent credentials and temporary signing authority belong in core. The primary checks the live session. A core verifier checks the delegation and its bounds. A user signing key expires no later than its session. | The opt-in browser path now covers signed administrator creation, passkey sign-in, first-write activation and explicit revocation. It also supports [signed user invitations and recovery](../engineering/signed-core.md#copies-approval-and-recovery). A change of the root signers is a control decision in both modes. Legacy rollout remains open. |
 | Control and replication | A control decision in core identifies the leader and standbys and selects an exact predecessor on handover. A configured host can replicate and require a durable receipt. The self-hosted default runs one leader with local durability. | Automatic promotion, fencing other copies, resolving conflicting decisions and rebuilding a discarded tail remain open. A valid predecessor alone cannot establish freshness. See [failover](primary-replication-and-acceptance-rule.md). |
-| Secret custody | A space create reserves a pending epoch. After publication a custodian requests material. Establishment records both contributions. Standard and TDH2a share that lifecycle. A control-only standby acquires primary material separately. | The [self-hosted primary](../engineering/secrets.md) also holds the first custodian's material. Keep that trust boundary explicit. Independent provisioning, freshness and authorisation of releases need further work. |
+| Secret custody | A space create reserves a pending epoch. After publication a custodian requests material. Establishment records both contributions. Standard and TDH2a share that lifecycle. A custody entitlement in control states who may hold the keys of a scope. A standby acquires control material by role. | The leader of a [self-hosted cluster](../engineering/secrets.md) also holds the first custodian's material. Keep that trust boundary explicit. Independent provisioning, freshness and authorisation of releases need further work. |
 | Workloads and networking | The [Rust worker](../../rust/crates/worker/README.md) drives the [Go machine reconciler](../engineering/engine.md). The present scheduler uses ordinal zero and fixed placement. Pinned inputs and deterministic address variables are deliberate. | Keep [replicas, remote ingress and balancing](../engineering/networking.md#planned-workload-networking) clearly marked as future capabilities. Preserve the current placement restrictions until those designs change. |
 | Assets, logs and metrics | Asset bytes and their committed references have separate lifetimes. Workload logs and metrics originate locally. Archive and asset stores can be configured independently of log backup. | Describe recovery coverage per store. [Unclaimed content collection](asset-content-deletion-and-bucket-usage.md), moving existing copies and [host integration](areas-of-work.md#settings-the-host-and-the-stores) remain incomplete. |
 | Resource management | Admission limits belong outside replay. Asset bytes have separate limits. | [Resource limits](runtime-resource-limits.md) distinguishes the agreed goal from proposals for returning credit. Keep that choice open until the request lifetimes and queue bounds are covered. |
@@ -77,41 +77,40 @@ I independently recomputed the mutation and challenge digests in the
 [delete example](entity-partitions-and-write-acceptance.md#encoding-example).
 Both match.
 
-The remaining issue is where that contract lives. [AuthoredWrite](../../datamodel/protocols/common.dm)
-defines allocation and refers to [WriteProof](../../datamodel/wire/authority.dm),
-which still directs readers to Rust for the concrete digest. Promote the implemented digest and encoding example
-from the draft into the specification. Link to that definition from both
-types. Keep proposed changes to individual operations separate.
+The [specification](../../spec/index.html#write-proofs) now defines the
+v2 proposal digest, native P-256 signing, complete and compact WebAuthn
+assertions and the canonical proof committed by the event hash.
+[ProposedWrite](../../datamodel/protocols/common.dm) carries the nonce.
+[WriteProof](../../datamodel/wire/authority.dm) carries the signature
+and method-specific evidence.
 
 Add examples of a zero-ID create, an allowed positional reference in a
 move, the corresponding refusal in ordinary entity writes, a retained
-private field, a keeper seal and user approval. Check the same examples
+private field, a guard seal and user approval. Check the same examples
 in the client, primary and independent verifier.
 
-Preserve the distinction between duplicate rejection and returning a
-previous receipt. [Rust admission](../../rust/crates/engine/src/verifier/admission.rs)
-starts an empty nonce window at a materialised checkpoint and requires
-newer author times. A proposal signed just before the checkpoint can be
-refused after restart. The [retry proposal](entity-partitions-and-write-acceptance.md#time-and-replay)
-would retain live entries to answer exact retries. Clients need to know
-which guarantee applies when a reply is lost.
+The [replay rule](../../spec/index.html#replay-protection) rejects a
+duplicate without returning a receipt. [Rust admission](../../rust/crates/engine/src/verifier/admission.rs)
+restores the live request window from history. A bare checkpoint requires
+newer author times until recovery restores the window. Clients must check
+the outcome after a lost reply.
 
 ### 3. Conflicting claims
 
-Items 1–6 and 10–12 are resolved. Items 7–9 remain open.
+Items 1–8 and 10–12 are resolved. Item 9 remains open.
 The numbers are stable so earlier discussions still refer to the same claims.
 
 | # | Claim to revisit | What the evidence supports |
 | --- | --- | --- |
-| 1 | **Resolved.** The [block spec](../../datamodel/block/block.dm) previously required signing assigned IDs. | [AuthoredWrite](../../datamodel/protocols/common.dm) and [Rust](../../rust/crates/datamodel/src/authority.rs) use zero for leader-allocated IDs and restore the proposal on replay. Only [operations that allow them](../../datamodel/protocols/client/writes.dm) accept positional references. |
+| 1 | **Resolved.** The [block spec](../../datamodel/block/block.dm) previously required signing assigned IDs. | [ProposedWrite](../../datamodel/protocols/common.dm) and [Rust](../../rust/crates/datamodel/src/authority.rs) use zero for leader-allocated IDs and restore the proposal on replay. Only [operations that allow them](../../datamodel/protocols/client/writes.dm) accept positional references. |
 | 2 | **Resolved.** [Cluster state](../../user-docs/src/routes/design/cluster-state/+page.svelte) grouped all sessions in core. | [User](../../datamodel/entities/reported/user_session.dm) and [agent](../../datamodel/entities/reported/agent_session.dm) read sessions live in reported. [Instance sessions](../../datamodel/entities/core/instance_session.dm) and signing keys live in core. [Replay](../../rust/crates/engine/src/verifier/authority/sessions.rs) can check the delegation without reading bearer records. |
 | 3 | **Resolved.** The [model introduction](../../datamodel/README.md#sessions-and-signing-authority) previously directed readers to a superseded unlock-slot proposal. | The model defines [UserKey](../../datamodel/entities/core/user_key.dm), [UserSigningKey](../../datamodel/entities/core/user_signing_key.dm) and [AgentSigningKey](../../datamodel/entities/core/agent_signing_key.dm) in core. The obsolete proposed UserKey was removed. |
 | 4 | **Resolved.** The [glossary](../ubiquitous-language.md#redacted-verification) and cluster-state article described verification as planned. | The [projection builder](../../rust/crates/projection/README.md#local-worker-projection) checks supplied versions against commitments. [Authenticated replay](../engineering/signed-core.md) checks supported signatures and visible permissions when enabled. Freshness and completeness of consequences remain separate questions. |
 | 5 | **Resolved.** The [implementation map](../architecture.md) and [cluster state](../../user-docs/src/routes/design/cluster-state/+page.svelte) described replication as future work. | The [runtime](../../rust/crates/runtime/src/replication.rs) supports host-configured standbys and [coordinated handovers](../../rust/crates/runtime/tests/runtime/handover.rs). The default is one leader with local durability. Automatic failover and fencing remain open. |
 | 6 | **Resolved.** The [member subscription list](../../user-docs/src/routes/design/cluster-state/+page.svelte) omitted Entities as a standalone choice. | An eligible worker can request Entities through `NodeHello.entities` on [Connect](../../datamodel/README.md#member-history) and [derive its projection locally](../../rust/crates/projection/README.md#local-worker-projection) with or without authenticated replay. |
-| 7 | [Engine iteration](../engineering/state-engine-iteration.md) describes the drain restriction as a configured-primary check with control membership planned. | [Node validation](../../rust/crates/engine/src/validation.rs) checks current control membership including standbys. It uses the configured primary as a fallback. |
-| 8 | [Values and assets](../../user-docs/src/routes/design/values-and-assets/+page.svelte) and the [custody README](../../rust/crates/custody/README.md) say every admitted member gets custody. | [Worker admission](../engineering/secrets.md) assigns all scopes. A control-only standby receives primary material without becoming a custodian. |
-| 9 | The [custody plan](secret-keys-shares-and-keeper.md) describes standby provisioning as implemented and later lists primary material transfer as outstanding. | The [transfer](../../datamodel/protocols/cluster/primary.dm) exists and [handover tests](../../rust/crates/runtime/tests/runtime/handover.rs) exercise both suites. Keep remaining host orchestration and recovery work separate. |
+| 7 | **Resolved.** [Engine iteration](../engineering/state-engine-iteration.md) described the drain restriction as a configured-primary check. | [Node validation](../../rust/crates/engine/src/validation.rs) checks a node write against the control state. The node of the leader or of a standby stays `MemberActive`. |
+| 8 | **Resolved.** [Values and assets](../../user-docs/src/routes/design/values-and-assets/+page.svelte) said that admission assigns each member custody of all spaces and the ingress scope. | Approving a node gives it no [custody entitlement](../../spec/index.html#custody-entitlements). The root or a holder of `ManageCustodyEntitlements` gives a principal its entitlement. A standby receives control material without becoming a custodian. |
+| 9 | The [custody plan](secret-keys-shares-and-guard.md) describes standby provisioning as implemented and later lists the transfer of control material as outstanding. | The [transfer](../../datamodel/protocols/cluster/primary.dm) exists and [handover tests](../../rust/crates/runtime/tests/runtime/handover.rs) exercise both suites. Keep remaining host orchestration and recovery work separate. |
 | 10 | **Resolved.** The protocol guide said that private calls could log their runtime IDs. | The [registry](../../datamodel/wire/operation_ids.dm) and [protocol guide](../engineering/primary-protocol.md#operation-id-allocation) now distinguish local calls from durable external and system operations. |
 | 11 | **Resolved.** The block prose attributed all of genesis to the root. | [Founding control](../../rust/crates/engine/src/control.rs), bootstrap access and initial settings use the root identity. The [leader](../../rust/crates/engine/src/cluster.rs) also authors events in the same block. |
 | 12 | **Resolved.** The upload law attributed content registration to the caller. | The [upload law](../../datamodel/protocols/client/assets.dm) now distinguishes leader registration from ownership of the claim by the uploading session. |
@@ -152,7 +151,7 @@ outcome for a request that fails halfway through.
 
 ## Review coverage
 
-The E2E tool accepted 94 model files in 10 modules with 701 definitions,
+The Bunait tool accepted 94 model files in 10 modules with 701 definitions,
 including the proposal module. It listed 63 client and 24 cluster
 operations. All 132 access entries were prose, 129 outside proposals.
 Syntax validation cannot establish that each path enforces those rules.

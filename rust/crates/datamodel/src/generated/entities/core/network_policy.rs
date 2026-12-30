@@ -9,6 +9,7 @@ pub struct NetworkPolicy {
     pub source: NetworkPolicyPeer,
     pub destination: NetworkPolicyPeer,
     pub ports: Vec<NetPortMatch>,
+    pub space_id: SpaceNumber,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

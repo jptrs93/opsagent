@@ -123,7 +123,7 @@ func parseRuleExprs(exprs []expr.Any) (parsedRule, bool) {
 }
 
 func isFilterChain(name string) bool {
-	return name == network.NftChainForward || name == network.NftChainInput || name == network.NftChainBuildEgress || strings.HasPrefix(name, "wl_dst_")
+	return name == network.NftChainForward || name == network.NftChainInput || name == network.NftChainBuildEgress || name == network.NftChainExternal || strings.HasPrefix(name, "wl_dst_")
 }
 
 func parseSetElement(family, setName string, elem nftables.SetElement) (string, bool) {
@@ -210,6 +210,8 @@ func parseFilterRuleExprs(exprs []expr.Any) (network.FilterRule, bool) {
 		pendingNone = iota
 		pendingCtMask
 		pendingCtCmp
+		pendingCtStatusMask
+		pendingCtStatusCmp
 		pendingIif
 		pendingOif
 		pendingProto
@@ -226,13 +228,21 @@ func parseFilterRuleExprs(exprs []expr.Any) (network.FilterRule, bool) {
 	var addrOnes int
 	verdictSeen := false
 	ctMask := binaryutil.NativeEndian.PutUint32(expr.CtStateBitESTABLISHED | expr.CtStateBitRELATED)
+	ctStatusMask := binaryutil.NativeEndian.PutUint32(network.CtStatusDNAT)
 	for _, e := range exprs {
 		switch v := e.(type) {
 		case *expr.Ct:
-			if v.Key != expr.CtKeySTATE || v.SourceRegister || state != pendingNone {
+			if v.SourceRegister || state != pendingNone {
 				return network.FilterRule{}, false
 			}
-			state = pendingCtMask
+			switch v.Key {
+			case expr.CtKeySTATE:
+				state = pendingCtMask
+			case expr.CtKeySTATUS:
+				state = pendingCtStatusMask
+			default:
+				return network.FilterRule{}, false
+			}
 		case *expr.Meta:
 			if state != pendingNone {
 				return network.FilterRule{}, false
@@ -285,6 +295,11 @@ func parseFilterRuleExprs(exprs []expr.Any) (network.FilterRule, bool) {
 					return network.FilterRule{}, false
 				}
 				state = pendingCtCmp
+			case pendingCtStatusMask:
+				if v.Len != 4 || !bytes.Equal(v.Mask, ctStatusMask) {
+					return network.FilterRule{}, false
+				}
+				state = pendingCtStatusCmp
 			case pendingAddrMask:
 				ones, bits := net.IPMask(v.Mask).Size()
 				if v.Len != addrLen || bits != int(addrLen)*8 {
@@ -303,16 +318,24 @@ func parseFilterRuleExprs(exprs []expr.Any) (network.FilterRule, bool) {
 				}
 				out.CtEstablished = true
 				state = pendingNone
-			case pendingIif, pendingOif:
+			case pendingCtStatusCmp:
+				if v.Op != expr.CmpOpNeq || len(v.Data) != 4 || !bytes.Equal(v.Data, []byte{0, 0, 0, 0}) {
+					return network.FilterRule{}, false
+				}
+				out.CtDNAT = true
+				state = pendingNone
+			case pendingIif:
+				if (v.Op != expr.CmpOpEq && v.Op != expr.CmpOpNeq) || len(v.Data) != 16 {
+					return network.FilterRule{}, false
+				}
+				out.IifName = string(bytes.TrimRight(v.Data, "\x00"))
+				out.IifNameInvert = v.Op == expr.CmpOpNeq
+				state = pendingNone
+			case pendingOif:
 				if v.Op != expr.CmpOpEq || len(v.Data) != 16 {
 					return network.FilterRule{}, false
 				}
-				name := string(bytes.TrimRight(v.Data, "\x00"))
-				if state == pendingIif {
-					out.IifName = name
-				} else {
-					out.OifName = name
-				}
+				out.OifName = string(bytes.TrimRight(v.Data, "\x00"))
 				state = pendingNone
 			case pendingProto:
 				if v.Op != expr.CmpOpEq || len(v.Data) != 1 {
@@ -362,10 +385,11 @@ func parseFilterRuleExprs(exprs []expr.Any) (network.FilterRule, bool) {
 		case *expr.Lookup:
 			switch state {
 			case pendingIif:
-				if v.Invert || v.IsDestRegSet {
+				if v.IsDestRegSet {
 					return network.FilterRule{}, false
 				}
 				out.IifSet = v.SetName
+				out.IifSetInvert = v.Invert
 			case pendingOif:
 				if v.Invert || v.IsDestRegSet {
 					return network.FilterRule{}, false

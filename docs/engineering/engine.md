@@ -144,9 +144,12 @@ does not name them. The node chooses.
   `nvidia_container_toolkit_version`). The driver is the content of
   `/sys/module/nvidia/version`, and the toolkit is the last word of the
   first line `nvidia-ctk --version` prints
-  (`nodecapacity.Reader.NvidiaSoftware`). The observer reads them with the
-  capacity, at the start of the agent and every ten minutes. Nothing decides
-  on them: a version does not say whether the CDI specification names a GPU.
+  (`nodecapacity.Reader.NvidiaSoftware`). Each is stated in the form of a
+  software version: a character outside that form is left out. The host
+  half reads them at its start and every ten minutes (`Host.runNvidia`),
+  states no status before the first read, and states a status again when
+  one changes. Nothing decides on them: a version does not say whether
+  the CDI specification names a GPU.
 - **The runner chooses at each start of a run** (`runner.deviceTable`). It
   reads the devices of the node (`nodecapacity.Reader.Devices`) and takes
   the first of the kind, in the order the node states them, that no other
@@ -200,7 +203,7 @@ Three rules keep the sweep from removing a live volume:
 
 The delete is refused while another deployment mounts the volume through `crossDeploymentMounts`, so a sweep never removes a volume a live deployment mounts.
 
-A primary restored from a backup taken before a deployment was created does not know that deployment, and its node removes the volume. Deployment ids are never reused, and a volume id is a deployment id, so a volume directory passes to another deployment only through a `volume_id` that names it.
+A primary restored from a backup taken before a deployment was created does not know that deployment, and its node removes the volume. Deployment ids are never reused, and a volume id is a deployment id, so a volume directory passes to another deployment only through a `volume_id` that names it. Only the clone of a move has one: a create that states a `volume_id` is refused.
 
 ## Node profiles
 
@@ -211,15 +214,15 @@ before interpreting missing accounts or failed sections.
 
 - **What it writes.** The keys of each account go to a file named by the account in `/etc/ssh/opendeploy_authorized_keys/` (directory `0755`, files `0644`, owned by root), one key a line with its comment. An account takes the keys of every group of the section that lists it, in the order of the groups and a key once (`accountKeys`). A file of an account the section no longer lists is removed. A drop-in, `/etc/ssh/sshd_config.d/00-opendeploy.conf`, sets `PasswordAuthentication` and `ChallengeResponseAuthentication` to the section's choice and `AuthorizedKeysFile` to `/etc/ssh/opendeploy_authorized_keys/%u`, so sshd reads the file of the account a connection signs in to. In `EXACT` mode that is the only file, and the drop-in also sets `AuthorizedKeysCommand none`: the keys of the profile are the only keys sshd accepts, an account the profile does not list accepts none, and no account's own `~/.ssh/authorized_keys` is read. In `ADDED` mode `AuthorizedKeysFile` goes on with `.ssh/authorized_keys .ssh/authorized_keys2`, the files OpenSSH reads by default, so each account keeps its own keys beside those of the profile. The node never writes a file in an account's home. The drop-in sorts before the drop-ins a distribution or cloud-init writes, because sshd takes the first value it reads of a keyword. Every file is written atomically.
 - **The checks.** The main configuration, `/etc/ssh/sshd_config`, must hold an `Include` of the drop-in directory. After the files are written, `sshd -t` checks the configuration, and `sshd -T` must print the values of the section for `passwordauthentication` and `authorizedkeysfile`, and `none` for `authorizedkeyscommand` in `EXACT` mode, so a value another file sets first is a failure. A cloud image whose sshd asks a key command first (EC2 Instance Connect, for one) therefore fails in `EXACT` mode and works in `ADDED` mode. The node then reloads sshd with `systemctl try-reload-or-restart` on `ssh.service` or `sshd.service`, whichever unit is loaded. A reload keeps open sessions. A socket-activated sshd that does not run reads the files with its next connection.
-- **The accounts.** The profile creates no account. On each attempt and every 30 seconds the reconciler looks up each account either section lists (`os/user`, which reads `/etc/passwd` in a build without cgo, so an account from LDAP is reported as missing) and states the accounts it does not find as `profile.missing_accounts` of the reported status of the node. A missing account is no failure: its file and its rule of sudo are written and give nothing until the account exists.
-- **A failure** puts the files back as they were before the attempt, reloads again if the reload was what failed, and is the `PROFILE_SSH` failure of the reported status of the node, with the reason. The machine keeps the configuration it had. The same version of the profile is tried again after 5 minutes (`profileRetry`), and another version at once.
+- **The accounts.** The profile creates no account. On each attempt and every 30 seconds the reconciler looks up each account either section lists (`os/user`, which reads `/etc/passwd` in a build without cgo, so an account from LDAP is reported as missing) and states the accounts it does not find as `missing_accounts` of the reported status of the node. A missing account is no failure: its file and its rule of sudo are written and give nothing until the account exists.
+- **A failure** puts the files back as they were before the attempt, reloads again if the reload was what failed, and is `failures.profile_ssh` of the reported status of the node. The status states the cause as a value: `NoMainConfig`, `NoInclude`, `WriteFailed`, `CheckFailed`, `Overridden`, `ReloadFailed`, or `Unknown` for every other error. It states no text. The error is in the log of the reconciler, under the tag `Host`. The machine keeps the configuration it had. The same version of the profile is tried again after 5 minutes (`profileRetry`), and another version at once.
 - **No section, no profile, an eviction.** A profile with no `ssh` section, a node that references no profile, and the eviction of the node each remove the drop-in and the directory of keys and reload sshd, which returns the machine to its own configuration.
 
 The sudo section:
 
 - **What it writes.** One file, `/etc/sudoers.d/zz-opendeploy` (mode `0440`, owned by root), with the line `<account> ALL=(ALL:ALL) NOPASSWD: ALL` for each account of `passwordless_users`. sudo takes the last rule that matches, so the name sorts after the files a distribution or cloud-init writes. The section adds a rule and removes none: an account that another file of the machine gives passwordless sudo to keeps it.
 - **The checks.** The main configuration, `/etc/sudoers`, must hold an `@includedir` or `#includedir` of `/etc/sudoers.d`. The reconciler writes the file beside its place as `zz-opendeploy.tmp`, which sudo does not read because the name holds a dot, has `visudo -c -f` check it, and renames it into place. A file visudo refuses is removed, so sudo never reads a rule that failed. sudo reads its files on each run, and nothing is reloaded.
-- **A failure** is the `PROFILE_SUDO` failure of the reported status of the node, with the reason, and is tried again as a failure of the SSH section is.
+- **A failure** is `failures.profile_sudo` of the reported status of the node, with the cause `NoMainConfig`, `NoInclude`, `WriteFailed`, `CheckFailed` or `Unknown`, and is tried again as a failure of the SSH section is.
 - **No section, no profile, an eviction** remove the file.
 
 Both sections:

@@ -56,7 +56,7 @@ pub enum ListenAddressAddress {
     IPv6Address(IPv6Address),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct HostStore {}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -92,16 +92,27 @@ pub enum BoolSettingValue {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct RepoSettings {
-    pub github_token: Option<SecretRef>,
+pub struct Discovery {
+    pub routing: Routing,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PublicEndpoint {
+    pub address: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Routing {
+    pub public: Option<ExternalPublic>,
+    pub member: Option<ExternalMember>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AuthSettings {
-    pub require_passkey: BoolSetting,
+    pub public_origin: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ArchiveOff {}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -115,13 +126,13 @@ pub enum ArchiveOnStore {
     S3Target(S3Target),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ManagedHost {}
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PlainHttp {}
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct LocalCa {}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -154,7 +165,7 @@ pub struct ClusterListener {
     pub listen: ListenAddress,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BackupOff {}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -180,12 +191,12 @@ pub enum SelfHostedBackup {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ClusterSettings {
-    pub repo: RepoSettings,
     pub assets: ClusterSettingsAssets,
     pub auth: AuthSettings,
     pub archive: ClusterSettingsArchive,
     pub host: ClusterSettingsHost,
     pub retention: RetentionPolicy,
+    pub discovery: Option<Discovery>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -206,7 +217,7 @@ pub enum ClusterSettingsHost {
     SelfHosted(SelfHosted),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Forever {}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -214,5 +225,15 @@ pub struct Days {
     pub days: PositiveU32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AnyAddress {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ExternalPublic {
+    pub endpoints: Vec<PublicEndpoint>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ExternalMember {
+    pub endpoints: Vec<String>,
+}

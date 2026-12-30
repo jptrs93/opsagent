@@ -2,6 +2,7 @@ import van from "vanjs-core";
 import {written, DEPLOYMENT} from "../state/tree.js";
 import {spinnerButton} from "./spinnerbutton.js";
 import {restartDeploymentOverlay, restartDeploymentPayload} from "./restartDeploymentOverlay.js";
+import {sourceDefinition} from "../lib/sources.js";
 import {formInvalidReason, showResourcesPane} from "./deploymentForm.js";
 import {deploymentUiHasOpenPane, deploymentUiWidget} from "./deploymentUiWidget.js";
 import {DeploymentCreationUpdate} from "./deploymentCreationUpdate.js";
@@ -152,6 +153,7 @@ export function deploymentEditorWidget(opts) {
     });
 
     const documentInvalidReason = () => {
+        if (!sourceDefinition(form)) return "Select a source and its version.";
         const sourceReason = deploymentUpdate.sourceInvalidReason();
         if (sourceReason) return sourceReason;
         const reason = formInvalidReason(form, {
@@ -278,6 +280,7 @@ export function deploymentEditorWidget(opts) {
         plainValueRefs,
         deployments,
         serviceAccounts,
+        sources: catalogs.sources,
         loadAsset: actions.loadAsset,
         createAsset: request => withRequest('Saving asset.', async () => {
             if (typeof actions.createAsset !== 'function') throw new Error('actions.createAsset is required');
@@ -308,7 +311,7 @@ export function deploymentEditorWidget(opts) {
                 constraints: mode === 'update' ? {
                     immutableName: form.name.val,
                     immutableSpaceId: form.spaceId.val,
-                    immutableNodeId: form.nodeId.val,
+                    immutableNodeId: form.dynamic.val ? 0 : form.nodeId.val,
                     updateMode: true,
                 } : {},
             });

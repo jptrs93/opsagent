@@ -1,12 +1,13 @@
 //! Entity versions and tentative ID allocation for a single operation.
 //! Each specialist index owns the corresponding provisional keys.
 use crate::{
-    AssetEntry, Entity, EntityRecord, Error, LawIndexes, Result, VaultEntry, WriteContext,
+    AssetEntry, EntityRecord, EntityView, Error, LawIndexes, Result, VaultEntry, WriteContext,
     series::*,
 };
 use datamodel::{
     block::MutationHeader,
     entities::core::{DeploymentName, FileName, Label, SpaceNumber},
+    views::ViewRecord,
 };
 use std::collections::BTreeMap;
 
@@ -21,8 +22,8 @@ pub struct View<'a> {
 #[derive(Debug)]
 pub(crate) struct Item {
     pub header: MutationHeader,
-    pub before: Option<Entity>,
-    pub value: Option<Entity>,
+    pub before: Option<EntityView>,
+    pub value: Option<EntityView>,
 }
 
 #[derive(Debug, Default)]
@@ -41,12 +42,46 @@ impl Delta {
 }
 
 impl View<'_> {
-    pub fn latest<T: EntityRecord>(&self, id: u64) -> Result<Option<T>> {
+    pub fn latest_view<T: EntityRecord + ViewRecord>(&self, id: u64) -> Result<Option<T::View>> {
         if let Some(&pos) = self.operation.last.get(&(T::TYPE as u32, id)) {
             return Ok(self.operation.items[pos]
                 .value
                 .as_ref()
-                .map(|v| T::borrow(v).clone()));
+                .map(|v| T::viewed(v).clone()));
+        }
+        Ok(self.open.latest_view::<T>(id)?.and_then(|v| v.value))
+    }
+
+    pub(crate) fn require_view<T: EntityRecord + ViewRecord>(&self, id: u64) -> Result<T::View> {
+        self.latest_view::<T>(id)?.ok_or(Error::Missing {
+            series: T::TYPE as u32,
+            id,
+        })
+    }
+
+    pub(crate) fn pinned_view<T: EntityRecord + ViewRecord>(
+        &self,
+        id: u64,
+        version: u32,
+    ) -> Result<T::View> {
+        let s = T::TYPE as u32;
+        let value = if let Some(item) = self.operation.items.iter().find(|i| {
+            let h = &i.header;
+            (h.entity_type, h.entity_id, h.version) == (s, id, version)
+        }) {
+            item.value.as_ref().map(|v| T::viewed(v).clone())
+        } else {
+            self.open
+                .version_view::<T>(id, version)?
+                .and_then(|v| v.value)
+        };
+        value.ok_or(Error::Missing { series: s, id })
+    }
+
+    pub fn latest<T: EntityRecord>(&self, id: u64) -> Result<Option<T>> {
+        if let Some(&pos) = self.operation.last.get(&(T::TYPE as u32, id)) {
+            let staged = self.operation.items[pos].value.as_ref();
+            return Ok(staged.map(|v| T::decode(v.as_bytes())).transpose()?);
         }
         Ok(self.open.latest::<T>(id)?.and_then(|v| v.value))
     }
@@ -58,19 +93,6 @@ impl View<'_> {
         })
     }
 
-    pub(crate) fn pinned<T: EntityRecord>(&self, id: u64, version: u32) -> Result<T> {
-        let s = T::TYPE as u32;
-        let value = if let Some(item) = self.operation.items.iter().find(|i| {
-            let h = &i.header;
-            (h.entity_type, h.entity_id, h.version) == (s, id, version)
-        }) {
-            item.value.as_ref().map(|v| T::borrow(v).clone())
-        } else {
-            self.open.version::<T>(id, version)?.and_then(|v| v.value)
-        };
-        value.ok_or(Error::Missing { series: s, id })
-    }
-
     pub fn exists(&self, s: u32, id: u64) -> bool {
         if let Some(&pos) = self.operation.last.get(&(s, id)) {
             return self.operation.items[pos].value.is_some();
@@ -78,13 +100,16 @@ impl View<'_> {
         self.open.exists(s, id)
     }
 
-    pub(crate) fn current_version<T: EntityRecord>(&self, id: u64) -> Result<Option<u32>> {
+    pub(crate) fn current_version<T: EntityRecord + ViewRecord>(
+        &self,
+        id: u64,
+    ) -> Result<Option<u32>> {
         if let Some(&pos) = self.operation.last.get(&(T::TYPE as u32, id)) {
             return Ok(Some(self.operation.items[pos].header.version));
         }
         Ok(self
             .open
-            .latest::<T>(id)?
+            .latest_view::<T>(id)?
             .map(|v| v.metadata.authorship.version.0))
     }
 

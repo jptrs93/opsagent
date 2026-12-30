@@ -19,12 +19,11 @@ import "materialised"
 /// - A key is of one element: an entity has a version once. The storage does
 /// not keep that, and the engine does.
 /// - The bytes of the record are an Element.
-/// - The number of the write in the stream of the entity is in the metadata
+/// - The global write number is in the metadata
 /// of the element (WriteMetadata.acceptance.write_seq) and nowhere else in
 /// the record. The storage finds no element by it.
-/// What the engine states of the state as a whole (Root.facts). A stream is
-/// in it through the seal of the block alone, which holds the head of the
-/// core stream and the head of the reported stream.
+/// What the engine states of the state as a whole (Root.facts). The seal
+/// holds the final global write number and both branch heads.
 type StateFacts@M {
     /// the last block applied to the state, with its seal
     block@1: materialised.BlockMeta

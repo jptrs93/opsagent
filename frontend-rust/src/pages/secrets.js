@@ -1,6 +1,6 @@
 import van from "vanjs-core";
-import {written, DEPLOYMENT, SECRET, PLAIN_VALUE, VAULT_DIRECTORY} from "../state/tree.js";
-import {create, createSecret, created, held, placeSecret, remove, setSecret, update, write} from "../state/write.js";
+import {written, DEPLOYMENT, SECRET, PLAIN_VALUE, SECRET_PLACEMENT, PLAIN_VALUE_PLACEMENT, VAULT_DIRECTORY} from "../state/tree.js";
+import {create, createPlaced, createSecret, created, held, remove, removePlaced, setSecret, update, write} from "../state/write.js";
 import {spaceMoveOverlay} from "../components/spaceMoveOverlay.js";
 import {movedSelectionKey} from "../lib/spaceMove.js";
 import {api} from "../browser/index.js";
@@ -20,10 +20,10 @@ import {
     ALL_COLUMNS, DEFAULT_COLUMNS, DEFAULT_COLUMN_WIDTHS, DEFAULT_TYPES,
     buildRows, checkDrop, dirIdForWire, dirsById, dirPathSegments, dragSource, dropDestination,
     emptySpaceIds, flexColumnKey, folderOptions, isInternalSecret, itemKey, itemPathSegments, kindLabel, kindSlug, kindTitle, makeItems,
-    metaVersions, sameSet, SYSTEM_SPACE_ID, vaultSpaces,
+    metaVersions, sameSet, ADMINISTRATOR, SOURCE_CREDENTIAL, purposeLabel, SYSTEM_SPACE_ID, vaultSpaces,
 } from "../lib/valueExplorer.js";
 import {
-    deploymentsS, machinesS, systemConfigS, secretMetasS, secretsStatusS, spacesS,
+    deploymentsS, machinesS, systemConfigS, sourcesS, secretMetasS, secretsStatusS, spacesS,
     plainValuesS, vaultDirectoriesS,
 } from "../state/deployments.js";
 import {authorDisplayName} from "../lib/users.js";
@@ -32,6 +32,7 @@ import {spaceDot, spacesFilter} from "../components/spacesFilter.js";
 // selectEl: the pages define their own row-selection helper named `select`.
 const {button, col, colgroup, dd, div, dl, dt, h2, input, option, p, select: selectEl, span, table, tbody, td, th, thead, tr} = van.tags;
 
+const placementType = item => item.kind === "secret" ? SECRET_PLACEMENT : PLAIN_VALUE_PLACEMENT;
 const SECRET_MASK = "••••••••••••";
 const VIEW_STORAGE_KEY = "opendeploySecretsExplorerView";
 const INSPECTOR_MIN = 220;
@@ -72,7 +73,7 @@ const settingPlainValueRefs = (settings) => [
 
 const settingSecretRefs = (settings) => [
     ["Web UI TLS cert PEM", settings?.httpsWeb?.tlsCertPem?.secretId],
-    ["GitHub token", settings?.repo?.githubToken?.secretId],
+    ...sourcesS.val.map(source => ["Source " + source.name, source.credential?.secretId]),
     ["Backup S3 secret access key", settings?.backup?.s3SecretAccessKey?.secretId],
     ["Archive S3 secret access key", settings?.archive?.s3SecretAccessKey?.secretId],
     ["Large asset S3 secret access key", settings?.largeAssets?.s3SecretAccessKey?.secretId],
@@ -357,11 +358,11 @@ export function secretsPage() {
     };
 
     const createResource = async (type, value, name) => {
-        const {spaceId, directoryId} = createDest.val;
+        const {spaceId, directoryId, purpose} = createDest.val;
         error.val = null;
         const meta = type === "secret"
-            ? await createSecret({spaceId, directoryId: inSystemSpace(spaceId) ? undefined : dirIdForWire(directoryId), key: name, value})
-            : await write(create(PLAIN_VALUE, {id: 0, spaceId, fs: {key: name.trim(), directoryId: dirIdForWire(directoryId)}, value}));
+            ? await createSecret({spaceId, directoryId, purpose, key: name, value})
+            : await write(createPlaced(PLAIN_VALUE, {id: 0, spaceId, value}, {key: name.trim(), directoryId}));
         // A create while the filter hides its type would vanish on save, so the
         // filter opens back up and the tree walks to the new row.
         if (!types.val.has(type)) {
@@ -412,10 +413,8 @@ export function secretsPage() {
             error.val = null;
             if (sel.type === "dir") {
                 await write(update(VAULT_DIRECTORY, sel.dir.id, entity => { entity.key = name; }));
-            } else if (sel.type === "item" && sel.item.kind === "secret") {
-                await placeSecret(sel.item.id, fs => { fs.key = name; });
             } else if (sel.type === "item") {
-                await write(update(PLAIN_VALUE, sel.item.id, entity => { entity.fs.key = name; }));
+                await write(update(placementType(sel.item), sel.item.id, entity => { entity.key = name; }));
             }
             renameState.val = null;
         } catch (e) {
@@ -456,8 +455,7 @@ export function secretsPage() {
                     openSpaceMove(item, {spaceId: spaceId.val, directoryId: destination});
                     return;
                 }
-                if (item.kind === "secret") await placeSecret(item.id, fs => { fs.directoryId = dirIdForWire(destination); });
-                else await write(update(PLAIN_VALUE, item.id, entity => { entity.fs.directoryId = dirIdForWire(destination); }));
+                await write(update(placementType(item), item.id, entity => { entity.directoryId = dirIdForWire(destination); }));
                 expandTo(spaceId.val, destination);
             },
         };
@@ -518,7 +516,7 @@ export function secretsPage() {
         deleteTarget.val = {
             label: `${kindLabel(item.kind)} ${item.name}`,
             apply: async () => {
-                await write(remove(item.kind === "secret" ? SECRET : PLAIN_VALUE, item.id));
+                await write(removePlaced(item.kind === "secret" ? SECRET : PLAIN_VALUE, item.id));
                 selectedKey.val = null;
             },
         };
@@ -621,7 +619,13 @@ export function secretsPage() {
         return div({class: "flex min-w-0 items-center gap-1.5"},
             spaceDot(createDest.val.spaceId),
             spaces,
-            span({class: "min-w-0 truncate font-mono text-xs text-gray-500", title: destFolderLabel()}, destFolderLabel()));
+            inSystemSpace(createDest.val.spaceId) ? selectEl({
+                class: "input py-0.5 text-xs",
+                "aria-label": "Secret purpose",
+                onchange: e => { createDest.val = {...createDest.val, purpose: Number(e.target.value)}; },
+            }, ...[ADMINISTRATOR, SOURCE_CREDENTIAL].map(purpose =>
+                option({value: purpose, selected: purpose === (createDest.val.purpose ?? ADMINISTRATOR)}, purposeLabel({purpose}))))
+            : span({class: "min-w-0 truncate font-mono text-xs text-gray-500", title: destFolderLabel()}, destFolderLabel()));
     };
 
     const iconButton = (child, onclick, attrs = {}) => button({
@@ -918,10 +922,8 @@ export function secretsPage() {
                     entity.spaceId = Number(destination.spaceId);
                     entity.parentId = dirIdForWire(destination.directoryId);
                 }));
-            } else if (drag.kind === "secret") {
-                await placeSecret(drag.id, fs => { fs.directoryId = dirIdForWire(destination.directoryId); });
             } else {
-                await write(update(PLAIN_VALUE, drag.id, entity => { entity.fs.directoryId = dirIdForWire(destination.directoryId); }));
+                await write(update(placementType(drag), drag.id, entity => { entity.directoryId = dirIdForWire(destination.directoryId); }));
             }
             expandTo(destination.spaceId, destination.directoryId);
             selectedKey.val = drag.key;
@@ -1262,6 +1264,7 @@ export function secretsPage() {
                     inspectorSpaceTag(item.spaceId))),
             div({class: "app-scroll flex-1 min-h-0 overflow-y-auto px-3 py-2.5 flex flex-col gap-2.5"},
                 dl({class: "m-0 grid grid-cols-[76px_1fr] items-baseline gap-x-2 gap-y-1.5"},
+                    ...(item.meta.purpose ? kvRow("Purpose", purposeLabel(item.meta)) : []),
                     ...kvRow("Version", `v${item.version}`),
                     ...kvRow("Created", span({title: formatDateTime(item.createdAt, "")}, formatDate(item.createdAt, "-"))),
                     ...kvRow("In use by", usageCount
@@ -1374,32 +1377,10 @@ export function secretsPage() {
     };
 
 
-    const unlockCode = van.state("");
-    const unlock = async () => {
-        try {
-            error.val = null;
-            await api.unlockSecrets({rootKey: unlockCode.val});
-            unlockCode.val = "";
-        } catch (e) {
-            error.val = e.message;
-        }
-    };
-
     const lockedBanner = () => secretsStatusS.val && !secretsStatusS.val.unlocked ? div(
         {class: "explorer-alert explorer-locked"},
         p({class: "explorer-locked-title"}, "Secrets store is locked"),
-        p({class: "text-xs text-gray-400"}, "Plain values remain available. Enter the root key to unlock secret listing, editing, and reveal."),
-        div({class: "flex items-center gap-2"},
-            input({
-                class: "input font-mono text-xs w-56",
-                type: "text",
-                placeholder: "root key",
-                "data-testid": "secrets-unlock-input",
-                value: unlockCode,
-                oninput: (e) => { unlockCode.val = e.target.value; },
-            }),
-            spinnerButton("Unlock", unlock, "text-xs px-3 py-1 rounded-md font-medium bg-brand/15 text-gray-300 outline outline-gray-600 -outline-offset-1 hover:bg-brand/30 hover:text-gray-100", "button",
-                () => !unlockCode.val.trim())),
+        p({class: "text-xs text-gray-400"}, "Plain values remain available. The leader does not hold the guard key, so no secret can be read or written."),
     ) : "";
 
     const errorLine = () => error.val ? div(

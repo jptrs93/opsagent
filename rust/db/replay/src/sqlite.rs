@@ -83,8 +83,8 @@ pub(crate) fn replay(
         "create table root (
              id integer primary key check (id = 1),
              block_seq integer not null, epoch integer not null, time integer not null,
-             core_write_seq integer not null, core_hash blob not null,
-             reported_write_seq integer not null, reported_hash blob not null
+             write_seq integer not null, core_hash blob not null,
+             reported_hash blob not null
          );
          create table series_head (
              entity_type integer primary key,
@@ -267,14 +267,13 @@ fn write_blocks(
     let pruning = started.elapsed();
     let meta = &blocks.last().expect("a block").meta;
     let seal = &meta.seal;
-    tx.prepare_cached("insert or replace into root values (1, ?, ?, ?, ?, ?, ?, ?)")?
+    tx.prepare_cached("insert or replace into root values (1, ?, ?, ?, ?, ?, ?)")?
         .execute(params![
             meta.block_seq.0,
             meta.epoch,
             meta.time,
-            seal.core.write_seq,
+            seal.write_seq,
             seal.core.hash,
-            seal.reported.write_seq,
             seal.reported.hash
         ])?;
     tx.commit()?;

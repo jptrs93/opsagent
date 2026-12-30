@@ -72,11 +72,23 @@ type Store struct {
 }
 
 func (s Store) HostPath(canonical string) (string, error) {
+	rel, err := rootRelative(canonical)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(s.Root, rel), nil
+}
+
+func rootRelative(canonical string) (string, error) {
 	clean := path.Clean(canonical)
-	if clean != canonicalRoot && !strings.HasPrefix(clean, canonicalRoot+"/") {
+	if clean == canonicalRoot {
+		return ".", nil
+	}
+	rel, ok := strings.CutPrefix(clean, canonicalRoot+"/")
+	if !ok {
 		return "", fmt.Errorf("path %q is outside %s", canonical, canonicalRoot)
 	}
-	return filepath.Join(s.Root, filepath.FromSlash(strings.TrimPrefix(clean, canonicalRoot))), nil
+	return filepath.FromSlash(rel), nil
 }
 
 func (s Store) canonicalPath(hostPath string) (string, error) {

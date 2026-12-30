@@ -15,7 +15,7 @@ asks it before it looks for a file of the browser build.
 | --- | --- | --- |
 | `/agent-instructions.txt` | The index: the rules, a quick start, and the list of guides, operations and entities | [`pages/index.txt`](pages/index.txt), with the lists added |
 | `/agent/guide/<name>.txt` | A task: the session, the state, a write, deployments, nodes, transfers, the encoding | [`pages/guide/`](pages/guide/), by hand |
-| `/agent/opendeploy.py` | A client in Python with the standard library alone | [`pages/opendeploy.py`](pages/opendeploy.py), by hand |
+| `/agent/opendeploy.py` | A Python client with Ed25519 support through `cryptography` | [`pages/opendeploy.py`](pages/opendeploy.py), by hand |
 | `/agent/schema.json` | Every type, operation, tree path and law name, which the module reads | generated |
 | `/agent/operation/<name>.txt` | One operation: what it does, its sequence of messages, its access rule, the call in Python, its types | generated |
 | `/agent/type/<name>.txt` | One type with the types it holds and its laws | generated |
@@ -52,7 +52,7 @@ after a change of a type, an operation or a law under `datamodel`, and
 commit what it writes:
 
 ```sh
-e2e inspect datamodel | python3 rust/crates/agent-pages/generate.py
+bunait inspect datamodel | python3 rust/crates/agent-pages/generate.py
 ```
 
 The generator encodes a sample request of each operation with the
@@ -63,19 +63,22 @@ prose where the data model does, and by name alone otherwise.
 ## Limits
 
 The module covers the session steps, reading and following the state,
-writes, any operation with one reply and the download of an asset. It
-does not sign a write, upload an asset or write a secret. Sign-in, the
-root key, invites, moves, secrets and metrics have an operation page and
-no guide.
+ordinary signed writes, any operation with one reply and the download
+of an asset. It requires Python 3.9 or later and `cryptography>=40`.
+Use the Rust client for signed secret releases. Upload and secret
+preparation have no Python helper.
 
-A primary that is trusted does not record the signing key of an agent
-request, so the approval asks for no passkey there. The pages tell an
-agent to send none.
+Both trust modes require an agent-generated public key in new requests.
+Approval and collection each change just the key. A separate leader
+write records the corresponding read-session transition.
 
 ## Tests
 
+Run `python3 -B -m unittest discover -s tests` from this crate to check
+the signing vector and both agent flows without a running cluster.
+
 The [host browser test](../../../testing-vms-rust/e2e/flows/self-hosted.spec.js)
 fetches the archive from the primary and runs the module in it: a
-request with a signing key, the approval without a passkey, the state
+request with a signing key, approval by the temporary user key, the state
 decoded and encoded back to the same bytes, a write and a refusal named
 by its law.

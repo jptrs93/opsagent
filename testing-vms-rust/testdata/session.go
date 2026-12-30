@@ -1,10 +1,12 @@
 // Command session runs in the workload container. The host test receives
-// the resulting credential on a pipe so it can try it after the instance ends.
+// the resulting credential and the seed of its signing key on a pipe, so it
+// can sign as the instance and try the session after the instance ends.
 package main
 
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/hex"
@@ -29,8 +31,14 @@ func main() {
 		log.Fatal(err)
 	}
 	secret := hex.EncodeToString(raw)
-	// InstanceSessionRequest has one length-delimited SHA-256 field.
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		log.Fatal(err)
+	}
+	// InstanceSessionRequest has two length-delimited fields of 32 bytes:
+	// the SHA-256 of the secret and the public key that signs the writes.
 	body := append([]byte{0x0a, 32}, instancesession.SecretHash(secret)...)
+	body = append(append(body, 0x12, 32), public...)
 	client := http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", path)
 	}}}
@@ -56,5 +64,5 @@ func main() {
 	if n <= 0 || id == 0 {
 		log.Fatal("missing session ID")
 	}
-	fmt.Println(instancesession.Token(id, secret))
+	fmt.Println(instancesession.Token(id, secret), hex.EncodeToString(private.Seed()))
 }

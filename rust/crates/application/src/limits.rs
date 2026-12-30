@@ -1,5 +1,6 @@
 //! Fixed admission limits of a running primary. All counts live in memory
 //! and a restart resets them.
+use std::time::Duration;
 
 /// Tokens of a bucket: its size, and what it regains each second.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -15,9 +16,18 @@ pub struct Limits {
     /// Open sockets of one address block, over all listeners.
     pub connections_per_address: usize,
     pub accepts_per_address: Rate,
-    /// Client tunnels of one tenant. Member tunnels are not counted.
+    /// Client tunnels of one tenant that hold a session. Member tunnels
+    /// are not counted.
     pub tunnels_per_tenant: usize,
-    /// Openings that verify a password, a root key or a link.
+    /// Client tunnels of one tenant without a session, and those of one
+    /// address block among them.
+    pub guest_tunnels_per_tenant: usize,
+    pub guest_tunnels_per_address: usize,
+    /// How long a tunnel without a session may stay silent, and how long
+    /// while one of its exchanges is open.
+    pub guest_idle: Duration,
+    pub guest_exchange: Duration,
+    /// Openings that verify a login proof, a root signature or a link.
     pub credential_attempts_per_address: Rate,
     /// Bytes of client openings waiting for their engine, over all tenants.
     pub queue_bytes: usize,
@@ -25,10 +35,23 @@ pub struct Limits {
     pub queue_bytes_per_tenant: [usize; 3],
     /// What an opening is charged when its message is smaller.
     pub queue_charge: usize,
+    /// Requests of the sessions of one tenant, and of its tunnels without
+    /// a session.
     pub requests_per_tenant: Rate,
+    pub guest_requests_per_tenant: Rate,
     pub requests_per_principal: Rate,
     pub write_bytes_per_tenant: Rate,
+    pub guest_write_bytes_per_tenant: Rate,
     pub write_bytes_per_principal: Rate,
+    /// Requests of one member, and the bytes of the messages it writes
+    /// with. A member has a budget for its instance statuses, one for its
+    /// chunk records and one for the rest, in that order. The members of a
+    /// tenant share none.
+    pub member_requests: [Rate; 3],
+    pub member_write_bytes: [Rate; 3],
+    /// Tunnels that one member opens. The primary writes that a node
+    /// connected and that it left.
+    pub member_connections: Rate,
 }
 
 impl Default for Limits {
@@ -42,6 +65,10 @@ impl Default for Limits {
                 per_second: 32.0,
             },
             tunnels_per_tenant: 1024,
+            guest_tunnels_per_tenant: 128,
+            guest_tunnels_per_address: 16,
+            guest_idle: Duration::from_secs(60),
+            guest_exchange: Duration::from_secs(300),
             credential_attempts_per_address: Rate {
                 burst: 10.0,
                 per_second: 1.0,
@@ -53,6 +80,10 @@ impl Default for Limits {
                 burst: 2000.0,
                 per_second: 500.0,
             },
+            guest_requests_per_tenant: Rate {
+                burst: 400.0,
+                per_second: 100.0,
+            },
             requests_per_principal: Rate {
                 burst: 200.0,
                 per_second: 50.0,
@@ -61,12 +92,59 @@ impl Default for Limits {
                 burst: (64 * MIB) as f64,
                 per_second: (16 * MIB) as f64,
             },
+            guest_write_bytes_per_tenant: Rate {
+                burst: (4 * MIB) as f64,
+                per_second: MIB as f64,
+            },
             write_bytes_per_principal: Rate {
                 burst: (32 * MIB) as f64,
                 per_second: (4 * MIB) as f64,
             },
+            member_requests: [
+                Rate {
+                    burst: 2000.0,
+                    per_second: 1.0,
+                },
+                Rate {
+                    burst: 300.0,
+                    per_second: 0.5,
+                },
+                Rate {
+                    burst: 8000.0,
+                    per_second: 4.0,
+                },
+            ],
+            member_write_bytes: [
+                Rate {
+                    burst: (512 * 1024) as f64,
+                    per_second: 256.0,
+                },
+                Rate {
+                    burst: (3 * MIB) as f64,
+                    per_second: 256.0,
+                },
+                Rate {
+                    burst: (512 * 1024) as f64,
+                    per_second: 256.0,
+                },
+            ],
+            member_connections: Rate {
+                burst: 30.0,
+                per_second: 0.05,
+            },
         }
     }
+}
+
+/// Mutations of one write of a peer. An operation may state its own.
+pub fn mutations_per_write(_operation: u32) -> usize {
+    4096
+}
+
+/// Items of the lists of one message of a peer that the primary copies
+/// into a value of its own. An operation may state its own.
+pub fn items_per_message(_operation: u32) -> usize {
+    4096
 }
 
 /// Refilled when read. Times are milliseconds of any one clock.

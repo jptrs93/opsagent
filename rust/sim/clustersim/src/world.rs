@@ -1,9 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
+use datamodel::entities::{core::ServiceAccountRef, reported::AgentSession};
+
 use crate::bodies::{
-    AgentSession, Asset, AuthzGrant, Deployment, EnvValue, Instance, InstanceStatus, Node,
-    NodeInvite, NodeObservedStatus, NodeProfile, NodeReportedStatus, PlainValue, Secret,
-    UserInvite,
+    Asset, AuthzGrant, Deployment, EnvValue, Instance, InstanceStatus, Node, NodeInvite,
+    NodeObservedStatus, NodeProfile, NodeReportedStatus, PlainValue, Secret, UserInvite,
 };
 use crate::types::EntityType;
 
@@ -21,7 +22,6 @@ pub(crate) enum Reference {
 pub(crate) struct Person {
     pub(crate) user: crate::bodies::User,
     pub(crate) admin: bool,
-    pub(crate) approved: bool,
     pub(crate) spaces: Vec<u64>,
     pub(crate) session: Option<(u64, i64)>,
     pub(crate) offset_ms: i64,
@@ -32,6 +32,7 @@ pub(crate) struct Person {
 #[derive(Debug)]
 pub(crate) struct AgentRun {
     pub(crate) body: AgentSession,
+    pub(crate) deadline: i64,
     pub(crate) steps_left: u32,
 }
 
@@ -68,7 +69,7 @@ pub(crate) struct InstanceState {
     pub(crate) life: u64,
     pub(crate) artifact: String,
     pub(crate) flaky: bool,
-    pub(crate) service_account: Option<u64>,
+    pub(crate) service_account: Option<ServiceAccountRef>,
     pub(crate) session: Option<u64>,
 }
 

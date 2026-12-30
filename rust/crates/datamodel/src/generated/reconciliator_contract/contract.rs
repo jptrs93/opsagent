@@ -60,7 +60,7 @@ pub struct NodeNet {
 pub struct NodeNetPeer {
     pub node_id: u64,
     pub underlay_address: NodeNetPeerUnderlayAddress,
-    pub wg_public_key: String,
+    pub wg_public_key: [u8; 32],
     pub wg_listen_port: core::Port,
 }
 
@@ -124,7 +124,7 @@ pub struct NetApplied {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct NodeFacts {
     pub underlay_address: Option<NodeFactsUnderlayAddress>,
-    pub wg_public_key: String,
+    pub wg_public_key: [u8; 32],
     pub host_addresses: Vec<NodeFactsHostAddresses>,
     pub host_addresses_unknown: bool,
     pub architecture: Option<core::CpuArchitecture>,

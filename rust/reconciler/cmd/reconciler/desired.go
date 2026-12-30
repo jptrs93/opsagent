@@ -24,8 +24,9 @@ type networkEntry struct {
 
 type snapshot struct {
 	apigen.DesiredState
-	Ingress []netmapstate.Ingress
-	Proxy   opendeployrelease.Release
+	Ingress     []netmapstate.Ingress
+	Proxy       opendeployrelease.Release
+	Unreachable []int32
 }
 
 func desired(raw []byte) (snapshot, apigen.ApiEndpoint, error) {
@@ -58,7 +59,13 @@ func desired(raw []byte) (snapshot, apigen.ApiEndpoint, error) {
 	// Pre-split offline snapshots can still contain deployment routes.
 	// They grant no current publication or certificate input.
 	for i := range d.Instances {
-		d.Instances[i].Config.Deployment.Spec.Networking.Ingress = nil
+		spec := &d.Instances[i].Config.Deployment.Spec
+		spec.Networking.Ingress = nil
+		if spec.ServiceAccount.Present {
+			if err := spec.ServiceAccount.Value.Validate(); err != nil {
+				return d, in.API, fmt.Errorf("invalid service account of instance %d: %w", d.Instances[i].Instance.ID, err)
+			}
+		}
 	}
 	t := projection.NewTree()
 	t.Put(projection.Path{projection.BranchCluster}, d.Prefix)
@@ -85,10 +92,11 @@ func desired(raw []byte) (snapshot, apigen.ApiEndpoint, error) {
 	for _, branch := range []uint64{projection.BranchRoutes, projection.BranchDns, projection.BranchRules} {
 		paths = append(paths, projection.Path{branch})
 	}
-	net, err := projection.ReadNet(t, d.NodeID, paths, d.BlockSeq)
+	net, unreachable, err := projection.ReadNet(t, d.NodeID, paths, d.BlockSeq)
 	if err != nil {
 		return d, in.API, err
 	}
+	d.Unreachable = unreachable
 	if d.Stored && in.State.Ingress == nil {
 		// An older cache has no standalone records to justify its listeners.
 		net.Publish = nil

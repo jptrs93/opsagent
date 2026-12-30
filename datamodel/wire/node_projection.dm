@@ -1,22 +1,18 @@
-import "entities/core"
-
 /// What is sent to a node and is held nowhere as state.
 ///
 /// ProjectionFrame is what a node receives from the node that distributes to
-/// it: the primary, or a distributor. The node takes its instances, its live
+/// it: the leader, or a distributor. The node takes its instances, its live
 /// deployments, its ingress, network state and the issuance attempts of its hostnames
 /// from the content. The tree is NodeProjectionTree in the projections module.
 ///
 /// - The entries carry derived projection content. Independently signed
 /// control evidence travels alongside them, outside the projection tree.
 /// - An ordinary worker reconciles from the snapshot and subsequent updates.
-/// - In Redacted mode, Connect supplies a snapshot at the end of core
-/// replay. Each live Update combines this frame and the same block's core.
 /// A custodian derives its duties from core. No projection
 /// path distributes a list of desired keys or peer inventories.
 /// - In Entities mode, the worker receives scoped full records alongside
 /// the redacted history and derives its own projection locally.
-/// - Connect.Welcome carries the status watermarks in node_write_stream.dm.
+/// - Subscribe.Welcome carries the status watermarks in node_write_stream.dm.
 /// One node's part of the projection tree at a block.
 type ProjectionFrame@M {
     block_seq@1: u64
@@ -30,10 +26,9 @@ type ProjectionFrame@M {
         removed@2: bool
         node@3: ?ProjectionNode
     }
-    /// Projection-only snapshots carry the accepted control chain through
-    /// this block in sequence order. A delta carries the new record if
-    /// present. Redacted subscribers already receive the originals in core.
-    control@4: []core.ControlRecord
+    /// A snapshot carries decisions since the greeting. A delta carries
+    /// its block's decisions and omits this field when there are none.
+    control@4: ?ControlSequence
 }
 
 /// The tag of each field and the id of each element on the way to a level.

@@ -69,7 +69,7 @@ func (p *Preparer) RunMaintenance(ctx context.Context) {
 func (p *Preparer) Prepare(ctx context.Context, dep *apigen.DeploymentRecord, log *preparerlog.Log) (string, apigen.ImageStatus) {
 	version := dep.WorkloadVersion()
 	nix := dep.Deployment.Spec.Container().Source.Value.NixImageBuild
-	localImageRef := imageRef(nix, version)
+	localImageRef := ImageRef(nix, version)
 	log.Write("checking for reusable image %s", localImageRef)
 	if err := p.imageReady(ctx, localImageRef); err == nil {
 		log.Write("reusing existing image %s", localImageRef)
@@ -340,7 +340,8 @@ func formatImageSize(size int64) string {
 	return fmt.Sprintf("%d B", size)
 }
 
-func imageRef(nix *apigen.NixImageBuild, version string) string {
+// ImageRef identifies a build input in the local image cache.
+func ImageRef(nix *apigen.NixImageBuild, version string) string {
 	return fmt.Sprintf(
 		"opendeploy.local/nix-docker-build/%s/%s:%s",
 		imageCacheSchemaVersion,

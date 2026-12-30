@@ -9,6 +9,8 @@ name = "opendeploy-node"
 path = "src/main.rs"
 
 [dependencies]
+blocklog = { path = "../blocklog" }
+control = { path = "../control" }
 primary = { path = "../primary" }
 worker = { path = "../worker" }
 worker_migration = { path = "../worker-migration" }
@@ -22,14 +24,17 @@ clap = { version = "4", features = ["derive"] }
 hex = "0.4"
 runtime = { path = "../runtime" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "net", "time"] }
-
-[dev-dependencies]
-matstate = { path = "../matstate" }
+auth = { path = "../auth" }
 engine = { path = "../engine" }
 datamodel = { path = "../datamodel" }
-blocklog = { path = "../blocklog" }
+client = { path = "../client", features = ["websocket", "root"] }
+ring = "0.17"
+zeroize = "1"
+
+[dev-dependencies]
+admin-key = { path = "../admin-key" }
+matstate = { path = "../matstate" }
 tempfile = "3"
-client = { path = "../client", features = ["websocket"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 
 [lints]

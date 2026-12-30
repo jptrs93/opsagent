@@ -1,24 +1,29 @@
 //! The primary reconciles each accepted operation before the next one can
 //! observe the block. Replay consumes the recorded decisions directly.
 use crate::operations::system;
-use crate::{Engine, Error, Mutation, Result, WriteContext, deployments::node, series::INSTANCE};
+use crate::{
+    Engine, Error, Mutation, Result, WriteContext, deployments::scheduled_node, series::INSTANCE,
+};
 use datamodel::{
-    block::WriteEvent,
     entities::{
         core::*,
         reported::{InstanceStatus, RunningStatus},
     },
     materialised::Acceptance,
+    views::{
+        core::ContainerSpecUpgradeStrategyView,
+        unredacted::{ContainerSpecView, NodeView},
+    },
 };
 use std::collections::BTreeSet;
 
-mod resources;
+pub(crate) mod resources;
 
 const DRAIN_TIMEOUT_MS: i64 = 30_000;
 
 #[derive(Debug)]
 pub(crate) struct Scheduler {
-    pub(crate) primary: u64,
+    pub(crate) leader: u64,
     pub(crate) epoch: u64,
     pub(crate) boot_seq: u64,
     pub(crate) released: BTreeSet<u64>,
@@ -64,8 +69,9 @@ impl Engine {
             !self.has_pending_writes(),
             "start the primary between blocks"
         );
-        if let Some(c) = self.control()?
-            && (c.statement.leader.node_id != node_id || c.statement.sequence.0 != epoch)
+        if let Some(control) = self.control()
+            && (self.participant_route(::control::leader(&control.state).id) != node_id
+                || u64::from(::control::leadership_epoch(&control.state)) != epoch)
         {
             return Err(Error::Denied);
         }
@@ -74,7 +80,7 @@ impl Engine {
         }
         let boot_seq = self.head().map_or(0, |h| h.block_seq.0);
         self.scheduler = Some(Scheduler {
-            primary: node_id,
+            leader: node_id,
             epoch,
             boot_seq,
             released: BTreeSet::new(),
@@ -89,9 +95,8 @@ impl WriteContext<'_> {
     pub(crate) fn schedule_all(&mut self) -> Result<()> {
         let view = self.view();
         let index = &view.laws().deployments;
-        let ids = index
-            .placements()
-            .map(|(_, _, id)| id)
+        let ids = self
+            .live_ids(crate::series::DEPLOYMENT)
             .chain(index.pins().map(|(id, _, _)| id))
             .collect();
         self.reconcile(ids, BTreeSet::new())
@@ -115,14 +120,10 @@ impl WriteContext<'_> {
         if ids.is_empty() && nodes.is_empty() {
             return Ok(());
         }
-        let header = self.primary_header(system::SCHEDULE_INSTANCES);
+        let header = self.leader_header(system::SCHEDULE_INSTANCES);
+        self.begin_schedule(header);
         let mut pass = Pass {
             block: self,
-            event: WriteEvent {
-                header,
-                signature: None,
-                mutations: vec![],
-            },
             freed: nodes,
         };
         if let Err(e) = pass.run(ids) {
@@ -131,14 +132,13 @@ impl WriteContext<'_> {
             pass.block.abort_on_error = true;
             return Err(e);
         }
-        pass.block.finish_schedule(pass.event);
+        pass.block.finish_schedule();
         Ok(())
     }
 }
 
 struct Pass<'a, 'engine> {
     block: &'a mut WriteContext<'engine>,
-    event: WriteEvent,
     freed: BTreeSet<u64>,
 }
 
@@ -168,6 +168,9 @@ impl Pass<'_, '_> {
                 return Ok(());
             }
             ids.clear();
+            // Freed capacity can admit a dynamic deployment waiting on
+            // another worker or blocked by an existing listener.
+            ids.extend(self.block.view().laws().deployments.dynamic());
             for &node in &self.freed {
                 ids.extend(self.block.view().laws().deployments.pending_on(node));
             }
@@ -181,9 +184,8 @@ impl Pass<'_, '_> {
         for id in view.laws().deployments.active_instances(deployment) {
             let v = self.block.latest::<Instance>(id)?.unwrap();
             let runner = view
-                .latest::<InstanceStatus>(id)?
-                .and_then(|s| s.unredacted.runner)
-                .map(|r| r.status);
+                .latest_view::<InstanceStatus>(id)?
+                .and_then(|s| s.unredacted().runner().map(|r| r.status()));
             entries.push(Placement {
                 instance: v.value.unwrap(),
                 version: v.metadata.authorship.version.0,
@@ -207,13 +209,10 @@ impl Pass<'_, '_> {
             .version
             .checked_add(1)
             .ok_or(Error::Exhausted("instance version exhausted"))?;
-        self.block.schedule_instance(
-            &mut self.event,
-            Mutation::Update {
-                entity: entry.instance.clone().into(),
-                version: entry.version,
-            },
-        )
+        self.block.schedule_instance(Mutation::Update {
+            entity: entry.instance.clone().into(),
+            version: entry.version,
+        })
     }
 
     fn finalize(&mut self, entry: &mut Placement, ending: InstanceEnding) -> Result<()> {
@@ -224,21 +223,56 @@ impl Pass<'_, '_> {
         self.update(entry, InstanceTarget::Finalized, None)
     }
 
+    // Prefer the current placement, then the first eligible worker with
+    // capacity in ID order. A full worker can still hold a Pending request.
+    fn dynamic_host(
+        &self,
+        d: &datamodel::views::unredacted::DeploymentView<&[u8]>,
+        entries: &[Placement],
+        version: PositiveU32,
+    ) -> Result<Option<u64>> {
+        let view = self.block.view();
+        let spec = d.spec().as_container();
+        let mut pending = None;
+        let preferred = entries
+            .iter()
+            .filter(|e| crate::resources::wants_running(e.instance.state))
+            .map(|e| e.instance.node_id);
+        for id in preferred.chain(self.block.live_ids(crate::series::NODE)) {
+            let member = view.require_view::<Node>(id)?;
+            let host = member.unredacted();
+            if host.status() != NodeLifecycleStatus::MemberActive
+                || !view.can_host(id, d)?
+                || !view.listener_available(id, d)?
+            {
+                continue;
+            }
+            if entries.iter().any(|e| {
+                e.instance.node_id == id
+                    && e.instance.deployment.version == version
+                    && crate::resources::wants_running(e.instance.state)
+            }) || resources::shortage(self.block, &host, &spec)?.is_none()
+            {
+                return Ok(Some(id));
+            }
+            pending.get_or_insert(id);
+        }
+        Ok(pending)
+    }
+
     fn reconcile_deployment(&mut self, id: u64) -> Result<()> {
         use InstanceTarget::*;
-        let current = self.block.latest::<Deployment>(id)?.unwrap();
+        let current = self.block.latest_view::<Deployment>(id)?.unwrap();
         let version = current.metadata.authorship.version;
         let mut entries = self.placements(id)?;
-        // Placement is immutable. After a delete, the surviving instances
-        // still identify the node whose reservations they hold.
-        let host_id = match &current.value {
-            Some(d) => node(d),
-            None if entries.is_empty() => return Ok(()),
-            None => entries[0].instance.node_id,
-        };
-        let host = self.block.view().require::<Node>(host_id)?;
-        if host.unredacted.status == NodeLifecycleStatus::MemberEvicted {
-            for entry in &mut entries {
+        // Eviction applies to the affected instance only. Other replica
+        // incarnations may already have moved to another worker.
+        for entry in &mut entries {
+            let node = self
+                .block
+                .view()
+                .require_view::<Node>(entry.instance.node_id)?;
+            if node.unredacted().status() == NodeLifecycleStatus::MemberEvicted {
                 let ending = if entry.instance.state == Pending {
                     InstanceEnding::NeverPlaced
                 } else {
@@ -246,32 +280,50 @@ impl Pass<'_, '_> {
                 };
                 self.finalize(entry, ending)?;
             }
-            return Ok(());
         }
-        let desired = current
-            .value
+        entries.retain(|e| e.instance.state != Finalized);
+        let public = current.value.as_ref().map(|d| d.unredacted());
+        let desired = public
             .as_ref()
-            .filter(|d| d.unredacted.scheduling.running);
-        let recreate = desired.as_ref().is_some_and(|d| {
-            let datamodel::partitions::unredacted::DeploymentSpec::ContainerSpec(c) =
-                &d.unredacted.spec;
+            .filter(|d| d.scheduling().running())
+            .map(|d| d.spec().as_container());
+        let mut selected = None;
+        let mut available = false;
+        if let (Some(d), Some(spec)) = (&public, &desired) {
+            let source = self
+                .block
+                .view()
+                .latest::<Source>(spec.source_ref().source_id())?;
+            available = source.is_some_and(|s| crate::sources::available(&s, d.space_id()));
+            selected = match scheduled_node(&d.scheduling()) {
+                Some(id) => Some(id),
+                None => self.dynamic_host(d, &entries, version)?,
+            };
+        }
+        let node = selected
+            .map(|n| self.block.view().require_view::<Node>(n))
+            .transpose()?;
+        let recreate = desired.as_ref().is_some_and(|c| {
             matches!(
-                c.upgrade_strategy,
-                ContainerSpecUpgradeStrategy::Recreate(_)
+                c.upgrade_strategy(),
+                ContainerSpecUpgradeStrategyView::Recreate(_)
             )
         });
         loop {
-            let before = self.event.mutations.len();
+            let before = self.block.schedule_len();
             for entry in &mut entries {
                 let i = &entry.instance;
                 let obsolete = i.instance_ordinal == 0 && i.deployment.version != version;
                 if i.state == Pending {
-                    if desired.is_none() || obsolete {
+                    if desired.is_none() || obsolete || selected != Some(i.node_id) {
                         self.finalize(entry, InstanceEnding::NeverPlaced)?;
                     }
                     continue;
                 }
-                let retire = desired.is_none() || obsolete && (recreate || i.state == RunStandby);
+                let displaced = selected != Some(i.node_id) && !obsolete;
+                let retire = desired.is_none()
+                    || displaced
+                    || obsolete && (recreate || i.state == RunStandby);
                 let scheduler = self.block.engine.scheduler.as_ref().unwrap();
                 let drained = i.state == RunDraining
                     && scheduler.drain_complete(
@@ -287,9 +339,19 @@ impl Pass<'_, '_> {
                     self.finalize(entry, InstanceEnding::Confirmed)?;
                 }
             }
-            let Some(d) = desired else { break };
-            self.place(d, &host, version, recreate, &mut entries)?;
-            if self.event.mutations.len() == before {
+            let (Some(spec), Some(node)) = (&desired, &node) else {
+                break;
+            };
+            if !available {
+                break;
+            }
+            let host = node.unredacted();
+            let pin = DeploymentRef {
+                deployment_id: id,
+                version,
+            };
+            self.place(spec, &host, pin, recreate, &mut entries)?;
+            if self.block.schedule_len() == before {
                 break;
             }
             entries = self.placements(id)?;
@@ -299,9 +361,9 @@ impl Pass<'_, '_> {
 
     fn place(
         &mut self,
-        d: &Deployment,
-        host: &Node,
-        version: PositiveU32,
+        spec: &ContainerSpecView<&[u8]>,
+        host: &NodeView<&[u8]>,
+        pin: DeploymentRef,
         recreate: bool,
         entries: &mut [Placement],
     ) -> Result<()> {
@@ -316,7 +378,7 @@ impl Pass<'_, '_> {
             }
             serving |= i.state == RunServing;
             blocked |= recreate && i.state == Terminate;
-            if i.deployment.version == version && !matches!(i.state, Terminate | Finalized) {
+            if i.deployment.version == pin.version && !matches!(i.state, Terminate | Finalized) {
                 exact = Some(pos);
             }
         }
@@ -328,7 +390,7 @@ impl Pass<'_, '_> {
         if blocked {
             return Ok(());
         }
-        let pending = resources::shortage(self.block, host, d)?;
+        let pending = resources::shortage(self.block, host, spec)?;
         let target = if pending.is_some() {
             Pending
         } else if serving {
@@ -344,18 +406,15 @@ impl Pass<'_, '_> {
         } else {
             let instance = Instance {
                 id: self.block.next_id(INSTANCE),
-                node_id: host.unredacted.id,
+                node_id: host.id(),
                 instance_ordinal: 0,
-                deployment: DeploymentRef {
-                    deployment_id: d.unredacted.id,
-                    version,
-                },
+                deployment: pin,
                 state: target,
                 pending_resource: pending,
                 ending: None,
             };
             self.block
-                .schedule_instance(&mut self.event, Mutation::Create(instance.into()))?;
+                .schedule_instance(Mutation::Create(instance.into()))?;
         }
 
         Ok(())

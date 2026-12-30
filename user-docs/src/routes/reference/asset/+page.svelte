@@ -4,9 +4,14 @@
 
   const typeDefinition = `type Asset root {
     id: u64
-    key: FileName
     space_id: Space.id
     content_id: AssetContent.id
+}
+
+type AssetPlacement root {
+    asset_id: Asset.id
+    space_id: Space.id
+    key: FileName
     directory_id: ?AssetDirectory.id
 }
 
@@ -30,11 +35,11 @@ type AssetDirectory root {
 
 <CodeBlock code={typeDefinition} language="typedef" title="Target model · Asset" />
 
-<p>An asset has a path in its space's asset tree. The file name may use up to 255 UTF-8 bytes without slashes and must be unique among sibling assets and folders.</p>
+<p>The <code>AssetPlacement</code> record gives an asset a path in its space’s asset tree. The file name may use up to 255 UTF-8 bytes without slashes and must be unique among sibling assets and folders.</p>
 <p>Each completed upload gets its own content ID and storage key, even if the bytes match an earlier upload. The record includes the size and SHA-256 digest. Attaching it consumes the upload claim. A confirmed bucket copy records the version of the <a href="{base}/reference/system-settings/">settings</a> that locates it. Changing stores leaves existing copies in place.</p>
 <p>A deployment pins an asset ID and version. It can mount the file directly or receive the path to a read-only mount in an environment variable. Update the pin to use a new upload.</p>
 
-<p>Renaming an asset or moving it to another folder of its space keeps its id and its version history, so references keep working. Deleting a referenced asset is refused, and a folder can only be deleted when it is empty. The <a href="{base}/reference/deployment/#mounts">deployment reference</a> describes how assets are mounted.</p>
+<p>Renaming an asset or moving it between folders updates only its placement. Its ID and content version stay unchanged. Deleting a referenced asset is refused, and a folder can only be deleted when it is empty. The <a href="{base}/reference/deployment/#mounts">deployment reference</a> describes how assets are mounted.</p>
 
 <h3 id="space-move">Move to another space</h3>
 

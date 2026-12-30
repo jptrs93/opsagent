@@ -39,7 +39,12 @@ type NodeAccessPolicy@R22 {
         selector@2: type NodeAccessSelector@C34 {
             permissions@1: oneof {
                 type ExactNodePermissions@C51 {
-                    permissions@1: []enum NodePermission { RunDeployments@1 }
+                    permissions@1: []enum NodePermission {
+                        RunDeployments@1
+                        UseHostMounts@2
+                        UseHostNetwork@3
+                        UsePrivilegedPorts@4
+                    }
                     laws value {
                         not_empty@1 {
                             assert permissions.len() >= 1
@@ -73,6 +78,9 @@ type NodeAccessPolicy@R22 {
     laws instance {
         builtin_reserved@1 on create {
             prose "Outside genesis, a new NodeAccessPolicy has builtin set to None."
+        }
+        initial_placement@6 on create {
+            prose "The Default policy created at genesis allows only RunDeployments on all workers for all spaces. Additional capabilities require an explicit infrastructure policy."
         }
         builtin_read_only@2 on update {
             forbid before.builtin != None && (before.name != after.name || before.nodes != after.nodes || before.rule != after.rule)

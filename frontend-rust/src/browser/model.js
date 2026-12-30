@@ -32,14 +32,14 @@ function settingsForm(s) {
     const archive = s.archive.value.archiveOn;
     const backup = host?.backup.value.backupOn;
     const out = {
-        repo: s.repo, auth: s.auth,
+        auth: s.auth,
         largeAssets: {useSeparateS3: literal(!!assets), keepLocalCopy: host?.keepLocalCopy,
             ...(assets && storeForm(assets))},
         archive: {enabled: literal(!!archive), useSeparateS3: literal(!!archive?.store.value.s3Target),
             ...(archive?.store.value.s3Target && storeForm(archive.store.value.s3Target))},
         backup: {enabled: literal(!!backup), ...(backup && storeForm(backup.target)),
             assetsPath: backup?.assetsPath, archivePath: backup?.archivePath},
-        host: s.host, retention: s.retention,
+        host: s.host, retention: s.retention, discovery: s.discovery,
     };
     if (host) {
         const {listen, tls, hostnames} = host.public;
@@ -58,7 +58,7 @@ function settings(s) {
     const ownArchive = text(s.archive.useSeparateS3);
     const archive = text(s.archive.enabled) ? choice('archiveOn', {store: ownArchive
         ? choice('s3Target', store(s.archive)) : choice('hostStore')}) : choice('archiveOff');
-    const result = {assets, archive, host: s.host, auth: s.auth, repo: s.repo, retention: s.retention};
+    const result = {assets, archive, host: s.host, auth: s.auth, retention: s.retention, ...(s.discovery && {discovery: s.discovery})};
     if (s.host.value.managedHost) return result;
     const web = s.httpsWeb;
     const plain = !text(web.enabled);
@@ -108,11 +108,6 @@ export function editor(kind, entity) {
         case 'deployment': return deploymentForm(entity);
         case 'instance': return instanceForm(entity);
         case 'systemConfig': return {...entity, settings: settingsForm(entity.settings)};
-        case 'secret': case 'asset': case 'plainValue': {
-            const {key, directoryId, ...rest} = entity;
-            return {...rest, fs: {key, directoryId}};
-        }
-        case 'grant': return {...entity, builtin: entity.builtin - 1};
         case 'nodeAccessPolicy': return {...entity, builtin: entity.builtin === 1 ? 2 : 0};
         default: return entity;
     }
@@ -122,12 +117,7 @@ export function record(kind, entity) {
     switch (kind) {
         case 'deployment': return deployment(entity);
         case 'systemConfig': return {...entity, settings: settings(entity.settings)};
-        case 'secret': case 'asset': case 'plainValue': {
-            const {fs, ...rest} = entity;
-            if (kind === 'secret' && rest.spaceId === 0) delete rest.spaceId;
-            return {...rest, ...fs};
-        }
-        case 'authzGrant': return {...entity, builtin: entity.builtin + 1};
+        case 'asset': return {id: entity.id, spaceId: entity.spaceId, contentId: entity.contentId};
         case 'nodeAccessPolicy': return {...entity, builtin: entity.builtin === 2 ? 1 : 2};
         case 'nodeInvite': case 'userInvite': case 'agentSessionInvite': return {...entity, label: entity.label || undefined};
         default: return entity;

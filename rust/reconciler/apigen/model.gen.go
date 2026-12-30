@@ -206,17 +206,6 @@ const (
 	DeviceKind_DEVICE_KIND_NVIDIA_GPU  DeviceKind = 1
 )
 
-type ReconcilePart int32
-
-const (
-	ReconcilePart_RECONCILE_PART_UNSPECIFIED  ReconcilePart = 0
-	ReconcilePart_RECONCILE_PART_RELEASE      ReconcilePart = 1
-	ReconcilePart_RECONCILE_PART_PROXY        ReconcilePart = 2
-	ReconcilePart_RECONCILE_PART_PROFILE_SSH  ReconcilePart = 3
-	ReconcilePart_RECONCILE_PART_PROFILE_SUDO ReconcilePart = 4
-	ReconcilePart_RECONCILE_PART_DEPENDENCIES ReconcilePart = 5
-)
-
 type EndpointState int32
 
 const (
@@ -291,8 +280,8 @@ const (
 	// every deployment and network policy that names the source, and the
 	// delete of the source.
 	OperationGroup_OPERATION_GROUP_DEPLOYMENT_MOVE OperationGroup = 2
-	// The move of a plain value to another space: the clone, the update of
-	// every deployment that pins the source, and the delete of the source.
+	// Clone a plain value and create its placement in the destination.
+	// Update its referrers, then delete the old placement and value.
 	OperationGroup_OPERATION_GROUP_PLAIN_VALUE_MOVE OperationGroup = 3
 	// The move of an asset to another space, as the move of a plain value.
 	OperationGroup_OPERATION_GROUP_ASSET_MOVE OperationGroup = 4
@@ -315,19 +304,10 @@ const (
 	// one create of a node in the status enrolment requested. The primary
 	// counts the node against the invite in its own event of the same block.
 	OperationGroup_OPERATION_GROUP_NODE_ENROLLMENT_REQUEST OperationGroup = 9
-	// A secret with a value its author states: one create or one update of a
-	// secret that states its value, which the primary seals, and any updates
-	// of deployments made with it, which can pin the value version the write
-	// makes.
+	// Create a secret with its placement or rotate the secret alone.
+	// Updates of deployments can pin the new content version.
 	OperationGroup_OPERATION_GROUP_SECRET_VALUE OperationGroup = 10
-	// The place of secrets: updates of secrets that state no value. Each
-	// changes the key or the directory of its secret, and the secret keeps
-	// the value it has.
-	OperationGroup_OPERATION_GROUP_SECRET_PLACEMENT OperationGroup = 11
-	// The move of a secret to another space: the clone of the secret, which
-	// states no value and no sealed value, the update of each deployment that
-	// names the secret, and the delete of the secret. The primary seals the
-	// value again for the clone.
+	// Move a secret like a plain value. The destination has a fresh seal.
 	OperationGroup_OPERATION_GROUP_SECRET_MOVE OperationGroup = 12
 	// Updates of entities stated as a viewer holds them: without the fields
 	// that no viewer receives, which the primary carries from the entity it
@@ -442,13 +422,19 @@ type Deployment struct {
 	VolumeID      Maybe[uint64]  `json:"volume_id,omitzero"`
 }
 
+// Account IDs are allocated independently in the two entity families.
+type ServiceAccountRef struct {
+	Kind string `json:"kind"`
+	ID   uint64 `json:"id"`
+}
+
 type DeploymentSpec struct {
 	unknownFields []byte
 	Workload      Workload         `json:"workload"`
 	Networking    NetworkingConfig `json:"networking"`
 	// The service account the workload acts on the cluster as. Absent: the
 	// workload is given no session.
-	ServiceAccount Maybe[uint64] `json:"service_account,omitzero"`
+	ServiceAccount Maybe[ServiceAccountRef] `json:"service_account,omitzero"`
 }
 
 type Workload struct {
@@ -730,16 +716,15 @@ type PreparerStatus struct {
 }
 
 type RunnerStatus struct {
-	unknownFields      []byte
-	RunningPid         Maybe[uint32]    `json:"running_pid,omitzero"`
-	RunningArtifact    string           `json:"running_artifact,omitempty"`
-	Status             RunningStatus    `json:"status"`
-	NumberOfRestarts   uint32           `json:"number_of_restarts"`
-	LastRestartAt      Maybe[time.Time] `json:"last_restart_at,omitzero"`
-	NetworkDiagnostics []string         `json:"network_diagnostics,omitempty"`
-	ExitCode           Maybe[int32]     `json:"exit_code,omitzero"`
-	CrashReason        CrashReason      `json:"crash_reason"`
-	Devices            []string         `json:"devices,omitempty"`
+	unknownFields    []byte
+	RunningPid       Maybe[uint32]    `json:"running_pid,omitzero"`
+	RunningArtifact  string           `json:"running_artifact,omitempty"`
+	Status           RunningStatus    `json:"status"`
+	NumberOfRestarts uint32           `json:"number_of_restarts"`
+	LastRestartAt    Maybe[time.Time] `json:"last_restart_at,omitzero"`
+	ExitCode         Maybe[int32]     `json:"exit_code,omitzero"`
+	CrashReason      CrashReason      `json:"crash_reason"`
+	Devices          []string         `json:"devices,omitempty"`
 }
 
 // DeploymentRecord is one version of a deployment with the metadata of the
@@ -753,32 +738,11 @@ type DeploymentRecord struct {
 	Deleted       bool          `json:"deleted"`
 }
 
-// Secret is one stored version. sealed reaches only the replica class of the
-// event stream.
+// Secret carries the certificate bundle to the Rust worker. The worker
+// binds its system purpose and hostname from the same ACME attempt.
 type Secret struct {
-	unknownFields []byte
-	ID            uint64              `json:"id"`
-	Fs            SecretFs            `json:"fs"`
-	SpaceID       uint64              `json:"space_id"`
-	Sealed        Maybe[SealedSecret] `json:"sealed,omitzero"`
-	// value is the value a write states. The primary seals it into sealed
-	// before the write is logged, so no stored secret holds it. A write of
-	// the group of secret values states it, and so does a write of the
-	// certificate of an ACME attempt.
+	ID    uint64 `json:"id"`
 	Value []byte `json:"value"`
-}
-
-type SecretFs struct {
-	unknownFields []byte
-	Key           string        `json:"key,omitempty"`
-	DirectoryID   Maybe[uint64] `json:"directory_id,omitzero"`
-}
-
-type SealedSecret struct {
-	unknownFields []byte
-	SmkVersion    uint32 `json:"smk_version"`
-	Ciphertext    []byte `json:"ciphertext"`
-	Nonce         []byte `json:"nonce"`
 }
 
 // EntityRef names one entity by its type and id.
@@ -941,12 +905,12 @@ type NodeReportedStatus struct {
 	// The profile the node applied to its machine. Absent while it applies
 	// none.
 	Profile Maybe[AppliedProfile] `json:"profile,omitzero"`
-	// The parts that failed at those versions, in ascending order of part.
-	Failures []ReconcileFailure `json:"failures,omitempty"`
+	// The parts that failed at those versions.
+	Failures ReconcileFailures `json:"failures,omitzero"`
 	// The proxy of the node. Absent on a node that is to run none.
 	Proxy Maybe[ProxyStatus] `json:"proxy,omitzero"`
 	// The versions of containerd and runc the node holds.
-	RuntimeVersions string `json:"runtime_versions,omitempty"`
+	RuntimeVersions RuntimeVersions `json:"runtime_versions,omitzero"`
 	// The version of the NVIDIA kernel driver the machine has loaded and of
 	// the NVIDIA Container Toolkit it has installed, for information. Each is
 	// empty on a machine without it. The node reads them at its start and
@@ -955,10 +919,22 @@ type NodeReportedStatus struct {
 	NvidiaContainerToolkitVersion string `json:"nvidia_container_toolkit_version,omitempty"`
 }
 
-type ReconcileFailure struct {
-	unknownFields []byte
-	Part          ReconcilePart `json:"part"`
-	Reason        string        `json:"reason,omitempty"`
+// ReconcileFailures is the cause of each part that failed, as the value of
+// the enum of that part in the specification. Zero is a part that did not
+// fail.
+type ReconcileFailures struct {
+	Release      uint32 `json:"release,omitempty"`
+	Proxy        uint32 `json:"proxy,omitempty"`
+	ProfileSsh   uint32 `json:"profile_ssh,omitempty"`
+	ProfileSudo  uint32 `json:"profile_sudo,omitempty"`
+	Dependencies uint32 `json:"dependencies,omitempty"`
+}
+
+// RuntimeVersions is the version of each container runtime of the machine,
+// empty for one that is not installed.
+type RuntimeVersions struct {
+	Containerd string `json:"containerd,omitempty"`
+	Runc       string `json:"runc,omitempty"`
 }
 
 // ProxyStatus is the proxy of a node as the node runs it: the release of
@@ -998,6 +974,8 @@ type NetPolicyPeer struct {
 	unknownFields []byte
 	SpaceID       uint64 `json:"space_id"`
 	DeploymentID  uint64 `json:"deployment_id"`
+	InstanceID    uint64 `json:"instance_id,omitempty"`
+	Ordinal       uint32 `json:"ordinal,omitempty"`
 }
 
 // ProjectionPeer is a peers leaf of the projection tree and the self leaf of
@@ -1006,7 +984,7 @@ type ProjectionPeer struct {
 	unknownFields   []byte
 	NodeID          uint64           `json:"node_id"`
 	UnderlayAddress string           `json:"underlay_address,omitempty"`
-	WgPublicKey     string           `json:"wg_public_key,omitempty"`
+	WgPublicKey     WgPublicKey      `json:"wg_public_key"`
 	WgListenPort    uint32           `json:"wg_listen_port"`
 	IngressPublish  []IngressPublish `json:"ingress_publish,omitempty"`
 }
@@ -1198,11 +1176,11 @@ type AppliedProfile struct {
 // while the instance is on its node and is not final, and while the version
 // of the deployment the instance runs names the account.
 type InstanceSession struct {
-	unknownFields    []byte
-	ID               uint64 `json:"id"`
-	ServiceAccountID uint64 `json:"service_account_id"`
-	InstanceID       uint64 `json:"instance_id"`
-	NodeID           uint64 `json:"node_id"`
+	unknownFields  []byte
+	ID             uint64            `json:"id"`
+	ServiceAccount ServiceAccountRef `json:"service_account"`
+	InstanceID     uint64            `json:"instance_id"`
+	NodeID         uint64            `json:"node_id"`
 	// The SHA-256 of the secret of the token. Never sent to a browser.
 	SecretHash       []byte `json:"secret_hash"`
 	SigningPublicKey []byte `json:"signing_public_key,omitempty"`
@@ -1239,8 +1217,9 @@ type InstanceSessionGranted struct {
 	// The CA of the certificate of that origin, as PEM, when the primary
 	// signs it with a CA of its own. Empty for a certificate a public CA or
 	// the operator issued.
-	ApiCaPem string `json:"api_ca_pem,omitempty"`
-	Tenant   []byte `json:"tenant,omitempty"`
+	ApiCaPem       string            `json:"api_ca_pem,omitempty"`
+	Tenant         []byte            `json:"tenant,omitempty"`
+	ServiceAccount ServiceAccountRef `json:"service_account"`
 }
 
 type InstanceSessionError struct {
@@ -1303,9 +1282,11 @@ type AcmeIssuedCertificate struct {
 	NotBefore     time.Time `json:"not_before"`
 }
 
+// AcmeIssuanceFailure states its reason as the value of AcmeFailureReason
+// in the specification.
 type AcmeIssuanceFailure struct {
 	unknownFields []byte
-	Reason        string    `json:"reason,omitempty"`
+	Reason        uint32    `json:"reason"`
 	RetryAfter    time.Time `json:"retry_after"`
 }
 
@@ -1442,10 +1423,10 @@ type NodeNet struct {
 
 type NodeNetPeer struct {
 	unknownFields   []byte
-	NodeID          uint64    `json:"node_id"`
-	UnderlayAddress IpAddress `json:"underlay_address"`
-	WgPublicKey     string    `json:"wg_public_key,omitempty"`
-	WgListenPort    uint32    `json:"wg_listen_port"`
+	NodeID          uint64      `json:"node_id"`
+	UnderlayAddress IpAddress   `json:"underlay_address"`
+	WgPublicKey     WgPublicKey `json:"wg_public_key"`
+	WgListenPort    uint32      `json:"wg_listen_port"`
 }
 
 // NodeNetRoute sends a logical prefix, a whole instance or a whole
@@ -1483,7 +1464,7 @@ type NodeFacts struct {
 	// The address peers reach the node on. Absent while the route to the
 	// primary has never resolved.
 	UnderlayAddress      Maybe[IpAddress]       `json:"underlay_address,omitzero"`
-	WgPublicKey          string                 `json:"wg_public_key,omitempty"`
+	WgPublicKey          WgPublicKey            `json:"wg_public_key"`
 	HostAddresses        []IpAddress            `json:"host_addresses,omitempty"`
 	HostAddressesUnknown bool                   `json:"host_addresses_unknown"`
 	Architecture         Maybe[CpuArchitecture] `json:"architecture,omitzero"`

@@ -1,11 +1,37 @@
 // Pure helpers for the user sessions list. Kept free of VanJS and browser client
 // imports so they can be unit tested outside a browser.
 
-const validTime = (value) => value instanceof Date && value.getTime() > 0;
+import {PICKUP_TTL_MS} from "./agentSessions.js";
+
+const USER_SESSION_REVOKED = 2;
+const AGENT_KEY_AWAITING_COLLECTION = 1;
+const deadline = (accepted, lifetime) => accepted instanceof Date && accepted.getTime() > 0 && lifetime > 0
+    ? new Date(accepted.getTime() + lifetime)
+    : null;
+
+export const userSessionExpiresAt = (session) => deadline(session?.createdAt, session?.lifetime);
+
+// A pending agent key has a collection deadline. Its lifetime starts
+// with the acceptance of the active version.
+const awaitingCollection = key => key.agent && key.status === AGENT_KEY_AWAITING_COLLECTION;
+export const signingKeyExpiresAt = key => deadline(key.acceptedAt, awaitingCollection(key) ? PICKUP_TTL_MS : key.lifetime);
+
+export function signingKeyStatus(key, now = Date.now()) {
+    const pending = awaitingCollection(key);
+    const expires = signingKeyExpiresAt(key);
+    if (!expires) return {label: "Unknown", tone: "text-gray-500"};
+    if (expires.getTime() <= now) {
+        return {label: pending ? "Collection expired" : "Expired", tone: "text-gray-500"};
+    }
+    if (pending) return {label: "Awaiting collection", tone: "text-amber-400"};
+    return {label: "Active", tone: "text-green-400"};
+}
 
 export function userSessionStatus(session, now = Date.now()) {
-    if (validTime(session?.revokedAt)) return {label: "Revoked", tone: "text-gray-500"};
-    if (validTime(session?.expiresAt) && session.expiresAt.getTime() <= now) {
+    if (session?.status === USER_SESSION_REVOKED) return {label: "Revoked", tone: "text-gray-500"};
+    const expires = userSessionExpiresAt(session);
+    if (!expires) return {label: "Unknown", tone: "text-gray-500"};
+    if (expires.getTime() <= now) {
         return {label: "Expired", tone: "text-gray-500"};
     }
     return {label: "Active", tone: "text-green-400"};

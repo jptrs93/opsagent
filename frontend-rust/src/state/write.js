@@ -1,14 +1,16 @@
 import {record} from '../browser/model.js';
+import {LINK_ACTIVE, LINK_REVOKED, USER_ACTIVE, USER_REJECTED} from '../lib/userLinks.js';
 // The one write: a list of mutations, each the whole entity it leaves and
 // the version it makes. A page builds its mutations from the entities the
 // tree holds and sends them in one request.
-import {request} from '../browser/index.js';
+import {nodeKeys, request} from '../browser/index.js';
 import {RULE_UNCHANGED, WriteRefused, refusedBy} from '../lib/writeRefusal.js';
 import {heldEntity} from './deployments.js';
+import {ADMINISTRATOR, dirIdForWire} from '../lib/valueExplorer.js';
 import {
-    AGENT_SESSION, AGENT_SESSION_INVITE, ASSET, ASSET_DIRECTORY, AUTHZ_GRANT, AUTHZ_GRANT_TEMPLATE, DEPLOYMENT, INGRESS, NETWORK_POLICY, NODE, NODE_ACCESS_POLICY,
-    NODE_INVITE, NODE_PROFILE, PLAIN_VALUE, SECRET, SERVICE_ACCOUNT, SPACE, SPACE_DOMAIN_POLICY, SYSTEM_CONFIG, USER, USER_INVITE, USER_RECOVERY, USER_SESSION,
-    VAULT_DIRECTORY, changesOf, readLeaf,
+    AGENT_SESSION, AGENT_SESSION_INVITE, ASSET, ASSET_DIRECTORY, CLUSTER_GRANT, CLUSTER_GRANT_TEMPLATE, SPACE_GRANT, SPACE_GRANT_TEMPLATE, SOURCE, DEPLOYMENT, INGRESS, NETWORK_POLICY, NODE, NODE_ACCESS_POLICY,
+    NODE_INVITE, NODE_PROFILE, PLAIN_VALUE, SECRET, SPACE_SERVICE_ACCOUNT, CLUSTER_SERVICE_ACCOUNT, SPACE, DOMAIN_ALLOCATION, SYSTEM_CONFIG, USER, USER_PROFILE, USER_INVITE, USER_RECOVERY, USER_SESSION,
+    SECRET_PLACEMENT, PLAIN_VALUE_PLACEMENT, ASSET_PLACEMENT, placementOf, VAULT_DIRECTORY, changesOf, readLeaf,
 } from './tree.js';
 
 const CREATE = 1, UPDATE = 2, DELETE = 3, CLONE = 4;
@@ -16,12 +18,14 @@ const CREATE = 1, UPDATE = 2, DELETE = 3, CLONE = 4;
 // The field of the entity union that holds an entity of each type.
 const fields = {
     [INGRESS]: 'ingress', [DEPLOYMENT]: 'deployment', [NODE]: 'node', [SECRET]: 'secret', [PLAIN_VALUE]: 'plainValue', [ASSET]: 'asset',
+    [SECRET_PLACEMENT]: 'secretPlacement', [PLAIN_VALUE_PLACEMENT]: 'plainValuePlacement', [ASSET_PLACEMENT]: 'assetPlacement',
     [NETWORK_POLICY]: 'networkPolicy', [SPACE]: 'space', [VAULT_DIRECTORY]: 'vaultDirectory', [ASSET_DIRECTORY]: 'assetDirectory',
-    [AUTHZ_GRANT_TEMPLATE]: 'authzGrantTemplate', [AUTHZ_GRANT]: 'authzGrant', [SYSTEM_CONFIG]: 'systemConfig',
-    [SPACE_DOMAIN_POLICY]: 'spaceDomainPolicy', [NODE_ACCESS_POLICY]: 'nodeAccessPolicy',
-    [USER]: 'user', [USER_INVITE]: 'userInvite', [USER_RECOVERY]: 'userRecovery', [NODE_INVITE]: 'nodeInvite',
+    [SPACE_GRANT_TEMPLATE]: 'spaceGrantTemplate', [SPACE_GRANT]: 'spaceGrant', [SOURCE]: 'source',
+    [CLUSTER_GRANT_TEMPLATE]: 'clusterGrantTemplate', [CLUSTER_GRANT]: 'clusterGrant', [SYSTEM_CONFIG]: 'systemConfig',
+    [DOMAIN_ALLOCATION]: 'domainAllocation', [NODE_ACCESS_POLICY]: 'nodeAccessPolicy',
+    [USER]: 'user', [USER_PROFILE]: 'userProfile', [USER_INVITE]: 'userInvite', [USER_RECOVERY]: 'userRecovery', [NODE_INVITE]: 'nodeInvite',
     [NODE_PROFILE]: 'nodeProfile', [AGENT_SESSION]: 'agentSession', [USER_SESSION]: 'userSession',
-    [SERVICE_ACCOUNT]: 'serviceAccount', [AGENT_SESSION_INVITE]: 'agentSessionInvite',
+    [SPACE_SERVICE_ACCOUNT]: 'spaceServiceAccount', [CLUSTER_SERVICE_ACCOUNT]: 'clusterServiceAccount', [AGENT_SESSION_INVITE]: 'agentSessionInvite',
 };
 
 // The Rust Viewer includes in-flight receipts in its edit base.
@@ -72,51 +76,60 @@ export const DEPLOYMENT_MOVE = 'deploymentMove';
 export const PLAIN_VALUE_MOVE = 'plainValueMove';
 export const ASSET_MOVE = 'assetMove';
 export const SECRET_VALUE = 'secretValue';
-export const SECRET_PLACEMENT = 'secretPlacement';
 export const SECRET_MOVE = 'secretMove';
-export const VIEWED_UPDATES = 'viewedUpdates';
+export const REVOKE_LINK = 'revokeLink';
 export const USER_APPROVAL = 'userApproval';
 
 const bytesOf = value => new TextEncoder().encode(value);
 
-// createSecret sends the create of a secret with the value it states, which
-// the primary seals. A secret states its value in a write of its own group.
-export const createSecret = ({spaceId, directoryId, key, value}) => writeGroup(SECRET_VALUE,
-    create(SECRET, {id: 0, spaceId: Number(spaceId), fs: {key: key.trim(), directoryId}, value: bytesOf(value)}));
+// secretValue sends a write of a secret with its value beside it. The
+// browser encrypts the value to the key of the scope of the secret, and the
+// write states no value.
+const secretValue = (value, ...mutations) => send(SECRET_VALUE, mutations, changes => ({value: bytesOf(value), changes}));
+
+// The placement takes the resource ID allocated to the preceding create.
+export function createPlaced(type, entity, {key, directoryId}) {
+    const placement = placementOf[type];
+    return [
+        create(type, entity),
+        create(placement.type, {[placement.id]: 0, spaceId: entity.spaceId, key, directoryId: dirIdForWire(directoryId)}),
+    ];
+}
+
+export const removePlaced = (type, id) => [remove(placementOf[type].type, id), remove(type, id)];
+
+export function createSecret({spaceId, directoryId, key, value, purpose = ADMINISTRATOR}) {
+    const secret = spaceId ? {id: 0, spaceId} : {id: 0, purpose};
+    return secretValue(value, ...createPlaced(SECRET, secret, {key: key.trim(), directoryId}));
+}
 
 // setSecret sends the next value of a secret, with the mutations of the
 // deployments that move to the value version the write makes: the one after
-// held(SECRET, id).at.
-export const setSecret = (id, value, ...deployments) => writeGroup(SECRET_VALUE,
-    update(SECRET, id, entity => { entity.value = bytesOf(value); }), ...deployments);
-
-// placeSecret sends the key and the directory of a secret as change leaves
-// them. The secret keeps its value: the tree holds a secret with no value,
-// and the write states none.
-export const placeSecret = (id, change) => writeGroup(SECRET_PLACEMENT, update(SECRET, id, entity => { change(entity.fs); }));
-
-// The time a write states, in whole seconds: the tables of the sessions
-// hold seconds.
-const now = () => new Date(Math.floor(Date.now() / 1000) * 1000);
+// held(SECRET, id).at. The mutation of the secret states it as it is.
+export function setSecret(id, value, ...deployments) {
+    const current = held(SECRET, id);
+    if (!current?.entity) throw notLoaded();
+    return secretValue(value, mutation(SECRET, UPDATE, id, current.version + 1, structuredClone(current.entity)), ...deployments);
+}
 
 // revokeLink revokes a user invite, a user recovery, a node invite or an
-// agent session invite. The write retains the link key.
-export const revokeLink = (type, id) => writeGroup(VIEWED_UPDATES, update(type, id, entity => { entity.revokedAt = now(); }));
-
-const SESSION_APPROVED = 2, USER_ACTIVE = 1, USER_REJECTED = 4;
-
-// approveAgentSession approves the request of an agent for a session of the
-// user who is signed in.
-export const approveAgentSession = id => writeGroup(VIEWED_UPDATES, update(AGENT_SESSION, id, entity => {
-    entity.status = SESSION_APPROVED;
-    entity.approvedAt = now();
+// agent session invite. Revocation disables every copy of that link.
+export const revokeLink = (type, id) => writeGroup(REVOKE_LINK, update(type, id, entity => {
+    if (entity.status !== LINK_ACTIVE) throw stale();
+    entity.status = LINK_REVOKED;
 }));
 
 // approveUser makes a locked user active and gives it a grant for each
 // source, in one write.
 export const approveUser = (id, sources) => writeGroup(USER_APPROVAL,
     update(USER, id, entity => { entity.status = USER_ACTIVE; }),
-    ...sources.map(source => create(AUTHZ_GRANT, {id: 0, name: undefined, disabled: false, builtin: 0, users: {value: {exactUsers: {users: [Number(id)]}}}, grant: source})));
+    ...sources.map(({suggestion: {value}}) => {
+        const subjects = {value:{exactUsers:{users:[Number(id)]}}};
+        const common = {id:0, disabled:false, subjects};
+        if (value.suggestedSpaceGrant) return create(SPACE_GRANT, {...common,...value.suggestedSpaceGrant});
+        if (value.clusterGrantTerms) return create(CLUSTER_GRANT, {...common,builtin:1,terms:value.clusterGrantTerms});
+        throw new Error("Unknown grant type");
+    }));
 
 // rejectUser makes a user who followed an invite and was not approved
 // rejected. The user stays in the state, signs in no more, and its name is
@@ -128,6 +141,7 @@ const NODE_MEMBER_ACTIVE = 3, NODE_ENROLLMENT_CANCELLED = 2;
 // Approval enrolls the worker with its existing binaries. Upgrading to a
 // verified release is a separate operation.
 export const acceptEnrollment = (id, name) => write(update(NODE, id, entity => {
+    if (!nodeKeys.signed(entity)) throw new Error('The request of this node is not signed by its own key. Reject it.');
     entity.status = NODE_MEMBER_ACTIVE;
     entity.operator.name = name;
     entity.operator.enrolledTime = new Date();
@@ -174,7 +188,9 @@ export const rejectEnrollment = id => write(update(NODE, id, entity => { entity.
 // mutation is left: every update it was given changed nothing.
 export const write = (...mutations) => writeGroup(ENTITY_WRITES, ...mutations);
 
-export async function writeGroup(operation, ...mutations) {
+export const writeGroup = (operation, ...mutations) => send(operation, mutations, changes => changes);
+
+async function send(operation, mutations, input) {
     const stated = mutations.flat().filter(Boolean);
     if (!stated.length) return;
     try {
@@ -182,7 +198,7 @@ export async function writeGroup(operation, ...mutations) {
             const field = fields[header.entityType];
             return body.payload ? {header, body: {payload: {value: {[field]: record(field, body.payload.value[field])}}}} : {header, body};
         });
-        return await request(operation, changes);
+        return await request(operation, input(changes));
     } catch (error) {
         if (!error.refusal) throw error;
         const refused = new WriteRefused(error.refusal);

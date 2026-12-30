@@ -1,7 +1,6 @@
 import van from "vanjs-core";
 
-import {authzGrantsS, authzTemplatesS, deploymentsS, ingressesS, networkPoliciesS, spacesS, usersMapS} from "../state/deployments.js";
-import {loginS} from "../state/login.js";
+import {spaceGrantsS, spaceGrantTemplatesS, deploymentsS, ingressesS, networkPoliciesS, spacesS, usersMapS} from "../state/deployments.js";
 import {DEPLOYMENT, NETWORK_POLICY} from "../state/tree.js";
 import * as writes from "../state/write.js";
 import {
@@ -62,7 +61,7 @@ export function spaceMoveOverlay({kind, id, name, spaceId, expectedBlockSeq = 0,
         loadError.val = "";
         try {
             preview.val = planMove(subject, dest.val, {
-                ...stores(), grants: authzGrantsS.val, templates: authzTemplatesS.val, clusterAdmin: loginS.val?.clusterAdmin,
+                ...stores(), grants: spaceGrantsS.val, templates: spaceGrantTemplatesS.val,
             }, write);
             return preview.val;
         } catch (e) {
@@ -166,7 +165,7 @@ export function spaceMoveOverlay({kind, id, name, spaceId, expectedBlockSeq = 0,
             p({class: "text-xs text-gray-400"},
                 `These grants name this ${spec.noun} by its id. Update them first.`),
             bullets([
-                ...ids.map((grantId) => li({"data-testid": `space-move-grant-${grantId}`}, grantLabel(grantId, {grants: authzGrantsS.val, userName}))),
+                ...ids.map((grantId) => li({"data-testid": `space-move-grant-${grantId}`}, grantLabel(grantId, {grants: spaceGrantsS.val, userName}))),
                 ...(hidden ? [li({class: "list-none -ml-4 text-gray-400", "data-testid": "space-move-hidden-grants"}, hidden)] : []),
             ]));
     };

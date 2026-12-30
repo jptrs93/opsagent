@@ -12,7 +12,7 @@ List
 
     for id, e in sorted(state.entities("Asset").items()):
         view = e.value           # {"asset": {...}, "sha256": ..., "size_bytes": ...}
-        print(id, e.version, view["asset"]["key"], view["size_bytes"])
+        print(id, e.version, state.get("AssetPlacement", id).value["key"], view["size_bytes"])
 
 The assets a deployment uses are dependencies.assets of the deployment,
 each {"asset_id": ..., "version": ...}.
@@ -37,6 +37,7 @@ or used ticket. 503 is content the primary cannot read from its store.
 Upload
 
 UploadAsset gives a ticket for a PUT to /transfer, and the write of an
-Asset then names the stored content. The module has no helper for it and
+new Asset names the stored content. Follow its create immediately with
+a create of AssetPlacement. Both propose ID zero. The module has no helper for it and
 this page does not walk through it. /agent/operation/UploadAsset.txt has
 its messages.

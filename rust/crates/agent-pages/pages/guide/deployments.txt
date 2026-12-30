@@ -16,7 +16,7 @@ List
         v = e.value
         source = v["spec"]["ContainerSpec"]["container"]["source"]
         print(id, v["name"], "space", v["space_id"], "running", v["scheduling"]["running"],
-              "nodes", v["scheduling"]["placement"]["DedicatedNodesScheduling"]["nodes"], source)
+              "placement", v["scheduling"]["placement"], source)
 
 Start or stop
 
@@ -32,13 +32,27 @@ A restart moves the counter by one and needs a deployment that runs. A
 stopped deployment is refused by
 Deployment.Scheduling.restart_needs_running: start it instead.
 
-Set the version
+Set an image version
 
-    source = d.value["spec"]["ContainerSpec"]["container"]["source"]
-    source["RemoteImage"]["version"] = "18.7_v15"       # an image tag
-    # source["NixImageBuild"]["version"] = "<commit>"   # a Nix build
+Use the current version of the approved Source for a changed input.
+Obtain the exact manifest digest and any required approval first.
+
+    spec = d.value["spec"]["ContainerSpec"]
+    pin = spec["source_ref"]
+    pin["version"] = state.get("Source", pin["source_id"]).version
+    source = spec["container"]["source"]
+    source["RemoteImage"]["version"] = "18.7_v15"
+    spec["input_digest"] = c.input_digest(source)
+    spec["artifact_sha256"] = bytes.fromhex(manifest_sha256)
+    spec["input_signature"] = approval_signature
     s["running"] = True
     c.update(d)
+
+For PinnedInput use None for approval_signature. For SignedInput use
+the 64 signature bytes for this cluster, source pin, input and artifact.
+A Nix build pins the full commit in NixImageBuild.version. Recompute
+input_digest and use None for artifact_sha256. Its approval covers the
+build input only.
 
 The versions a source offers:
 
@@ -77,6 +91,10 @@ dependencies, and dependencies must list exactly what the spec uses, in
 the order /agent/type/Deployment.txt describes. A change that adds or
 removes such a reference must keep the two in step, or the write is
 refused by Deployment.exact_dependencies.
+
+A mount of the volume of another deployment requires deployment.write on
+that deployment, in every write of the deployment that has the mount. A
+create states no volume_id.
 
 Logs, run reports and history
 

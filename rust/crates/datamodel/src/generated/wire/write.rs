@@ -1,7 +1,5 @@
 // @generated from datamodel/wire/write.dm. Do not edit.
 
-use crate::generated::entities::core;
-
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct OperationError {
     pub rejection: OperationErrorRejection,
@@ -107,6 +105,7 @@ pub enum MalformedReason {
     Body = 4,
     EntityTwice = 5,
     ValueType = 6,
+    TooManyMutations = 7,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -172,7 +171,6 @@ pub enum OperationRule {
     NodeReportForm = 50,
     NodeReportUnderlayFamily = 51,
     NodeStatusShape = 52,
-    NodeStatusForm = 53,
     InstanceSessionShape = 54,
     InstanceSessionAccount = 55,
     AgentSessionRequestShape = 56,
@@ -199,22 +197,7 @@ pub struct AccessRejectionItem {
     pub permission: AccessRejectionItemPermission,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum AccessRejectionItemPermission {
-    AuthzDeploymentPermission(core::AuthzDeploymentPermission),
-    AuthzSecretPermission(core::AuthzSecretPermission),
-    AuthzPlainValuePermission(core::AuthzPlainValuePermission),
-    AuthzAssetPermission(core::AuthzAssetPermission),
-    AuthzNetworkPolicyPermission(core::AuthzNetworkPolicyPermission),
-    AuthzServiceAccountPermission(core::AuthzServiceAccountPermission),
-    AuthzNodePermission(core::AuthzNodePermission),
-    AuthzSpacePermission(core::AuthzSpacePermission),
-    AuthzNodeAccessPolicyPermission(core::AuthzNodeAccessPolicyPermission),
-    AuthzSpaceDomainPolicyPermission(core::AuthzSpaceDomainPolicyPermission),
-    AuthzClusterPermission(core::AuthzClusterPermission),
-    AuthzUserPermission(core::AuthzUserPermission),
-    AuthzAccessPermission(core::AuthzAccessPermission),
-}
+pub use super::choices::AccessRejectionItemPermission;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Stale {

@@ -70,7 +70,7 @@ export function nodeAccessPoliciesPage() {
 
     const policies = () => [...(nodeAccessPoliciesS.val || [])].sort((a, b) => a.id - b.id);
     const liveNodes = () => (machinesS.val || []).filter((m) => !m.evicted);
-    const nodeLabel = (m) => m.name || m.identifier || `node ${m.id}`;
+    const nodeLabel = (m) => m.name || `Node ${m.id}`;
     const nodeNames = () => new Map((machinesS.val || []).map((m) => [Number(m.id), nodeLabel(m)]));
     const spaceNames = () => new Map((spacesS.val || []).map((s) => [Number(s.id), s.name || `space ${s.id}`]));
 

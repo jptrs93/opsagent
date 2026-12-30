@@ -1,5 +1,5 @@
 import van from 'vanjs-core';
-import {api, disconnect, editLeaf, tunnel} from '../browser/index.js';
+import {api, disconnect, editLeaf, nodeKeys, tunnel} from '../browser/index.js';
 import {clearLoginState, loginS, onLogout} from './login.js';
 import {presentation, readLeaf} from './tree.js';
 import {publishDerived, SEEDED_SPACES} from './derive.js';
@@ -21,7 +21,7 @@ export const heldEntity = (type, id) => {
 function render(snapshot) {
     const {tree, changed} = presentation(snapshot);
     if (!snapshot) for (const space of SEEDED_SPACES) tree.spaces.set(space.id, space);
-    publishDerived(tree, changed);
+    publishDerived(tree, changed, nodeKeys);
 }
 
 let active;

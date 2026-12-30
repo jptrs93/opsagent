@@ -333,7 +333,7 @@ test("deployment record ids survive address and volume reference round trips", (
         meta: {version: 1},
     };
     const refs = {...catalogs, deployments: [{config: database}]};
-    const source = document({mode: 1});
+    const source = document({mode: 1, connectsTo: [{value: {ownSpace: {}}}]});
     containerOf(source).runtime.envVars = {SELF: {value: {ownAddressEnv: {}}}, DATABASE: {value: {address: {deploymentId: 42, spaceId: 1}}}};
     containerOf(source).runtime.crossDeploymentMounts = [{deploymentId: 42, containerPath: "/database", permission: 2}];
     const text = deploymentDocumentToHcl(source, refs);
@@ -357,7 +357,7 @@ test("a remote deployment resolves by space and name for addresses and cannot su
         meta: {version: 1},
     };
     const refs = {...catalogs, deployments: [database]};
-    const source = document({mode: 1});
+    const source = document({mode: 1, connectsTo: [{value: {ownSpace: {}}}]});
     const runtime = containerOf(source).runtime;
     runtime.envVars = {DATABASE: {value: {address: {deploymentId: 42, spaceId: 1}}}};
     const parse = () => parseDeploymentHcl(deploymentDocumentToHcl(source, refs), refs);
@@ -399,14 +399,20 @@ test("the space of an existing deployment cannot be changed in code", () => {
 });
 
 test("the service account a deployment runs as is named in the deployment block", () => {
-    const accounts = {...catalogs, serviceAccounts: [{id: 4, name: "deployer"}, {id: 5, name: "ci runner"}]};
+    const accounts = {...catalogs, serviceAccounts: [{id: 5, name: "ci runner"}, {spaceId: 1, id: 5, name: "ci runner"}]};
     const doc = document({mode: 1});
-    doc.spec.serviceAccount = 5;
+    doc.spec.serviceAccount = {account: {value: {spaceServiceAccountId: 5}}};
     const text = deploymentDocumentToHcl(doc, accounts);
     assert.match(text, /\n {2}service_account = service_account\("ci runner"\)\n/);
     const {document: parsed, diagnostics} = parseDeploymentHcl(text, accounts);
     assert.deepEqual(diagnostics, [], text);
-    assert.equal(parsed.spec.serviceAccount, 5);
+    assert.deepEqual(parsed.spec.serviceAccount, doc.spec.serviceAccount);
+
+    doc.spec.serviceAccount = {account: {value: {clusterServiceAccountId: 5}}};
+    const cluster = deploymentDocumentToHcl(doc, accounts);
+    assert.ok(cluster.includes('service_account = cluster_service_account("ci runner")'));
+    assert.deepEqual(parseDeploymentHcl(cluster, accounts).document.spec.serviceAccount, doc.spec.serviceAccount);
+    assert.equal(parseDeploymentHcl(cluster, {...accounts, serviceAccounts: [accounts.serviceAccounts[1]]}).document, null);
 
     const none = deploymentDocumentToHcl(document({mode: 1}), accounts);
     assert.doesNotMatch(none, /service_account/);
@@ -415,4 +421,36 @@ test("the service account a deployment runs as is named in the deployment block"
     const missing = parseDeploymentHcl(text.replace("ci runner", "nobody"), accounts);
     assert.equal(missing.document, null);
     assert.match(missing.diagnostics[0].message, /No service account named "nobody" exists\./);
+});
+
+test("dynamic placement, scoped accounts and declared cross-space destinations round trip", () => {
+    const refs = {...catalogs, spaces: [...catalogs.spaces, {id: 2, name: "prod"}],
+        serviceAccounts: [{spaceId: 1, id: 7, name: "reader"}, {spaceId: 2, id: 9, name: "reader"}],
+        deployments: [{deployment: {id: 42, name: "db", spaceId: 2}, meta: {version: 1}}]};
+    const doc = document({mode: 1, connectsTo: [{value: {ownSpace: {}}}, {value: {deploymentTarget: {deploymentId: 42}}}]});
+    doc.scheduling.placement = {value: {dynamicScheduling: {}}};
+    doc.spec.serviceAccount = {account: {value: {spaceServiceAccountId: 7}}};
+    const text = deploymentDocumentToHcl(doc, refs);
+    const parsed = parseDeploymentHcl(text, refs);
+    assert.deepEqual(parsed.diagnostics, []);
+    assert.deepEqual(parsed.document.scheduling, doc.scheduling);
+    assert.deepEqual(parsed.document.spec.networking, doc.spec.networking);
+    assert.deepEqual(parsed.document.spec.serviceAccount, doc.spec.serviceAccount);
+    assert.ok(parseDeploymentHcl(text, refs, {immutableNodeId: 2}).diagnostics.length);
+});
+
+test("source definition and exact signed input round-trip without altering the evidence", () => {
+    const original = document({});
+    const pin = {sourceId: 2, version: 14};
+    const artifact = new Uint8Array(32).fill(0xaa);
+    const signature = new Uint8Array(64).fill(0x0c);
+    Object.assign(original.spec, {sourceRef: pin, artifactSha256: artifact, inputSignature: signature});
+    const text = deploymentDocumentToHcl(original, catalogs);
+    const {document: parsed, diagnostics} = parseDeploymentHcl(text, catalogs);
+    assert.deepEqual(diagnostics, []);
+    assert.deepEqual(parsed.spec.sourceRef, pin);
+    assert.deepEqual(parsed.spec.artifactSha256, artifact);
+    assert.deepEqual(parsed.spec.inputSignature, signature);
+    const bad = text.replace("0c".repeat(64), "00");
+    assert.ok(parseDeploymentHcl(bad, catalogs).diagnostics.length);
 });

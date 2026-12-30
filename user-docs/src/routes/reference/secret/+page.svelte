@@ -4,26 +4,25 @@
 
   const typeDefinition = `type Secret root {
     id: u64
-    key: FileName
     space_id: ?Space.id
-    sealed: ?oneof {
-        type PrimarySealed {
-            master_key_version: PositiveU32
+    sealed: ?type CustodialSealed {
+        key_id: CustodialKey.id
+        encrypted_value: NonEmptyBytes
+        wrap_hash: [32]u8
+        sealed_dek_wrap: type GuardSeal {
+            guard_key_version: PositiveU32
             ciphertext: NonEmptyBytes
             nonce: NonEmptyBytes
         }
-        type CustodialSealed {
-            key_id: CustodialKey.id
-            encrypted_value: NonEmptyBytes
-            wrap_hash: [32]u8
-            sealed_dek_wrap: type KeeperSeal {
-                keeper_key_version: PositiveU32
-                ciphertext: NonEmptyBytes
-                nonce: NonEmptyBytes
-            }
-        }
     }
-    value: ?NonEmptyBytes
+    purpose: ?SystemSecretPurpose
+    ingress_hostname: ?Hostname
+}
+
+type SecretPlacement root {
+    secret_id: Secret.id
+    space_id: ?Space.id
+    key: FileName
     directory_id: ?VaultDirectory.id
 }
 
@@ -43,24 +42,24 @@ type VaultDirectory root {
 <h1 class="page-title">Secret</h1>
 
 <section id="content" class="page">
-<p>A workload secret belongs to one space. A deployment can pin a specific version for an environment variable or an HTTPS certificate. Viewing metadata requires <code>secret.view</code>. Revealing the value requires <code>secret.reveal</code>.</p>
+<p>A workload secret belongs to one space. A deployment can pin a specific version for an environment variable or an HTTPS certificate. Viewing metadata requires <code>secret.view</code>. Revealing the value requires <code>secret.reveal</code> and a <a href="{base}/design/values-and-assets/#custody">signed release request</a> for that version.</p>
 
 <CodeBlock code={typeDefinition} language="typedef" title="Target model · Secret" />
 
-<p>The <code>key</code> is a file name of up to 255 UTF-8 bytes without slashes. It must be unique among sibling secrets, plain values and folders. Omit <code>directory_id</code> for the root of the space.</p>
+<p>The <code>SecretPlacement</code> record shares the secret’s ID and space. Its <code>key</code> is a file name of up to 255 UTF-8 bytes without slashes. It must be unique among sibling secrets, plain values and folders. Omit <code>directory_id</code> for the root of the space.</p>
 
-<p>Every stored version has a seal. Viewer records omit both <code>sealed</code> and <code>value</code>. Only a write of a primary credential can supply plaintext in <code>value</code>.</p>
-<ul>
-  <li><code>CustodialSealed</code> holds the encrypted value, the ID of its scope key, a digest of the wrapped data key and the keeper's encrypted copy of that wrap. Space secrets and issued ingress private keys use <a href="{base}/design/values-and-assets/#custody">custody</a> with separate keys for each space and for system ingress.</li>
-  <li><code>PrimarySealed</code> holds a system credential that the primary encrypts directly with its own master key.</li>
-</ul>
-<p>Renaming a secret or changing its folder within a space preserves its ID and seal. Saving new content creates a version with a fresh data key. Existing deployments keep their pins until updated. See <a href="{base}/guides/manage-secrets-and-config/">Manage secrets and plain values</a>.</p>
+<p>Every stored version has a seal. Write requests and viewer records omit <code>sealed</code>. The writer encrypts the value and sends the encrypted parts beside the entity, so no request carries the value in plain text.</p>
+<p><code>CustodialSealed</code> holds the encrypted value, the ID of its scope key, a digest of the wrapped data key and the <code>GuardSeal</code> that protects that wrap in storage. <code>guard_key_version</code> names the version of the guard key that sealed it. Every secret uses <a href="{base}/design/values-and-assets/#custody">custody</a>, with a separate key for each space, for ingress and for the leader scope.</p>
+<p>The key of a space or of ingress is held by the principals with a <a href="{base}/design/values-and-assets/#entitlements">custody entitlement</a> for that scope. The log holds a <a href="{base}/design/values-and-assets/#recovery">recovery copy</a> of every scope key for the custody recipient and of every guard key version for the guard recipient. Each copy names the recipient and the key version it is sealed to.</p>
+<p>Renaming a secret or changing its folder within a space updates only the placement. Its ID, content version and seal stay unchanged. Saving new content creates a version with a fresh data key. Existing deployments keep their pins until updated. See <a href="{base}/guides/manage-secrets-and-config/">Manage secrets and plain values</a>.</p>
 
 <h3 id="system-space">System secrets</h3>
 
 <p>A system secret has no space or folder. Its metadata is visible with <code>cluster.view</code>. An administrator with <code>cluster.configure</code> can supply credentials for <a href="{base}/reference/system-settings/">cluster settings</a>. Deployments cannot use system secrets.</p>
 
-<p>The platform manages system secrets whose keys start with <code>internal.</code>. The prefix has no special meaning within a space. A user cannot set, reveal, rename or delete them. An issued ACME attempt pins the certificate version that the nodes publishing its hostname receive.</p>
+<p>The purpose of a system secret is fixed at creation. Choose <code>Administrator</code> for cluster settings or <code>SourceCredential</code> for a cluster source. Both have a name in the system root. Renaming one cannot change how it can be used.</p>
+
+<p>The platform manages <code>WorkloadCaCertificate</code>, <code>WorkloadCaKey</code> and <code>IngressCertificate</code> secrets. They have no placement. A user cannot set, reveal, rename or delete them. Only an ingress certificate has a hostname and uses the ingress scope. Every other system secret uses the leader scope, whose key the leader and its standbys hold by appointment. An issued ACME attempt pins the certificate version that the nodes publishing its hostname receive.</p>
 
 <h3 id="space-move">Move to another space</h3>
 

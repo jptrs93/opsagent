@@ -1,7 +1,6 @@
 Encoding, for a client of your own
 
-/agent/opendeploy.py implements everything on this page in about 700
-lines. Read this page to write a client in another language, or to check
+/agent/opendeploy.py implements the encoding described here. Read this page to write a client in another language, or to check
 one. The fields look like protobuf and differ from it in lists, maps,
 omission and strictness, so a protobuf library does not read them.
 
@@ -92,13 +91,24 @@ Check your encoder
 
 Hex of whole packets, with dummy values.
 
-    RequestAgentSession, exchange 1, link ai_1.test
-    00 00 00 12 01 98 80 04 0d 0a 0b 0a 09 61 69 5f 31 2e 74 65 73 74
+    RequestAgentSession, exchange 1. Invite 3, key ID 5, cluster ID 08 repeated
+    32 times, invitation seed 00 through 1f, agent seed 03 repeated
+    32 times, author_time 1700000000000 and nonce 01 through 08.
+    00 00 00 82 01 98 80 04 7d 0a 7b 0a 37 08 03 12
+    20 ed 49 28 c6 28 d1 c2 c6 ea e9 03 38 90 59 95
+    61 29 59 27 3a 5c 63 f9 36 36 c1 46 14 ac 87 37
+    d1 18 80 a0 ab fe f9 62 22 08 01 02 03 04 05 06
+    07 08 28 05 12 40 1a ef ef 90 d9 f6 dd 76 47 5f
+    06 05 3e 1f 69 a3 c7 cc 76 7b a0 53 ff e6 a6 c7
+    1e bb 93 5e af e1 2b 68 bb 1c 40 d4 82 fe c6 e3
+    fa db 89 ec 05 d6 5b 16 b3 df 78 27 61 1b 47 01
+    c5 cd e6 2a eb 0f
 
     its Result: pickup_secret aa bb, approval_code ABCD1234, status Pending,
-    expires_at 1700000000000 (one packet on two lines)
-    00 00 00 1e 01 98 80 04 19 12 17 0a 02 aa bb 12 08
+    expires_at 1700000000000, credential.secret cc dd
+    00 00 00 24 01 98 80 04 1f 12 1d 0a 02 aa bb 12 08
     41 42 43 44 31 32 33 34 18 01 20 80 a0 ab fe f9 62
+    2a 04 0a 02 cc dd
 
     CollectAgentSession, exchange 3, pickup_secret aa bb
     00 00 00 0b 03 99 80 04 06 0a 04 0a 02 aa bb

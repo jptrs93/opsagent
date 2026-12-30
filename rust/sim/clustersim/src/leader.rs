@@ -1,15 +1,16 @@
 use std::collections::HashMap;
 
 use datamodel::block::{
-    Block, BlockSeal, EventHeader, Mutation, MutationBody, MutationHeader, MutationKind,
-    StreamBlock, StreamHead, WriteEvent,
+    Block, BlockSeal, EventHeader, EventHeaderSession, Mutation, MutationBody, MutationHeader,
+    MutationKind, StreamHead, WriteEvent,
 };
 use datamodel::entities::core::{NonEmptyBytes, PositiveU64};
+use datamodel::operation_id::client;
 
-use crate::blocklog::{CORE_FIELD, REPORTED_FIELD, stream_hash};
+use crate::blocklog::{CORE_TAG, REPORTED_TAG, history_hash};
 use crate::config;
 use crate::rng::Rng;
-use crate::types::{EntityType, Stream, Write};
+use crate::types::{EntityType, Write};
 
 #[derive(Debug, Clone, Copy)]
 struct Held {
@@ -20,9 +21,7 @@ struct Held {
 #[derive(Debug)]
 struct Open {
     opened_at: i64,
-    events: u32,
-    core: Vec<WriteEvent>,
-    reported: Vec<WriteEvent>,
+    writes: Vec<WriteEvent>,
 }
 
 #[derive(Debug)]
@@ -31,6 +30,7 @@ pub(crate) struct Leader {
     rng: Rng,
     held: HashMap<(EntityType, u64), Held>,
     block_seq: u64,
+    write_seq: u64,
     core: StreamHead,
     reported: StreamHead,
     open: Option<Open>,
@@ -39,7 +39,6 @@ pub(crate) struct Leader {
 
 fn empty_head() -> StreamHead {
     StreamHead {
-        write_seq: 0,
         hash: [0; 32],
         state_root: [0; 32],
     }
@@ -52,6 +51,7 @@ impl Leader {
             rng: Rng::new(seed, "leader"),
             held: HashMap::new(),
             block_seq: 0,
+            write_seq: 0,
             core: empty_head(),
             reported: empty_head(),
             open: None,
@@ -77,22 +77,17 @@ impl Leader {
     pub(crate) fn submit(&mut self, now: i64, write: Write) {
         assert!(!write.changes.is_empty(), "a write changes an entity");
         self.advance(now);
-        let stream = write.changes[0].entity_type.stream();
-        assert!(
-            write
-                .changes
-                .iter()
-                .all(|change| change.entity_type.stream() == stream),
-            "a write is in one stream"
-        );
-        let mutations = write
+        let mutations: Vec<_> = write
             .changes
             .into_iter()
             .map(|change| {
                 let key = (change.entity_type, change.id);
                 let version = match change.kind {
                     MutationKind::Create => {
-                        assert!(!self.held.contains_key(&key), "a new entity: {key:?}");
+                        assert!(
+                            !self.held.contains_key(&key),
+                            "entity already created: {key:?}"
+                        );
                         self.held.insert(
                             key,
                             Held {
@@ -126,31 +121,36 @@ impl Leader {
             })
             .collect();
         let skew = self.rng.below(u64::from(self.config.clock_skew_ms) + 1) as i64;
-        let signature = (self.config.event_signature_bytes > 0)
-            .then(|| NonEmptyBytes(self.rng.bytes(self.config.event_signature_bytes as usize)));
-        let event = WriteEvent {
-            header: EventHeader {
-                author_kind: write.author_kind,
-                author: write.author,
-                session: write.session,
-                author_time: now - skew,
-                operation_id: write.operation_id,
-            },
-            mutations,
-            signature,
+        let mut header = EventHeader {
+            author_kind: write.author_kind,
+            author: write.author,
+            session: write
+                .session
+                .filter(|s| matches!(s, EventHeaderSession::InstanceSessionId(_))),
+            author_time: now - skew,
+            nonce: None,
+            operation_id: write.operation_id,
         };
         let open = self.open.get_or_insert_with(|| Open {
             opened_at: now,
-            events: 0,
-            core: Vec::new(),
-            reported: Vec::new(),
+            writes: Vec::new(),
         });
-        match stream {
-            Stream::Core => open.core.push(event),
-            Stream::Reported => open.reported.push(event),
+        if header.requires_nonce() {
+            let sequence = self.write_seq + open.writes.len() as u64 + 1;
+            header.nonce = Some(sequence.to_be_bytes());
         }
-        open.events += 1;
-        if open.events >= self.config.max_events_per_block {
+        let unsigned = matches!(
+            header.operation_id,
+            client::REVOKE_SESSION | client::REVOKE_AGENT_SESSION
+        );
+        let signature = (self.config.event_signature_bytes > 0 && !unsigned)
+            .then(|| NonEmptyBytes(self.rng.bytes(self.config.event_signature_bytes as usize)));
+        open.writes.push(WriteEvent {
+            header,
+            mutations,
+            signature,
+        });
+        if open.writes.len() >= self.config.max_events_per_block as usize {
             self.close(now);
         }
     }
@@ -166,24 +166,28 @@ impl Leader {
         let open = self.open.take().expect("an open block");
         self.block_seq += 1;
         let block_seq = self.block_seq;
-        let stream = |head: &mut StreamHead, field: u32, events: Vec<WriteEvent>| {
-            if events.is_empty() {
-                return None;
-            }
-            head.write_seq += events.len() as u64;
-            head.hash = stream_hash(&head.hash, field, block_seq, time, &events);
-            Some(StreamBlock { events })
-        };
-        let core = stream(&mut self.core, CORE_FIELD, open.core);
-        let reported = stream(&mut self.reported, REPORTED_FIELD, open.reported);
+        self.write_seq += open.writes.len() as u64;
+        for (field, head) in [
+            (CORE_TAG, &mut self.core),
+            (REPORTED_TAG, &mut self.reported),
+        ] {
+            head.hash = history_hash(
+                &head.hash,
+                field,
+                block_seq,
+                time,
+                self.write_seq,
+                &open.writes,
+            );
+        }
         let signature = NonEmptyBytes(self.rng.bytes(self.config.seal_signature_bytes as usize));
         self.closed.push(Block {
             block_seq: PositiveU64(block_seq),
             epoch: self.config.epoch,
-            core,
-            reported,
+            writes: open.writes,
             time,
             seal: BlockSeal {
+                write_seq: self.write_seq,
                 core: self.core.clone(),
                 reported: self.reported.clone(),
                 signature: signature.0,
@@ -227,24 +231,17 @@ mod tests {
         assert_eq!(leader.closed.len(), 1);
         let first = leader.closed[0].clone();
         assert_eq!((first.block_seq.0, first.time), (1, 105));
-        assert_eq!(first.core.as_ref().expect("core").events.len(), 1);
-        assert_eq!(first.reported.as_ref().expect("reported").events.len(), 1);
-        assert_eq!(
-            (first.seal.core.write_seq, first.seal.reported.write_seq),
-            (1, 1)
-        );
+        assert_eq!(first.writes.len(), 2);
+        assert_eq!(first.seal.write_seq, 2);
         leader.submit(105, write(EntityType::Space, 2, MutationKind::Create));
         leader.submit(106, write(EntityType::Space, 2, MutationKind::Delete));
         assert_eq!(leader.closed.len(), 2);
         let second = &leader.closed[1];
         assert_eq!((second.block_seq.0, second.time), (2, 106));
-        assert_eq!(second.reported, None);
+        assert_eq!(second.seal.write_seq, 5);
         assert_eq!(second.seal.reported, first.seal.reported);
         let versions: Vec<u32> = second
-            .core
-            .as_ref()
-            .expect("core")
-            .events
+            .writes
             .iter()
             .map(|event| event.mutations[0].header.version)
             .collect();
@@ -265,12 +262,18 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "a write is in one stream")]
-    fn a_write_over_both_streams_is_a_bug() {
+    fn a_mixed_write_advances_both_histories_once() {
         let mut leader = leader();
         let write = Write::by(AuthorKind::Node, 1)
             .change(EntityType::Space, MutationKind::Create, 1, Vec::new())
             .change(EntityType::LogChunk, MutationKind::Create, 1, Vec::new());
         leader.submit(1, write);
+        leader.finish();
+        let block = &leader.closed[0];
+        assert_eq!(block.seal.write_seq, 1);
+        assert_eq!(block.writes.len(), 1);
+        assert_ne!(block.seal.core.hash, [0; 32]);
+        assert_ne!(block.seal.reported.hash, [0; 32]);
+        crate::check::Checker::new().block(block, 0).unwrap();
     }
 }

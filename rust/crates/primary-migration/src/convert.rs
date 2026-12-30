@@ -6,6 +6,7 @@ use crate::{
     arrange::{self, Item, Seen, Write},
     deployment::{Pins, Publication},
     history::{DEPLOYMENT, History, NODE, USER},
+    legacy::NOT_WRITTEN,
     schema::core_entity::Value,
     source::{self, Kind, Source},
 };
@@ -14,7 +15,7 @@ use datamodel::{
         AuthorKind, Block, EventHeader, EventHeaderSession, Mutation, MutationBody, MutationHeader,
         MutationKind, WriteEvent,
     },
-    entities::core::{ControlRecord, LogicalAssetContent},
+    entities::core::{ControlWrite, LogicalAssetContent},
     operation_id::{client, cluster, system},
     operations::{Entity, EntityType},
 };
@@ -27,7 +28,6 @@ use std::{
 #[derive(Debug, Clone)]
 pub struct Founding {
     pub nonce: [u8; 32],
-    pub root_commitment: [u8; 32],
     pub root_signing_public_key: [u8; 32],
     pub node_signing_public_keys: BTreeMap<u64, [u8; 32]>,
 }
@@ -39,6 +39,7 @@ pub struct Report {
     pub primary_node: u64,
     pub source_blocks: i64,
     pub blocks: u64,
+    pub writes: u64,
     pub mutations: u64,
     /// Mutations of entities the new history leaves out.
     pub dropped: u64,
@@ -55,7 +56,7 @@ pub struct Report {
     pub archived: u64,
     /// Policies that named all spaces but some, which now name spaces.
     pub expanded_policies: u64,
-    /// Pins of a repeated version of an asset, kept as stated.
+    /// Pins of compacted assets resolved to the one surviving content.
     pub repeated_asset_pins: u64,
     /// References of a deployment to an entity the new history leaves out.
     pub stripped_references: u64,
@@ -64,6 +65,8 @@ pub struct Report {
     /// of the profile at the cut.
     pub repinned_nodes: u64,
     pub user_keys: u64,
+    pub password_hashes: u64,
+    pub users_without_login_key: Vec<u64>,
     /// Passkeys a user version stated more than once.
     pub repeated_credentials: u64,
     pub revoked_keys: u64,
@@ -106,7 +109,7 @@ const OPERATIONS: [u32; 19] = [
     cluster::ACME_ATTEMPT_CERTIFICATE,
     client::ENROLLMENT_REQUEST,
     client::SECRET_VALUE,
-    client::SECRET_PLACEMENT,
+    client::ENTITY_WRITES, // The former secret placement operation.
     client::SECRET_MOVE,
     client::VIEWED_UPDATES,
     client::USER_APPROVAL,
@@ -129,25 +132,10 @@ const USER_SESSION: u32 = 19;
 
 pub(crate) struct Converter<'a> {
     pub(crate) founding: &'a Founding,
-    /// The keys of the new history. With none the secrets keep the seal of
-    /// the Go primary, which no Rust primary opens.
-    pub(crate) keys: Option<&'a crate::Keys>,
-    /// The key of each space, and under 0 of no space.
-    pub(crate) custody: HashMap<u64, datamodel::protocols::CustodyKeyContext>,
-    /// The events that establish a minted key, which the block after its
-    /// reservation holds.
-    acquired: Vec<WriteEvent>,
-    /// The events of the key of each space a block creates. The key is
-    /// minted before the block is converted, because a secret of the space
-    /// can stand in the same block.
-    minted: HashMap<u64, (WriteEvent, Vec<WriteEvent>)>,
-    /// The last seal of each secret in the source, and the seal that took
-    /// its place.
-    pub(crate) resealed: HashMap<u64, (Vec<u8>, datamodel::entities::core::SecretSealed)>,
     pub(crate) primary: u64,
     pub(crate) history: History,
     pub(crate) report: Report,
-    genesis: ControlRecord,
+    genesis: ControlWrite,
     /// The first version of the primary node, which founds the history.
     leader: Option<crate::schema::Node>,
     /// The asset content of each storage key.
@@ -165,6 +153,7 @@ pub(crate) struct Converter<'a> {
     time: i64,
     /// The spaces the history keeps, in order.
     pub(crate) spaces: Vec<u64>,
+    pub(crate) sources: Vec<datamodel::entities::core::Source>,
     pub(crate) pins: HashMap<crate::history::Key, Pins>,
     /// The references stripped at the last check of a deployment, and the
     /// entity the last of them named.
@@ -179,9 +168,13 @@ pub(crate) struct Converter<'a> {
     /// each user holds.
     pub(crate) credentials: HashMap<Vec<u8>, datamodel::entities::core::UserKey>,
     pub(crate) active: HashMap<u64, Vec<Vec<u8>>>,
+    /// Carried from activation through the revocation version.
+    pub(crate) user_lifetimes: HashMap<u64, i64>,
+    pub(crate) agent_lifetimes: HashMap<u64, i64>,
     /// What the last version of an entity stated that decides the operation
     /// of the next, the last payload of each entity no version of which is
     /// named, and how far the versions of an entity moved from the source.
+    companions: crate::companions::Companions,
     seen: HashMap<(u32, u64), Seen>,
     last: HashMap<(u32, u64), Vec<u8>>,
     shift: HashMap<(u32, u64), i32>,
@@ -211,21 +204,16 @@ pub fn convert(
     let cut = source.last_block()?;
     let primary = source.primary_node()?;
     let genesis = crate::founding::genesis(founding, primary)?;
-    let tenant = genesis.statement.digest();
+    let tenant = control::genesis(&genesis.changes, &[])?.cluster_id;
+    if keys.is_some() {
+        return Err(NOT_WRITTEN.into());
+    }
     {
         use std::os::unix::fs::DirBuilderExt;
         std::fs::DirBuilder::new().mode(0o700).create(out)?;
     }
-    if let Some(keys) = keys {
-        keys.attach(out)?;
-    }
     let mut c = Converter {
         founding,
-        keys,
-        custody: HashMap::new(),
-        acquired: vec![],
-        minted: HashMap::new(),
-        resealed: HashMap::new(),
         primary,
         history: History::default(),
         report: Report {
@@ -244,6 +232,7 @@ pub fn convert(
         nodes: BTreeMap::new(),
         time: 0,
         spaces: vec![],
+        sources: vec![],
         pins: HashMap::new(),
         stripped: 0,
         last_stripped: (0, 0),
@@ -252,6 +241,9 @@ pub fn convert(
         wanted: BTreeMap::new(),
         credentials: HashMap::new(),
         active: HashMap::new(),
+        user_lifetimes: HashMap::new(),
+        agent_lifetimes: HashMap::new(),
+        companions: Default::default(),
         seen: HashMap::new(),
         last: HashMap::new(),
         shift: HashMap::new(),
@@ -273,17 +265,27 @@ pub fn convert(
     let mut closing = c.close_settings(c.time)?;
     closing.extend(c.repin());
     if !closing.is_empty() {
-        c.write(c.time, &closing, &[])?;
+        c.write(c.time, &mut closing)?;
     }
     c.flush()?;
     c.engine.sync()?;
     c.report.shared = c.shared();
+    // Only a live passkey can carry over from the Go user record.
+    for (&(ty, id), seen) in &c.seen {
+        if ty == EntityType::User as u32
+            && seen.status != crate::schema::UserStatus::Rejected as i32
+            && c.active.get(&id).is_none_or(Vec::is_empty)
+        {
+            c.report.users_without_login_key.push(id);
+        }
+    }
+    c.report.users_without_login_key.sort_unstable();
     for (tag, next) in source.next_ids()? {
         // The keys of the Go primary have no place in the new history.
         if tag == SECRET_KEYSLOT || tag == ROOT_KEY {
             continue;
         }
-        let entity_type = if tag >= 15 { tag - 1 } else { tag };
+        let entity_type = destination(tag, 1);
         let here = c.report.highest.get(&entity_type).map_or(1, |id| id + 1);
         if here < next {
             c.report.reused_ids.push((entity_type, here, next));
@@ -291,6 +293,17 @@ pub fn convert(
     }
     c.engine.close()?;
     Ok(c.report)
+}
+
+fn destination(tag: u32, id: u64) -> u32 {
+    match tag {
+        12 if id == 2 => EntityType::SpaceGrantTemplate as u32,
+        12 => EntityType::ClusterGrantTemplate as u32,
+        13 => EntityType::ClusterGrant as u32,
+        22 => EntityType::DomainAllocation as u32,
+        15.. => tag - 1,
+        _ => tag,
+    }
 }
 
 impl Converter<'_> {
@@ -322,10 +335,7 @@ impl Converter<'_> {
         let (mut core, mut reported) = (vec![], vec![]);
         let import = self.report.blocks == 0;
         let mut imported = vec![];
-        if import && self.keys.is_some() {
-            self.found(block.time)?;
-            core.append(&mut self.acquired);
-        } else if import {
+        if import {
             let leader = self
                 .leader
                 .take()
@@ -335,10 +345,11 @@ impl Converter<'_> {
             self.nodes.insert(self.primary, (1, leader.clone()));
             core.push(WriteEvent {
                 header: EventHeader {
-                    author_kind: AuthorKind::RootKey,
+                    author_kind: AuthorKind::Root,
                     author: 0,
                     session: None,
                     author_time: block.time,
+                    nonce: None,
                     operation_id: system::APPLY_CONTROL,
                 },
                 mutations: vec![
@@ -349,19 +360,7 @@ impl Converter<'_> {
             });
         }
         let time = block.time;
-        if self.keys.is_some() {
-            for m in block.core.iter().flat_map(|e| &e.mutations) {
-                let id = m.entity_id;
-                if m.entity_type == SPACE
-                    && m.kind == Kind::Create
-                    && id != 0
-                    && !self.history.dropped((SPACE, id))
-                {
-                    let minted = self.mint(id, time)?;
-                    self.minted.insert(id, minted);
-                }
-            }
-        }
+        let accepted_at = time.max(self.time);
         for event in block.core.into_iter().chain(block.reported) {
             let mut header = header(&event)?;
             // A move makes an entity from one it deletes. The history leaves
@@ -392,7 +391,7 @@ impl Converter<'_> {
             let (mut opened, mut own, mut attached) = (vec![], vec![], vec![]);
             let mut stated: Vec<Mutation> = vec![];
             let mut passkey = false;
-            for m in event.mutations {
+            for mut m in event.mutations {
                 let (t, id, version) = (m.entity_type, m.entity_id, m.version);
                 if (t == NODE && id == self.primary && version == 1) || (t == SPACE && id == 0) {
                     continue;
@@ -411,7 +410,8 @@ impl Converter<'_> {
                     continue;
                 }
                 // Format 8 reserved tag 14.
-                let entity_type = if t >= 15 { t - 1 } else { t };
+                let entity_type = destination(t, id);
+                let id = if t == 12 && id == 2 { 1 } else { id };
                 let key = (entity_type, id);
                 let now = Seen::of(m.value.as_ref());
                 let mut kind = match m.kind {
@@ -430,10 +430,12 @@ impl Converter<'_> {
                     };
                     routes = self.ingress(id, stored)?;
                 }
-                let passkeys = match &m.value {
-                    Some(Value::User(u)) => {
-                        u.authentication.clone().unwrap_or_default().credentials
-                    }
+                let passkeys = match &mut m.value {
+                    Some(Value::User(u)) => u
+                        .authentication
+                        .as_mut()
+                        .map(|a| std::mem::take(&mut a.credentials))
+                        .unwrap_or_default(),
                     _ => vec![],
                 };
                 if t == USER_SESSION || t == AGENT_SESSION {
@@ -459,7 +461,7 @@ impl Converter<'_> {
                     _ => None,
                 };
                 if let Some(opening) = opening {
-                    let (entity, _) = self.entity(id, version, opening)?;
+                    let (entity, _) = self.entity(id, version, opening, accepted_at)?;
                     let item = Item {
                         header: write.header(entity_type, id, kind, None, &now),
                         plain: plain.header(entity_type, id, kind, None, &now),
@@ -476,6 +478,16 @@ impl Converter<'_> {
                     *self.shift.entry(key).or_default() += 1;
                     kind = MutationKind::Update;
                 }
+                let companion = self.companions.change(
+                    key,
+                    m.value.as_ref(),
+                    self.setting_secrets.system.contains(&id),
+                )?;
+                let unchanged_content = kind == MutationKind::Update
+                    && self
+                        .pins
+                        .get(&(t, id))
+                        .is_some_and(|pins| pins.versions.binary_search(&version).is_err());
                 let mut content = None;
                 let payload = match m.value {
                     None => {
@@ -489,7 +501,7 @@ impl Converter<'_> {
                             self.setting_secrets.author = Some(header.clone());
                         }
                         let (entity, added) = self
-                            .entity(id, version, value)
+                            .entity(id, version, value, accepted_at)
                             .and_then(|converted| {
                                 if t == DEPLOYMENT {
                                     self.strict(id, version)?;
@@ -497,6 +509,34 @@ impl Converter<'_> {
                                 Ok(converted)
                             })
                             .map_err(|e| format!("type {t} id {id} v{version}: {e}"))?;
+                        if let Entity::Deployment(d) = &entity {
+                            let datamodel::partitions::unredacted::DeploymentSpec::ContainerSpec(
+                                spec,
+                            ) = &d.unredacted.spec;
+                            let definition =
+                                self.sources[(spec.source_ref.source_id - 1) as usize].clone();
+                            let of = EntityType::Source as u32;
+                            own.push(Item {
+                                header: write.header(
+                                    of,
+                                    definition.id,
+                                    MutationKind::Create,
+                                    None,
+                                    &now,
+                                ),
+                                plain: plain.header(
+                                    of,
+                                    definition.id,
+                                    MutationKind::Create,
+                                    None,
+                                    &now,
+                                ),
+                                mutation: create(definition.into()),
+                                first: false,
+                                joined: false,
+                                pin: None,
+                            });
+                        }
                         content = added;
                         Some(entity.encoded())
                     }
@@ -506,17 +546,18 @@ impl Converter<'_> {
                 let unpinned = [
                     EntityType::User as u32,
                     EntityType::Node as u32,
-                    EntityType::AuthzGrant as u32,
-                    EntityType::AuthzGrantTemplate as u32,
+                    EntityType::ClusterGrant as u32,
+                    EntityType::ClusterGrantTemplate as u32,
                 ]
                 .contains(&entity_type);
-                let unchanged = unpinned
-                    && kind == MutationKind::Update
-                    && payload.is_some()
-                    && self.last.get(&key) == payload.as_ref();
+                let unchanged = unchanged_content
+                    || (unpinned
+                        && kind == MutationKind::Update
+                        && payload.is_some()
+                        && self.last.get(&key) == payload.as_ref());
                 if unchanged {
                     *self.shift.entry(key).or_default() -= 1;
-                    self.report.unchanged += 1;
+                    self.report.unchanged += u64::from(companion.is_none());
                 } else if unpinned && let Some(p) = &payload {
                     self.last.insert(key, p.clone());
                 }
@@ -582,6 +623,7 @@ impl Converter<'_> {
                     self.seen.insert(key, now.clone());
                 }
                 if entity_type == EntityType::Secret as u32
+                    && !unchanged
                     && kind == MutationKind::Update
                     && item_plain.operation_id == client::SECRET_VALUE
                 {
@@ -589,6 +631,26 @@ impl Converter<'_> {
                     plain.secret_value = true;
                 }
                 let accepted = item_header.operation_id == client::ACCEPT_INVITE;
+                let mut companion = companion.map(|mutation| {
+                    let mut header = item_header.clone();
+                    let mut plain = item_plain.clone();
+                    let rename = mutation.header.kind == MutationKind::Update;
+                    if rename {
+                        header.operation_id = client::ENTITY_WRITES;
+                        plain.operation_id = client::ENTITY_WRITES;
+                    }
+                    Item {
+                        header,
+                        plain,
+                        mutation,
+                        first: false,
+                        joined: !rename,
+                        pin: None,
+                    }
+                });
+                if kind == MutationKind::Delete {
+                    own.extend(companion.take());
+                }
                 if !unchanged {
                     own.push(Item {
                         joined: !own.is_empty()
@@ -601,8 +663,9 @@ impl Converter<'_> {
                         pin: now.pin,
                     });
                 }
+                own.extend(companion);
                 if t == USER {
-                    for change in self.passkeys(id, &passkeys, time)? {
+                    for change in self.passkeys(id, &passkeys)? {
                         let of = EntityType::UserKey as u32;
                         own.push(Item {
                             header: if accepted && change.header.kind == MutationKind::Create {
@@ -655,147 +718,14 @@ impl Converter<'_> {
             }
         }
         core.extend(arrange::events(arrange::import(imported)));
-        if self.keys.is_some() {
-            core = self.keyed(core);
-        }
         if core.is_empty() && reported.is_empty() {
             return Ok(());
         }
-        self.write(time, &core, &reported)
-    }
-
-    fn system(&self, operation_id: u32, at: i64, mutations: Vec<Mutation>) -> WriteEvent {
-        WriteEvent {
-            header: EventHeader {
-                author_kind: AuthorKind::Node,
-                author: self.primary,
-                session: None,
-                author_time: at,
-                operation_id,
-            },
-            mutations,
-            signature: None,
-        }
-    }
-
-    /// The first block of a history with keys: the control record, the root
-    /// key with the slots that open the master, the assignment of the leader
-    /// and the reservation of the key of no space.
-    fn found(&mut self, at: i64) -> Result<()> {
-        let keys = self.keys.unwrap();
-        let leader = self
-            .leader
-            .take()
-            .ok_or_else(|| format!("the history has no primary node {}", self.primary))?;
-        let mut leader = self.node(self.primary, &leader)?;
-        leader.status = datamodel::entities::core::NodeLifecycleStatus::MemberActive;
-        self.nodes.insert(self.primary, (1, leader.clone()));
-        let root = |operation_id, mutations| WriteEvent {
-            header: EventHeader {
-                author_kind: AuthorKind::RootKey,
-                author: 0,
-                session: None,
-                author_time: at,
-                operation_id,
-            },
-            mutations,
-            signature: None,
-        };
-        let assignment = datamodel::entities::core::CustodyAssignment {
-            id: crate::keys::ASSIGNMENT,
-            holder: datamodel::entities::core::CustodyAssignmentHolder::NodeId(self.primary),
-            spaces: datamodel::entities::core::CustodyAssignmentSpaces::AllSpaces(
-                datamodel::entities::core::AllSpaces {},
-            ),
-            system: true,
-        };
-        let (mut pending, acquired) = self.mint(0, at)?;
-        pending.mutations.insert(0, create(assignment.into()));
-        let slots = keys.machine_slots(self.report.tenant, self.primary)?;
-        let core = [
-            root(
-                system::APPLY_CONTROL,
-                vec![
-                    create(self.genesis.clone().into()),
-                    create(datamodel::entities::core::Node::from(leader).into()),
-                ],
-            ),
-            root(
-                system::BOOTSTRAP_ACCESS,
-                keys.access().into_iter().map(create).collect(),
-            ),
-            pending,
-            self.system(
-                system::PREPARE_CUSTODY,
-                at,
-                slots.into_iter().map(create).collect(),
-            ),
-        ];
-        self.acquired = acquired;
-        self.write(at, &core, &[])
-    }
-
-    /// The reservation of the key of a space, or under 0 of no space, and
-    /// the events that establish it.
-    fn mint(&mut self, space: u64, at: i64) -> Result<(WriteEvent, Vec<WriteEvent>)> {
-        let id = self.custody.len() as u64 + 1;
-        let minted = self.keys.unwrap().mint(
-            self.report.tenant,
-            self.primary,
-            id,
-            (space != 0).then_some(space),
-            at,
-        )?;
-        let mut established = create(minted.context.key.clone().into());
-        established.header.kind = MutationKind::Update;
-        established.header.version = 2;
-        self.custody.insert(space, minted.context);
-        let mut contribution = self.system(
-            cluster::ACQUIRE_CUSTODY,
-            at,
-            vec![create(minted.contribution.into())],
-        );
-        contribution.signature = minted.signature;
-        Ok((
-            self.system(
-                system::PREPARE_CUSTODY,
-                at,
-                vec![create(minted.pending.into())],
-            ),
-            vec![
-                contribution,
-                self.system(
-                    system::ACQUIRE_CUSTODY,
-                    at,
-                    vec![established, create(minted.recovery.into())],
-                ),
-            ],
-        ))
-    }
-
-    /// The events of a block with the key of each space it creates, after
-    /// the event that creates the space.
-    fn keyed(&mut self, events: Vec<WriteEvent>) -> Vec<WriteEvent> {
-        let mut out = Vec::with_capacity(events.len());
-        for event in events {
-            let spaces: Vec<u64> = event
-                .mutations
-                .iter()
-                .filter(|m| {
-                    m.header.entity_type == EntityType::Space as u32
-                        && m.header.kind == MutationKind::Create
-                })
-                .map(|m| m.header.entity_id)
-                .collect();
-            out.push(event);
-            for space in spaces {
-                let (pending, acquired) = self.minted.remove(&space).unwrap();
-                out.push(pending);
-                out.extend(acquired);
-            }
-        }
-        assert!(self.minted.is_empty());
-        out
+        // These are newly constructed operations. The source tables
+        // supply no global order or unique proposal identity. Keep each
+        // generated operation and place reports after the core writes.
+        core.extend(reported);
+        self.write(time, &mut core)
     }
 
     /// A node of the Go primary follows its profile, and a node of the new
@@ -829,6 +759,7 @@ impl Converter<'_> {
                 author: self.primary,
                 session: None,
                 author_time: self.time,
+                nonce: None,
                 operation_id: client::ENTITY_WRITES,
             },
             mutations,
@@ -836,17 +767,30 @@ impl Converter<'_> {
         })
     }
 
-    fn write(&mut self, time: i64, core: &[WriteEvent], reported: &[WriteEvent]) -> Result<()> {
+    fn write(&mut self, time: i64, writes: &mut [WriteEvent]) -> Result<()> {
+        // Legacy timestamps can run backwards. Preserve event order and
+        // use the earliest admissible block time when importing them.
+        let time = time.max(self.time);
         self.time = time;
-        for event in core.iter().chain(reported) {
+        for event in writes.iter_mut() {
+            self.report.writes += 1;
             self.report.mutations += event.mutations.len() as u64;
+            // Use the global write number for a reproducible nonce.
+            // Locally minted contributions already have a signed nonce.
+            let h = &mut event.header;
+            if h.requires_nonce() && h.nonce.is_none() {
+                h.nonce = Some(self.report.writes.to_be_bytes());
+                if !(0..=300_000).contains(&time.saturating_sub(h.author_time)) {
+                    h.author_time = time;
+                }
+            }
             self.report.unspecified += u64::from(event.header.operation_id == 0);
             for m in &event.mutations {
                 let highest = self.report.highest.entry(m.header.entity_type).or_default();
                 *highest = (*highest).max(m.header.entity_id);
             }
         }
-        let block: Block = self.engine.restate(1, time, core, reported)?;
+        let block: Block = self.engine.restate(1, time, writes)?;
         self.report.blocks += 1;
         self.unwritten
             .push(engine::record(self.report.tenant, &block)?);
@@ -874,11 +818,11 @@ fn header(event: &source::Event) -> Result<EventHeader> {
         author_kind: match event.author_kind {
             1 => AuthorKind::User,
             2 => AuthorKind::Node,
-            3 => AuthorKind::RootKey,
+            3 => AuthorKind::Root,
             4 => AuthorKind::UserInvite,
             5 => AuthorKind::UserRecovery,
             6 => AuthorKind::NodeInvite,
-            7 => AuthorKind::ServiceAccount,
+            7 => AuthorKind::SpaceServiceAccount,
             8 => AuthorKind::AgentSessionInvite,
             kind => return Err(format!("unknown author kind {kind}").into()),
         },
@@ -889,6 +833,7 @@ fn header(event: &source::Event) -> Result<EventHeader> {
             source::Session::Instance(id) => EventHeaderSession::InstanceSessionId(id),
         }),
         author_time: event.author_time,
+        nonce: None,
         operation_id,
     })
 }

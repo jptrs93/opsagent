@@ -46,6 +46,30 @@ enum Node {
         cluster_addr: String,
         #[arg(long)]
         invite: Option<String>,
+        /// Follow the cluster as a standalone control principal with a pinned genesis.
+        #[arg(long, conflicts_with = "invite")]
+        principal: Option<u32>,
+        /// Bootstrap a standalone participant from a signed control export.
+        #[arg(long, requires = "principal")]
+        control: Option<PathBuf>,
+        /// Public wss://host/tunnel for control recovery, overriding the saved endpoint.
+        #[arg(long, value_parser = worker::parse_recovery_endpoint)]
+        recovery_endpoint: Option<String>,
+        /// Pin the cluster's genesis digest (64 hex digits) for enrolment.
+        #[arg(long)]
+        trusted_genesis: Option<String>,
+        /// Pin a control checkpoint as SEQ:HEX, the sequence number of a
+        /// decision and the 64 hex digits of its checkpoint digest. The
+        /// node then verifies control from the checkpoint in place of
+        /// genesis.
+        #[arg(long)]
+        trusted_checkpoint: Option<String>,
+        /// Require entity replay even if the cluster permits a supplied projection.
+        #[arg(long)]
+        verify_history: bool,
+        /// Save the local projection listener address for an appointed distributor.
+        #[arg(long)]
+        distributor_listen: Option<std::net::SocketAddr>,
         #[arg(long)]
         underlay_address: Option<IpAddr>,
         #[arg(long)]
@@ -181,17 +205,17 @@ WantedBy=multi-user.target
 }
 
 /// Moves what the migration of a Go primary made into the data directory of
-/// that primary. The master key makes the primary, so it moves last, and a
+/// that primary. The machine keys makes the primary, so it moves last, and a
 /// run that stopped part way is run again.
 fn adopt(migrated: &Path, data: &Path) -> Result<()> {
     ensure!(
-        !data.join("master.key").try_exists()?,
+        !data.join("node.keys").try_exists()?,
         "the data directory holds a primary already"
     );
     let mut names = fs::read_dir(migrated)?
         .map(|entry| entry.map(|entry| entry.file_name()))
         .collect::<std::io::Result<Vec<_>>>()?;
-    names.sort_by_key(|name| name == "master.key");
+    names.sort_by_key(|name| name == "node.keys");
     for name in names {
         fs::rename(migrated.join(&name), data.join(&name))
             .with_context(|| format!("moving {} into the data directory", name.display()))?;
@@ -242,20 +266,53 @@ pub(super) async fn install(cmd: Install) -> Result<()> {
             data,
             cluster_addr,
             invite,
+            principal,
+            control,
+            recovery_endpoint,
+            trusted_genesis,
+            trusted_checkpoint,
+            verify_history,
+            distributor_listen,
             underlay_address,
             web_ca,
             release_url,
             version,
         } => {
             let invite = invite.or_else(|| env::var("OPENDEPLOY_NODE_INVITE").ok());
+            let verify_history = verify_history || principal.is_some();
+            if principal.is_some() && invite.is_some() {
+                anyhow::bail!("a standalone participant does not use an invitation");
+            }
             // The worker of a Go node is the member already.
-            if invite.is_none() {
+            if invite.is_none() && principal.is_none() {
                 worker_migration::adopt_identity(&data).map_err(anyhow::Error::from_boxed)?;
             }
             ensure!(
-                invite.is_some() || data.join("member/node.id").is_file(),
+                principal.is_some() || invite.is_some() || data.join("member/node.id").is_file(),
                 "provide a node invite"
             );
+            worker::initialize_identity(&data).map_err(anyhow::Error::from_boxed)?;
+            worker::configure_trust(
+                &data,
+                invite.as_deref(),
+                trusted_genesis.as_deref(),
+                trusted_checkpoint.as_deref(),
+                verify_history,
+            )
+            .map_err(anyhow::Error::from_boxed)?;
+            if let Some(id) = principal {
+                worker::configure_principal(&data, id).map_err(anyhow::Error::from_boxed)?;
+            }
+            if let Some(address) = distributor_listen {
+                application::local::persist(
+                    &data.join("distributor-listen"),
+                    address.to_string().as_bytes(),
+                )?;
+            }
+            if let Some(file) = control {
+                let _lock = crate::supervisor::lock(&data)?;
+                crate::import_control(&data, &file)?;
+            }
             let url = match release_url {
                 Some(url) => url,
                 None => {
@@ -274,11 +331,11 @@ pub(super) async fn install(cmd: Install) -> Result<()> {
             let feed = Feed::Subscribe {
                 cluster: cluster_addr,
                 release_url: url,
+                recovery_endpoint,
                 underlay_address,
                 web_ca,
             };
             let prepared = feed.source().unwrap().prepare(base, &version, None).await?;
-            worker::initialize_identity(&data).map_err(anyhow::Error::from_boxed)?;
             if let Some(link) = invite {
                 let member = data.join("member");
                 persist(&member.join("invite"), link.as_bytes())?;

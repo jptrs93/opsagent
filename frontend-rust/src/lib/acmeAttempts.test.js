@@ -43,11 +43,11 @@ test("an open attempt states what it waits for", () => {
 
 test("a failed renewal keeps the certificate and states the reason and the next attempt", () => {
     const failed = retryAfter => ({id: 8, hostname: "app.test", attempt: 3, method: 1, initiator: 2, answeringNodes: [2], state: ACME_FAILED,
-        failure: {reason: "validation: 403", retryAfter: new Date(retryAfter)}});
+        failure: {reason: 11, retryAfter: new Date(retryAfter)}});
     const status = describe([issued(3, "app.test", new Date(2027, 0, 5).getTime()), failed(new Date(2026, 11, 1, 16, 30).getTime())]);
     assert.equal(status.tone, "attention");
-    assert.equal(status.text, "certificate valid until Jan 5, 2027 · attempt 3 (http-01) failed: validation: 403; next attempt Dec 1, 16:30");
-    assert.match(describe([failed(NOW - 1000)]).text, /^no certificate yet · attempt 3 \(http-01\) failed: validation: 403; next attempt due$/);
+    assert.equal(status.text, "certificate valid until Jan 5, 2027 · attempt 3 (http-01) failed: the CA could not validate: check that the hostname resolves to the publishing nodes and that port 80 or 443 is reachable; next attempt Dec 1, 16:30");
+    assert.match(describe([failed(NOW - 1000)]).text, /^no certificate yet · attempt 3 \(http-01\) failed: the CA could not validate: .+ is reachable; next attempt due$/);
 });
 
 test("the last issued attempt and the last attempt are chosen by id", () => {

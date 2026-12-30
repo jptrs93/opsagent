@@ -61,7 +61,7 @@ fn live_ids_are_scoped_and_stopping_allows_in_flight_messages() {
 }
 
 #[test]
-fn absent_credentials_and_metric_gaps_are_values() {
+fn empty_releases_and_metric_gaps_are_values() {
     let samples = MetricResultsRange {
         start: -1,
         step_ms: 100,
@@ -76,13 +76,12 @@ fn absent_credentials_and_metric_gaps_are_values() {
         took_ms: 2,
     };
     for f in [
-        frame(1, GithubCredentials::Result(None)),
         frame(
             1,
-            GithubCredentials::Result(Some(RepositoryCredential {
-                token: String::new(),
-                changed_at: 0,
-            })),
+            RuntimeInputs::Result(InputReleases {
+                secrets: vec![],
+                plain_values: vec![],
+            }),
         ),
         frame(
             2,

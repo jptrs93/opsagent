@@ -1,29 +1,36 @@
 import "entities/core"
 
-type RepositoryCredential {
-    token@1: string
-    changed_at@2: i64
-}
-
 type InputRequest {
     refs@1: RuntimeInputRefs
-    recipient@2: ReleaseRecipient
+    /// One independently signed request per secret, in refs order.
+    requests@2: []ReleaseRequest
 }
 
 type InputRelease {
     context@1: ReleaseContext
     /// A joined recipient already holds the customer key or share. Only
-    /// the primary contribution crosses the wire for a local threshold
-    /// release. Otherwise an assigned custodian serves the pinned epoch.
-    released@2: oneof {
-        type LocalInput {
-            parts@1: CustodialWriteParts
-            primary@2: ?EncryptedContribution
-            source@3: oneof { core.CustodyAssignment.id@1 | core.CustodianPair.id@2 }
-        }@1
-        ReleasedValue.CustodialRelease@2
-    }
+    /// the leader contribution crosses the wire for a local threshold
+    /// release. Otherwise an entitled custodian serves the pinned epoch.
+    released@2: oneof { LocalInput@1 | ReleasedValue.CustodialRelease@2 }
     certificate_chain@3: ?bytes
+}
+
+/// The parts of a value that the receiving node opens with its own key or
+/// share. Under TDH2a the leader contributes its side of the same pair.
+type LocalInput@C9 {
+    parts@1: CustodialWriteParts
+    leader@2: ?ReleaseContribution
+    source@3: CustodySource
+    laws value {
+        local_share@1 {
+            assert (parts.custody.suite == Tdh2a) == (leader is present)
+        }
+        same_pair@2 where leader is present {
+            assert leader?.role == Leader
+            assert source.holder is core.CustodianPair.id
+            assert leader?.source == source
+        }
+    }
 }
 
 type InputReleases {
@@ -52,19 +59,12 @@ type RuntimeInputValues {
     plain_values@2: []PlainValue
 }
 
-type RenewedCertificate {
-    certificate_pem@1: bytes
-    ca_pem@2: bytes
-    not_after@3: i64
-}
-
 protocol Cluster@2 {
-    /// Only an entitled node can obtain the repository credential. Absent if
-    /// none is configured.
-    operation GithubCredentials@1 {
+    /// Request one exact source credential using the secret release exchange.
+    operation SourceCredential@32 {
         messages {
-            Request@1: Empty
-            Result@2: ?RepositoryCredential
+            Request@1: ReleaseRequest
+            Result@2: InputRelease
             Refused@3: Failure
         }
 
@@ -75,8 +75,8 @@ protocol Cluster@2 {
         }
 
         laws access {
-            needs_token@1 {
-                prose "The author is a member node. An instance on the node that wants to run has a Nix source or an image of ghcr.io."
+            authorised_fetch@1 {
+                prose "A member node signs a SourceFetch request naming its own serving, standby or draining assignment. The pinned deployment identifies the source. The leader and contributors require current availability to that space and the exact current credential pin for that origin. Refuse anonymous sources, mismatches and unrelated system secrets. The worker uses the credential only for this origin."
             }
         }
     }
@@ -122,37 +122,15 @@ protocol Cluster@2 {
 
         laws access {
             pinned@1 {
-                prose "The author is a member node. Each requested version is pinned by the deployment version of an instance on the node that wants to run, or is the exact certificate secret for a hostname the node currently publishes. The current Ingress pins a custom certificate directly. For ACME the issued attempt pins the certificate."
-            }
-        }
-    }
-
-    /// Renew for the authenticated secondary's own key. Apply the same
-    /// membership and issuance rules as Client.EnrollmentStatus.
-    operation RenewCertificate@4 {
-        messages {
-            Request@1: Empty
-            Result@2: RenewedCertificate
-            Refused@3: Failure
-        }
-
-        transitions {
-            start on client.Request -> Processing
-            Processing on server.Result -> end
-            Processing on server.Refused -> end
-        }
-
-        laws access {
-            certificate@1 {
-                prose "The author is a member node."
+                prose "The author is a member node. Each release request states RuntimeInput. Refuse leader-scope secrets. Each requested version is pinned by the deployment version of an instance on the node that wants to run, or is the exact certificate secret for a hostname the node currently publishes. The current Ingress pins a custom certificate directly. For ACME the issued attempt pins the certificate."
             }
         }
     }
 }
 
 protocol Cluster@2 {
-    /// The latest system epoch must be established. Return Unavailable
-    /// while a custodian is minting it.
+    /// The latest epoch of the ingress scope must be established. Return
+    /// Unavailable while a custodian is minting it.
     operation IngressKey@25 {
         messages {
             Request@1: Empty
@@ -168,7 +146,7 @@ protocol Cluster@2 {
 
         laws access {
             member@1 {
-                prose "Only members request the public system key for ingress private keys."
+                prose "Only members request the public key of the ingress scope."
             }
         }
     }

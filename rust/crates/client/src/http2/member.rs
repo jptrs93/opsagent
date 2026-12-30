@@ -1,8 +1,5 @@
 use super::{Sender, handshake, open, status_error};
-use crate::{
-    ClusterClient, cluster::ReverseRequest, msg, payload::RenewedCertificate,
-    stream::TransportError,
-};
+use crate::{ClusterClient, cluster::ReverseRequest, msg, stream::TransportError};
 use bytes::Bytes;
 use datamodel::entities::core::AssetRef;
 use http_body_util::{BodyExt, Empty};
@@ -16,43 +13,60 @@ use tokio::{
 use tokio_rustls::{
     TlsConnector,
     rustls::{
-        ClientConfig, DigitallySignedStruct, Error as TlsError, RootCertStore, SignatureScheme,
-        client::{
-            WebPkiServerVerifier,
-            danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
-        },
+        ClientConfig, DigitallySignedStruct, Error as TlsError, SignatureScheme,
+        client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
         crypto::ring,
         pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime, pem::PemObject},
     },
 };
 
-/// The server name a worker sends selects its tenant on a shared listener.
-/// The certificate is always checked as the primary of the trusted
-/// authority, which also issues the certificate of every member.
-#[derive(Debug)]
-struct Primary(Arc<WebPkiServerVerifier>);
+fn fingerprint(leaf: &CertificateDer<'_>) -> Result<[u8; 32], TlsError> {
+    let invalid = || TlsError::InvalidCertificate(rustls::CertificateError::BadEncoding);
+    let (rest, certificate) =
+        x509_parser::parse_x509_certificate(leaf.as_ref()).map_err(|_| invalid())?;
+    if !rest.is_empty() {
+        return Err(invalid());
+    }
+    Ok(
+        ::ring::digest::digest(&::ring::digest::SHA256, certificate.public_key().raw)
+            .as_ref()
+            .try_into()
+            .unwrap(),
+    )
+}
 
-impl ServerCertVerifier for Primary {
+#[derive(Debug)]
+struct KnownParticipants {
+    pins: Vec<[u8; 32]>,
+    provider: Arc<rustls::crypto::CryptoProvider>,
+}
+
+impl ServerCertVerifier for KnownParticipants {
     fn verify_server_cert(
         &self,
-        end_entity: &CertificateDer<'_>,
-        intermediates: &[CertificateDer<'_>],
+        leaf: &CertificateDer<'_>,
+        chain: &[CertificateDer<'_>],
         _: &ServerName<'_>,
-        ocsp_response: &[u8],
-        now: UnixTime,
+        _: &[u8],
+        _: UnixTime,
     ) -> Result<ServerCertVerified, TlsError> {
-        let primary = ServerName::try_from("primary").unwrap();
-        self.0
-            .verify_server_cert(end_entity, intermediates, &primary, ocsp_response, now)
+        if !chain.is_empty() || !self.pins.contains(&fingerprint(leaf)?) {
+            return Err(TlsError::InvalidCertificate(
+                rustls::CertificateError::UnknownIssuer,
+            ));
+        }
+        Ok(ServerCertVerified::assertion())
     }
 
     fn verify_tls12_signature(
         &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
+        _: &[u8],
+        _: &CertificateDer<'_>,
+        _: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, TlsError> {
-        self.0.verify_tls12_signature(message, cert, dss)
+        Err(TlsError::General(
+            "member connections require TLS 1.3".into(),
+        ))
     }
 
     fn verify_tls13_signature(
@@ -61,46 +75,53 @@ impl ServerCertVerifier for Primary {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, TlsError> {
-        self.0.verify_tls13_signature(message, cert, dss)
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.0.supported_verify_schemes()
+        vec![SignatureScheme::ECDSA_NISTP256_SHA256]
     }
 }
 
-const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
+/// Pin one transport identity.
+pub fn pinned_identity(pin: [u8; 32], leaf: &[u8], key: &[u8]) -> io::Result<Arc<ClientConfig>> {
+    participant_identity(vec![pin], leaf, key)
+}
 
-/// Build the TLS configuration from the trusted cluster CA and the node's
-/// issued certificate and private key. All three inputs are PEM.
-pub fn identity(ca: &[u8], leaf: &[u8], key: &[u8]) -> io::Result<Arc<ClientConfig>> {
-    let mut roots = RootCertStore::empty();
-    roots
-        .add(CertificateDer::from_pem_slice(ca).map_err(io::Error::other)?)
-        .map_err(io::Error::other)?;
+/// Until control synchronises, the authenticated peer is only a candidate.
+pub fn participant_identity(
+    pins: Vec<[u8; 32]>,
+    leaf: &[u8],
+    key: &[u8],
+) -> io::Result<Arc<ClientConfig>> {
     #[expect(deprecated, reason = "ring is the provider this workspace links")]
     let provider = Arc::new(ring::default_provider());
-    let verifier = WebPkiServerVerifier::builder_with_provider(roots.into(), provider.clone())
-        .build()
-        .map_err(io::Error::other)?;
-    let mut tls = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
+    let mut tls = ClientConfig::builder_with_provider(provider.clone())
+        .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(io::Error::other)?
         .dangerous()
-        .with_custom_certificate_verifier(Arc::new(Primary(verifier)))
+        .with_custom_certificate_verifier(Arc::new(KnownParticipants { pins, provider }))
         .with_client_auth_cert(
             vec![CertificateDer::from_pem_slice(leaf).map_err(io::Error::other)?],
             PrivateKeyDer::from_pem_slice(key).map_err(io::Error::other)?,
         )
         .map_err(io::Error::other)?;
     tls.alpn_protocols = vec![b"h2".to_vec()];
+    tls.resumption = rustls::client::Resumption::disabled();
     Ok(Arc::new(tls))
 }
 
-/// A tunnel and an HTTP sender for separate transfers on the same TLS connection.
-#[derive(Clone, Debug)]
+const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[derive(Debug, Clone)]
 pub struct Member {
     pub client: ClusterClient,
+    pub peer: [u8; 32],
     sender: Sender,
     origin: String,
 }
@@ -109,7 +130,7 @@ async fn dial(
     address: impl ToSocketAddrs,
     name: &str,
     tls: Arc<ClientConfig>,
-) -> io::Result<(Sender, String)> {
+) -> io::Result<(Sender, String, [u8; 32])> {
     let server = ServerName::try_from(name.to_owned()).map_err(io::Error::other)?;
     let socket = TcpStream::connect(address).await?;
     let port = socket.peer_addr()?.port();
@@ -120,46 +141,17 @@ async fn dial(
             "cluster TLS did not negotiate h2",
         ));
     }
+    let leaf = stream
+        .get_ref()
+        .1
+        .peer_certificates()
+        .and_then(|c| c.first())
+        .ok_or(io::ErrorKind::InvalidData)?;
+    let peer = fingerprint(leaf).map_err(io::Error::other)?;
     let sender = handshake(stream).await.map_err(io::Error::other)?;
-    Ok((sender, format!("https://{name}:{port}")))
+    Ok((sender, format!("https://{name}:{port}"), peer))
 }
 
-/// Renew using the current certificate. The primary authenticates this
-/// request by its TLS leaf on a separate, single-purpose tunnel.
-pub async fn renew_certificate(
-    address: impl ToSocketAddrs,
-    name: &str,
-    tls: Arc<ClientConfig>,
-) -> io::Result<RenewedCertificate> {
-    let (sender, origin) = timeout(OPEN_TIMEOUT, dial(address, name, tls)).await??;
-    renew(sender, &origin).await
-}
-
-async fn renew(mut sender: Sender, origin: &str) -> io::Result<RenewedCertificate> {
-    let (client, driver) = ClusterClient::pair();
-    let pump = timeout(
-        OPEN_TIMEOUT,
-        open(&mut sender, format!("{origin}/renewal"), driver, |_| {
-            Err(protocol::Error::WrongInitiator.into())
-        }),
-    )
-    .await??;
-    let renew = async {
-        let result = client.renew_certificate().await;
-        client.close();
-        result
-    };
-    let (result, transport) = futures_util::future::join(renew, pump).await;
-    match transport {
-        Err(TransportError::Stream(e)) => Err(e),
-        Err(TransportError::Client(e)) => Err(io::Error::other(e)),
-        Ok(()) => result.map_err(io::Error::other),
-    }
-}
-
-/// The TCP destination is independent of the TLS name. `name` is the
-/// hostname of the cluster. A listener that serves several tenants selects
-/// the tenant by it. Drive the future alongside the member.
 pub async fn connect<A: ToSocketAddrs, R: FnMut(ReverseRequest)>(
     address: A,
     name: &str,
@@ -170,7 +162,7 @@ pub async fn connect<A: ToSocketAddrs, R: FnMut(ReverseRequest)>(
     impl Future<Output = Result<(), TransportError<io::Error>>> + use<A, R>,
 )> {
     timeout(OPEN_TIMEOUT, async move {
-        let (mut sender, origin) = dial(address, name, tls).await?;
+        let (mut sender, origin, peer) = dial(address, name, tls).await?;
         let (client, driver) = ClusterClient::pair();
         let replies = client.clone();
         let pump = open(
@@ -182,10 +174,12 @@ pub async fn connect<A: ToSocketAddrs, R: FnMut(ReverseRequest)>(
                 Ok(())
             },
         )
-        .await?;
+        .await
+        .map_err(|e| super::bind_eviction(e, peer))?;
         Ok((
             Member {
                 client,
+                peer,
                 sender,
                 origin,
             },
@@ -196,11 +190,6 @@ pub async fn connect<A: ToSocketAddrs, R: FnMut(ReverseRequest)>(
 }
 
 impl Member {
-    /// The renewal exchange uses its own HTTP/2 stream on this connection.
-    pub async fn renew_certificate(&self) -> io::Result<RenewedCertificate> {
-        renew(self.sender.clone(), &self.origin).await
-    }
-
     /// Consume both the HTTP response and the terminal tunnel message.
     /// The caller publishes the destination only after this returns success.
     pub async fn download(

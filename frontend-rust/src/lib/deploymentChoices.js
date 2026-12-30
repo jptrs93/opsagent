@@ -19,7 +19,7 @@ export function deploymentChoices(deployments, spaces, machines) {
                 name: deployment.name || `#${id}`,
                 spaceId,
                 spaceName: spaceById.get(spaceId)?.name || `space ${spaceId}`,
-                nodeNames: nodes.map((nodeId) => nodeDisplayName(nodeId, machines)),
+                nodeNames: deployment.scheduling?.placement?.value?.dynamicScheduling ? ["Dynamic"] : nodes.map((nodeId) => nodeDisplayName(nodeId, machines)),
                 deleted: Boolean(item?.config?.meta?.deleted),
             };
         })

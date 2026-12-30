@@ -1,4 +1,4 @@
-"""e2e inspect datamodel | python3 -B backend/apigen2/generate.py"""
+"""bunait inspect datamodel | python3 -B backend/apigen2/generate.py"""
 import json
 import subprocess
 import sys

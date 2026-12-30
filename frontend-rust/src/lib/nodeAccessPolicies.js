@@ -1,5 +1,3 @@
-import {allSpaces, exactSpaces, readSpaceSelector} from "./authz.js";
-
 const SYSTEM_SPACE_ID = 0;
 
 export const RUN_DEPLOYMENTS = 1;
@@ -25,7 +23,13 @@ const readPosition = (exact, excluding) => {
 
 export const readNodes = (sel) => readPosition(sel?.value?.exactNodes?.nodes, sel?.value?.allNodes?.excluding);
 export const readPermissions = (sel) => readPosition(sel?.value?.exactPermissions?.permissions, sel?.value?.allPermissions?.excluding);
-export const readSpaces = (sel) => readSpaceSelector(sel);
+const exactSpaces = (values) => ({value: {spaces: {values: [...values]}}});
+const allSpaces = () => ({value: {allSpaces: {}}});
+export function readSpaces(sel) {
+    if (sel?.value?.allSpaces) return {mode: "all", values: []};
+    const values = sel?.value?.spaces?.values || [];
+    return {mode: values.length ? "list" : "none", values};
+}
 
 export const userSpaces = (spaces) => (spaces || []).filter((s) => Number(s.id) !== SYSTEM_SPACE_ID);
 

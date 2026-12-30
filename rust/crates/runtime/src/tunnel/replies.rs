@@ -1,6 +1,6 @@
 use super::*;
 use crate::{Versions, archive::Chunk, enrollment::Status};
-use authentication::{agent, session};
+use authentication::session;
 use datamodel::operation_id::cluster as n;
 use engine::archive as a;
 use std::sync::Arc;
@@ -27,12 +27,12 @@ fn version(v: crate::git::Version) -> p::Version {
         time: v.time,
     }
 }
-fn text(v: Credential) -> io::Result<String> {
-    String::from_utf8(v.0.clone()).map_err(|_| io::ErrorKind::InvalidData.into())
-}
-
 fn written(op: u32, v: wire::BlockFrame) -> M {
     match op {
+        c::REVOKE_SESSION => m::RevokeSession::Written(v).into(),
+        c::REVOKE_AGENT_SESSION => m::RevokeAgentSession::Written(v).into(),
+        c::REVOKE_LINK => m::RevokeLink::Written(v).into(),
+        c::REVOKE_USER_SIGNING_KEY => m::RevokeUserSigningKey::Written(v).into(),
         c::ENABLE_WRITES => m::EnableWrites::Written(v).into(),
         c::REVOKE_USER_KEY => m::RevokeUserKey::Written(v).into(),
         c::REGISTER_USER_KEY => m::RegisterUserKey::Written(v).into(),
@@ -42,12 +42,13 @@ fn written(op: u32, v: wire::BlockFrame) -> M {
         c::ASSET_MOVE => m::AssetMove::Written(v).into(),
         c::SECRET_MOVE => m::SecretMove::Written(v).into(),
         c::SECRET_VALUE => m::SecretValue::Written(v).into(),
-        c::SECRET_PLACEMENT => m::SecretPlacement::Written(v).into(),
+        c::ROTATE_CUSTODIAL_KEYS => m::RotateCustodialKeys::Written(v).into(),
+        c::ROTATE_GUARD_KEY => m::RotateGuardKey::Written(v).into(),
         c::USER_APPROVAL => m::UserApproval::Written(v).into(),
-        c::VIEWED_UPDATES => m::ViewedUpdates::Written(v).into(),
+        c::APPROVE_AGENT_KEY => m::ApproveAgentKey::Written(v).into(),
+        c::REVOKE_AGENT_SIGNING_KEY => m::RevokeAgentSigningKey::Written(v).into(),
         c::ENROLLMENT_REQUEST => m::EnrollmentRequest::Written(v).into(),
         c::RESET_NIX_STORE => m::ResetNixStore::Result(Box::new(v)).into(),
-        c::RENAME_ACCOUNT => m::RenameAccount::Result(Box::new(v)).into(),
         _ => unreachable!(),
     }
 }
@@ -57,6 +58,8 @@ fn node_receipt(op: u32, entity_ids: Vec<u64>) -> M {
     match op {
         n::INSTANCE_STATUSES => m::InstanceStatuses::Written(v).into(),
         n::NODE_STATUS => m::NodeStatus::Written(v).into(),
+        n::PUBLISH_CONNECTIVITY => m::PublishConnectivity::Written(v).into(),
+        n::REPORT_INVENTORY => m::ReportInventory::Written(v).into(),
         n::NODE_REPORT => m::NodeReport::Written(v).into(),
         n::INSTANCE_SESSION => m::InstanceSession::Written(v).into(),
         n::ACME_ATTEMPT_CERTIFICATE => m::AcmeAttemptCertificate::Written(v).into(),
@@ -66,17 +69,23 @@ fn node_receipt(op: u32, entity_ids: Vec<u64>) -> M {
     }
 }
 
-pub(super) fn reply(op: u32, r: Reply) -> io::Result<M> {
+pub(super) enum Out {
+    Message(M),
+    Forwarded(u32, Buffer),
+}
+
+pub(super) fn reply(op: u32, r: Reply) -> io::Result<Out> {
     let empty = p::Empty {};
-    Ok(match r {
-        Reply::Rebase(records) => m::Connect::Rebase(records).into(),
-        Reply::Welcome(welcome) => m::Connect::Welcome(*welcome).into(),
-        Reply::Resets(items) => m::Connect::Resets(items).into(),
+    let forwarded = |tag, value| Ok(Out::Forwarded(tag, value));
+    Ok(Out::Message(match r {
+        Reply::Rebase(sequence) => m::ClusterSubscribe::Rebase(*sequence).into(),
+        Reply::Welcome(welcome) => m::ClusterSubscribe::Welcome(*welcome).into(),
+        Reply::Resets(items) => m::ClusterSubscribe::Resets(items).into(),
         Reply::RedemptionContext(v) => m::CheckSignedLink::Result(*v).into(),
         Reply::SignedParent(id) => m::CreateSignedLink::Result(id).into(),
         Reply::LinkKey(id) => m::RegisterLinkKey::Result(id).into(),
         Reply::LockedUser(id) => m::SubmitSignedLink::Result(id).into(),
-        Reply::Evicted => m::Connect::Evicted(empty).into(),
+        Reply::Evicted => m::ClusterSubscribe::Evicted(empty).into(),
         Reply::Head(seq) => m::Head::Result(p::CommittedHead { seq }).into(),
         Reply::NodeData(v) => v.data.message().into(),
         Reply::State(v) => m::StateSnapshot::Result(Box::new(Arc::unwrap_or_clone(v))).into(),
@@ -90,27 +99,23 @@ pub(super) fn reply(op: u32, r: Reply) -> io::Result<M> {
         Reply::Methods {
             admin,
             local_ca_available,
-            passkey_required,
             passkey_enabled,
         } => m::AuthMethods::Result(p::LoginMethods {
             admin,
             local_ca_available,
-            passkey_required,
             passkey_enabled,
         })
         .into(),
         Reply::LoginChallenge(v) => {
             m::PasskeyLogin::Challenge(authentication::challenge(v.public_key)).into()
         }
-        Reply::RegistrationChallenge(v) => {
-            let v = authentication::options(v.public_key);
-            match op {
-                c::PASSKEY_REGISTER => m::PasskeyRegister::Challenge(v).into(),
-                c::ACCEPT_INVITE => m::AcceptInvite::Challenge(v).into(),
-                c::REDEEM_RECOVERY => m::RedeemRecovery::Challenge(v).into(),
-                _ => unreachable!(),
-            }
-        }
+        Reply::KeyChallenge(v) => match op {
+            c::KEY_LOGIN => m::KeyLogin::Challenge(v).into(),
+            c::ROOT_RECOVERY => m::RootRecovery::Challenge(v).into(),
+            c::ROOT_ADMINS => m::RootAdmins::Challenge(v).into(),
+            c::RECOVERY_COPIES => m::RecoveryCopies::Challenge(v).into(),
+            _ => unreachable!(),
+        },
         Reply::SignedIn {
             identity,
             credential,
@@ -122,10 +127,8 @@ pub(super) fn reply(op: u32, r: Reply) -> io::Result<M> {
                 },
             };
             match op {
-                c::PASSWORD_LOGIN => m::PasswordLogin::Authenticated(v).into(),
+                c::KEY_LOGIN => m::KeyLogin::Authenticated(v).into(),
                 c::PASSKEY_LOGIN => m::PasskeyLogin::Authenticated(v).into(),
-                c::CREATE_ROOT_ADMIN => m::CreateRootAdmin::Authenticated(v).into(),
-                c::RECOVER_ROOT_ADMIN => m::RecoverRootAdmin::Authenticated(v).into(),
                 _ => unreachable!(),
             }
         }
@@ -134,7 +137,6 @@ pub(super) fn reply(op: u32, r: Reply) -> io::Result<M> {
                 user_id: a.user_id,
                 name: a.name,
                 email: a.email,
-                has_password: a.has_password,
                 passkeys: a
                     .passkeys
                     .into_iter()
@@ -149,84 +151,52 @@ pub(super) fn reply(op: u32, r: Reply) -> io::Result<M> {
                 cluster_admin: a.cluster_admin,
                 signing: a.signing,
             };
-            if op == c::ACCOUNT {
-                m::Account::Result(v).into()
-            } else {
-                m::PasskeyRegister::Registered(v).into()
-            }
+            m::Account::Result(v).into()
         }
-        Reply::SelfRevoked | Reply::Done => match op {
+        Reply::SelfRevoked(frame) => written(op, *frame),
+        Reply::Done => match op {
             c::ADMIT_ADMIN => m::AdmitAdmin::Result(empty).into(),
-            c::REVOKE_SIGNING_SESSION => m::RevokeSigningSession::Result(empty).into(),
-            c::REVOKE_SESSION => m::RevokeSession::Result(empty).into(),
-            c::CHANGE_PASSWORD => m::ChangePassword::Result(empty).into(),
-            c::DELETE_PASSKEY => m::DeletePasskey::Result(empty).into(),
-            c::REVOKE_AGENT_SESSION => m::RevokeAgentSession::Result(empty).into(),
+            c::RECOVER_ROOT_ADMIN => m::RecoverRootAdmin::Result(empty).into(),
+            c::SUBMIT_CONTROL => m::SubmitControl::Result(empty).into(),
+            c::REWRAP_RECOVERY => m::RewrapRecovery::Result(empty).into(),
+            c::RETIRE_RECOVERY_COPIES => m::RetireRecoveryCopies::Result(empty).into(),
             c::DOWNLOAD_ASSET => m::DownloadAsset::Finished(empty).into(),
             c::PREPARE_OUTPUT => m::PrepareOutput::Finished(empty).into(),
             n::NETWORK_STATUS => m::NetworkStatus::Result(empty).into(),
             n::ASSET => m::Asset::Finished(empty).into(),
             _ => unreachable!(),
         },
-        Reply::RootAdmins(rows) => m::RootAdmins::Result(
-            rows.into_iter()
-                .map(|r| p::RootAdmin {
-                    user_id: r.user_id,
-                    name: r.name,
-                    status: r.status,
-                })
-                .collect(),
-        )
-        .into(),
-        Reply::RootKey(v) => m::RotateRootKey::Result(p::RootProof { root_key: text(v)? }).into(),
-        Reply::Unlocked { rotation_due } => m::UnlockSecrets::Result(p::SecretsStatus {
-            unlocked: true,
-            root_key_configured: true,
-            root_key_rotation_due: rotation_due,
-        })
-        .into(),
-        Reply::LinkInfo(user_name) => m::LinkInfo::Result(p::LinkDetails { user_name }).into(),
-        Reply::CreatedLink {
-            id,
-            expires_at,
-            token,
-        } => {
-            let v = p::CreatedLink {
-                id,
-                expires_at,
-                token: text(token)?,
-            };
-            if op == c::CREATE_INVITE {
-                m::CreateInvite::Result(v).into()
-            } else {
-                m::CreateRecovery::Result(v).into()
-            }
-        }
-        Reply::PendingApproval(id) if op == c::ACCEPT_INVITE => {
-            m::AcceptInvite::PendingApproval(id).into()
-        }
-        Reply::PendingApproval(id) => m::RedeemRecovery::PendingApproval(id).into(),
+        Reply::RootAdmins(rows) => m::RootAdmins::Result(rows).into(),
+        Reply::CustodyRestore(v) => m::RestoreCustody::Result(*v).into(),
+        Reply::RecoveryInventory(v) => m::RootRecovery::Result(v).into(),
+        Reply::ClusterBootstrap(v) if op == n::CONNECT => m::Connect::Welcome(v).into(),
+        Reply::ClusterBootstrap(v) => m::ReadControl::Result(v).into(),
+        Reply::ControlStatus(v) => m::ControlStatus::Result(v).into(),
+        Reply::RecoveryCopies(v) => m::RecoveryCopies::Result(*v).into(),
         Reply::AgentRequest {
             status,
             pickup_secret,
+            credential,
             approval_code,
             expires_at,
         } => m::RequestAgentSession::Result(p::AgentRequest {
             status,
             pickup_secret: pickup_secret.0.clone(),
+            credential: p::Credential {
+                secret: credential.0.clone(),
+            },
             approval_code,
             expires_at,
         })
         .into(),
-        Reply::Agent(v) => m::CreateAgentSession::Result(agent(v)).into(),
         Reply::AgentPickup {
             status,
-            issued,
+            cluster,
             pending_key,
             issued_at,
         } => m::CollectAgentSession::Result(p::AgentPickup {
             status,
-            issued: issued.map(agent),
+            cluster,
             pending_key,
             issued_at,
         })
@@ -318,12 +288,11 @@ pub(super) fn reply(op: u32, r: Reply) -> io::Result<M> {
             _ => unreachable!(),
         },
         Reply::Chunk(bytes) => match op {
-            c::PREPARE_OUTPUT => m::PrepareOutput::Chunk(bytes).into(),
+            c::PREPARE_OUTPUT => return forwarded(tag::PrepareOutput::Chunk, bytes),
             _ => unreachable!(),
         },
         Reply::Stored(v) => m::UploadAsset::Stored(v).into(),
         Reply::CustodialKey(v) => m::CustodialKey::Result(v).into(),
-        Reply::PreparedRelease(v) => m::PrepareReveal::Result(v).into(),
         Reply::Secret(v) => m::RevealSecret::Result(v).into(),
         Reply::Certificate(v) => {
             use ::application::certificate::Status as S;
@@ -339,7 +308,6 @@ pub(super) fn reply(op: u32, r: Reply) -> io::Result<M> {
             })
             .into()
         }
-        Reply::ClusterCaFingerprint(v) => m::ClusterCaFingerprint::Result(v).into(),
         Reply::EnrollmentStatus(s) => match s {
             Status::Unknown => m::EnrollmentStatus::Unknown(empty).into(),
             Status::Pending => m::EnrollmentStatus::Pending(empty).into(),
@@ -347,26 +315,23 @@ pub(super) fn reply(op: u32, r: Reply) -> io::Result<M> {
             Status::Accepted {
                 node_id,
                 node_name,
-                certificate,
-            } => m::EnrollmentStatus::Accepted(p::NodeCertificate {
+                control,
+                connectivity,
+            } => m::EnrollmentStatus::Accepted(Box::new(p::EnrollmentAccepted {
                 node_id,
                 node_name,
-                ca_certificate: certificate.ca_pem,
-                node_certificate: certificate.certificate_pem,
-            })
+                control,
+                connectivity,
+            }))
             .into(),
         },
-        Reply::RenewedCertificate(v) => m::RenewCertificate::Result(p::RenewedCertificate {
-            certificate_pem: v.certificate_pem,
-            ca_pem: v.ca_pem,
-            not_after: v.not_after,
-        })
-        .into(),
-        Reply::DeploymentLogs(rows) => m::DeploymentLogs::Result(*rows).into(),
-        Reply::CompressedDeploymentLogs(payload) => {
-            m::DeploymentLogs::CompressedResult(payload).into()
+        Reply::DeploymentLogs(rows) => {
+            return forwarded(tag::DeploymentLogs::Result, rows.into_buffer());
         }
-        Reply::Metrics(rows) => m::Metrics::Result(*rows).into(),
+        Reply::CompressedDeploymentLogs(payload) => {
+            return forwarded(tag::DeploymentLogs::CompressedResult, payload.into_buffer());
+        }
+        Reply::Metrics(rows) => return forwarded(tag::Metrics::Result, rows.into_buffer()),
         Reply::RunReport(r) => m::RunReport::Result(observe::report(*r)).into(),
         Reply::RuntimeInputs(v) => m::RuntimeInputs::Result(v).into(),
         Reply::IngressKey(v) => m::IngressKey::Result(v).into(),
@@ -375,16 +340,7 @@ pub(super) fn reply(op: u32, r: Reply) -> io::Result<M> {
         Reply::MintOffer(v) => m::AcquireCustody::Mint(*v).into(),
         Reply::RetryCustody(ms) => m::AcquireCustody::RetryAfter(ms).into(),
         Reply::ConfirmedCustody(source) => m::AcquireCustody::Acquired(source).into(),
-        Reply::GithubCredentials(v) => m::GithubCredentials::Result(
-            v.map(|v| {
-                Ok::<_, io::Error>(p::RepositoryCredential {
-                    token: text(v.token)?,
-                    changed_at: v.changed_at,
-                })
-            })
-            .transpose()?,
-        )
-        .into(),
+        Reply::SourceCredential(v) => m::SourceCredential::Result(*v).into(),
         Reply::ArchiveStatus(v) => m::ArchiveStatus::Result(p::ArchiveSummary {
             enabled: v.enabled,
             nodes: v
@@ -427,5 +383,5 @@ pub(super) fn reply(op: u32, r: Reply) -> io::Result<M> {
         })
         .into(),
         _ => return Err(io::ErrorKind::InvalidData.into()),
-    })
+    }))
 }

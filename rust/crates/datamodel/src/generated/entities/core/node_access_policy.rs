@@ -46,6 +46,9 @@ pub enum NodeAccessEffect {
 #[repr(u32)]
 pub enum NodePermission {
     RunDeployments = 1,
+    UseHostMounts = 2,
+    UseHostNetwork = 3,
+    UsePrivilegedPorts = 4,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

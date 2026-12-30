@@ -172,7 +172,6 @@ fn a_half_nothing_reported_and_the_lists_of_a_crash_keep_their_form() {
             "running_artifact": "image:1",
             "status": 5,
             "number_of_restarts": 3,
-            "network_diagnostics": ["no route"],
             "exit_code": 137,
             "crash_reason": 6,
             "devices": ["GPU-0"],
@@ -212,46 +211,32 @@ fn a_directory_with_no_go_worker_imports_nothing_and_another_format_is_refused()
 }
 
 #[test]
-fn the_identity_of_a_go_worker_becomes_the_member() {
+fn the_keys_of_a_go_worker_are_refused_and_nothing_is_written() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path();
     drop(go_worker(data, Some(7)));
     fs::create_dir(data.join("tls")).unwrap();
     fs::write(data.join("tls/node.key"), "key").unwrap();
-    fs::write(data.join("tls/node.crt"), "certificate").unwrap();
-    fs::write(data.join("tls/ca.crt"), "authority").unwrap();
+    let refused = adopt_identity(data).unwrap_err();
+    assert_eq!(refused.to_string(), KEYS_NOT_CONVERTED);
+    assert!(!data.join("member").exists() && !data.join("node.keys").exists());
+}
 
-    assert_eq!(adopt_identity(data).unwrap(), Some(7));
-    let member = data.join("member");
-    let read = |name: &str| fs::read_to_string(member.join(name)).unwrap();
-    assert_eq!(
-        (
-            read("key.pem"),
-            read("cert.pem"),
-            read("ca.pem"),
-            read("node.id")
-        ),
-        (
-            "key".into(),
-            "certificate".into(),
-            "authority".into(),
-            "7".into()
-        )
-    );
-    use std::os::unix::fs::PermissionsExt;
-    let mode = |name: &str| {
-        fs::metadata(member.join(name))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777
-    };
-    assert_eq!((mode(""), mode("key.pem")), (0o700, 0o600));
+#[test]
+fn a_go_worker_cannot_replace_existing_membership_or_machine_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path();
+    drop(go_worker(data, Some(7)));
+    fs::create_dir(data.join("member")).unwrap();
+    fs::write(data.join("member/node.id"), "8").unwrap();
+    fs::write(data.join("node.keys"), [3; 128]).unwrap();
 
-    // A member is never replaced.
-    fs::write(data.join("tls/node.key"), "another").unwrap();
     assert_eq!(adopt_identity(data).unwrap(), None);
-    assert_eq!(read("key.pem"), "key");
+    assert_eq!(
+        fs::read_to_string(data.join("member/node.id")).unwrap(),
+        "8"
+    );
+    assert_eq!(fs::read(data.join("node.keys")).unwrap(), [3; 128]);
 }
 
 #[test]

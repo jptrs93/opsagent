@@ -32,7 +32,9 @@ pub fn authenticate(engine: &Engine, token: &[u8]) -> Result<Caller> {
                 .ok_or(Error::Denied)?;
             let hash = engine
                 .latest::<AgentSession>(id)?
-                .and_then(|r| r.value?.redacted.token?.hash);
+                .and_then(|r| r.value)
+                .filter(|s| s.unredacted.status == AgentSessionStatus::Active)
+                .and_then(|s| s.redacted.token?.hash);
             (Caller::AgentSession(id), hash)
         }
         "s" => {

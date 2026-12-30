@@ -14,12 +14,12 @@ pub struct LogicalAgentSession {
     pub session_id: core::NonEmptyString,
     pub user_id: u64,
     pub status: AgentSessionStatus,
-    pub approved_at: Option<i64>,
     pub requesting_address: String,
     pub approval_code: Option<core::NonEmptyString>,
     pub token: Option<AgentToken>,
     pub invite: Option<u64>,
     pub requested_signing_key: Option<[u8; 32]>,
+    pub signing_key_id: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -29,11 +29,12 @@ pub enum AgentSessionStatus {
     Approved = 2,
     Rejected = 3,
     Revoked = 4,
+    Active = 5,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AgentToken {
     pub hash: Option<core::NonEmptyBytes>,
     pub prefix: core::NonEmptyString,
-    pub expires_at: i64,
+    pub lifetime: i64,
 }

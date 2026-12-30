@@ -1,9 +1,9 @@
-/// A link that a machine which holds it follows to request enrolment. Built on
-/// 2026-12-06 without keys. See docs/engineering/api.md, Node enrolment.
+/// A shared policy for signed links that let machines request enrolment.
+/// See docs/engineering/api.md, Node enrolment.
 ///
-/// - A user with node.enrol creates an invite. Signed copies carry a
-/// deferred NodeInviteKey create. All copies share this record's use limit.
-/// The secret seed stays with the installer. Legacy invites have a bearer.
+/// - A user with node.enrol creates an invite. Each copy registers
+/// a NodeInviteKey. All copies share this record's use limit.
+/// The secret seed stays with the installer.
 /// - A request for enrolment is the create of a node, authored by the invite.
 /// The next primary event counts the use in the same block.
 /// - An invite gives no membership. The node it creates waits for a user to
@@ -11,7 +11,7 @@
 /// - max_uses is the budget of the invite: it bounds the nodes a holder of
 /// the link can create. A node that is rejected stays counted. A create
 /// states 1 to 1000, as a rule of the create.
-/// - max_uses, expires_at and revoked_at are checked by the rule that accepts
+/// - max_uses, expires_at and status are checked by the rule that accepts
 /// the create of a node, so every holder of core enforces them.
 type NodeInvite@R29 {
     id@1: u64 [key]
@@ -22,9 +22,14 @@ type NodeInvite@R29 {
     uses@4: u32
     /// absent: until it is revoked
     expires_at@5: ?i64
-    revoked_at@6: ?i64
-    /// Empty for signed invites. Only legacy invitations use a bearer.
-    link_key@7: string [redact]
+    status@6: enum NodeInviteStatus@E10 {
+        Active@1
+        Revoked@2
+        transitions {
+            start -> Active
+            Active -> Revoked
+        }
+    }
     laws value {
         uses_within_limit@1 {
             assert max_uses is absent || uses <= max_uses ?? 0
@@ -35,13 +40,13 @@ type NodeInvite@R29 {
             assert before.uses <= after.uses
         }
         revoked_once@3 on update {
-            assert before.revoked_at is absent || before.revoked_at == after.revoked_at
+            assert before.status != Revoked || after.status == Revoked
         }
         never_deleted@4 on delete {
             forbid true
         }
         fixed_after_creation@5 on update {
-            immutable (link_key, max_uses, expires_at)
+            immutable (max_uses, expires_at)
         }
     }
     laws access {

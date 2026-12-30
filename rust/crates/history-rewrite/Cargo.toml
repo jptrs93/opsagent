@@ -1,0 +1,23 @@
+[package]
+name = "history_rewrite"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "history-rewrite"
+path = "src/main.rs"
+
+[dependencies]
+base64 = "0.22"
+blocklog = { path = "../blocklog" }
+datamodel = { path = "../datamodel" }
+engine = { path = "../engine" }
+matstate = { path = "../matstate" }
+ring = "0.17"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

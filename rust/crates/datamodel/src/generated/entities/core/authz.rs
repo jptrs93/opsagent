@@ -1,64 +1,6 @@
 // @generated from datamodel/entities/core/authz.dm. Do not edit.
 
-use super::{PositiveU32, SpaceNumber};
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct AuthzRule {
-    pub effect: AuthzRuleEffect,
-    pub kind: AuthzRuleKind,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum AuthzRuleEffect {
-    AuthzAllow(AuthzAllow),
-    AuthzDeny(AuthzDeny),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum AuthzRuleKind {
-    AuthzDeploymentRule(AuthzDeploymentRule),
-    AuthzSecretRule(AuthzSecretRule),
-    AuthzPlainValueRule(AuthzPlainValueRule),
-    AuthzAssetRule(AuthzAssetRule),
-    AuthzNetworkPolicyRule(AuthzNetworkPolicyRule),
-    AuthzServiceAccountRule(AuthzServiceAccountRule),
-    AuthzNodeRule(AuthzNodeRule),
-    AuthzSpaceRule(AuthzSpaceRule),
-    AuthzNodeAccessPolicyRule(AuthzNodeAccessPolicyRule),
-    AuthzSpaceDomainPolicyRule(AuthzSpaceDomainPolicyRule),
-    AuthzClusterRule(AuthzClusterRule),
-    AuthzUserRule(AuthzUserRule),
-    AuthzAccessRule(AuthzAccessRule),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct AuthzTemplateRule {
-    pub effect: AuthzTemplateRuleEffect,
-    pub kind: AuthzTemplateRuleKind,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum AuthzTemplateRuleEffect {
-    AuthzAllow(AuthzAllow),
-    AuthzDeny(AuthzDeny),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum AuthzTemplateRuleKind {
-    AuthzDeploymentTemplateRule(AuthzDeploymentTemplateRule),
-    AuthzSecretTemplateRule(AuthzSecretTemplateRule),
-    AuthzPlainValueTemplateRule(AuthzPlainValueTemplateRule),
-    AuthzAssetTemplateRule(AuthzAssetTemplateRule),
-    AuthzNetworkPolicyRule(AuthzNetworkPolicyRule),
-    AuthzServiceAccountTemplateRule(AuthzServiceAccountTemplateRule),
-    AuthzNodeRule(AuthzNodeRule),
-    AuthzSpaceRule(AuthzSpaceRule),
-    AuthzNodeAccessPolicyRule(AuthzNodeAccessPolicyRule),
-    AuthzSpaceDomainPolicyRule(AuthzSpaceDomainPolicyRule),
-    AuthzClusterRule(AuthzClusterRule),
-    AuthzUserRule(AuthzUserRule),
-    AuthzAccessRule(AuthzAccessRule),
-}
+use super::SpaceNumber;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AuthzAllow {
@@ -71,57 +13,87 @@ pub struct AuthzDeny {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct AuthzRules {
-    pub rules: Vec<AuthzRule>,
+pub struct ClusterRule {
+    pub effect: ClusterRuleEffect,
+    pub kind: ClusterRuleKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ClusterRuleEffect {
+    AuthzAllow(AuthzAllow),
+    AuthzDeny(AuthzDeny),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ClusterRuleKind {
+    AuthzNodeRule(AuthzNodeRule),
+    AuthzSpaceRule(AuthzSpaceRule),
+    AuthzNodeAccessPolicyRule(AuthzNodeAccessPolicyRule),
+    AuthzDomainAllocationRule(AuthzDomainAllocationRule),
+    AuthzClusterRule(AuthzClusterRule),
+    AuthzUserRule(AuthzUserRule),
+    AuthzClusterAccessRule(AuthzClusterAccessRule),
+    AuthzClusterCustodyRule(AuthzClusterCustodyRule),
+    AuthzClusterSourceRule(AuthzClusterSourceRule),
+    AuthzSpaceAdministrationRule(AuthzSpaceAdministrationRule),
+    AuthzClusterServiceAccountRule(AuthzClusterServiceAccountRule),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ClusterRules {
+    pub rules: Vec<ClusterRule>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SpaceRule {
+    pub effect: SpaceRuleEffect,
+    pub kind: SpaceRuleKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum SpaceRuleEffect {
+    AuthzAllow(AuthzAllow),
+    AuthzDeny(AuthzDeny),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum SpaceRuleKind {
+    AuthzDeploymentRule(AuthzDeploymentRule),
+    AuthzSecretRule(AuthzSecretRule),
+    AuthzPlainValueRule(AuthzPlainValueRule),
+    AuthzAssetRule(AuthzAssetRule),
+    AuthzNetworkPolicyRule(AuthzNetworkPolicyRule),
+    AuthzServiceAccountRule(AuthzServiceAccountRule),
+    AuthzCustodyRule(AuthzCustodyRule),
+    AuthzSpaceAccessRule(AuthzSpaceAccessRule),
+    AuthzSpaceSourceRule(AuthzSpaceSourceRule),
+    AuthzSourceRule(AuthzSourceRule),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SpaceRules {
+    pub rules: Vec<SpaceRule>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AuthzDeploymentRule {
     pub permissions: Vec<AuthzDeploymentPermission>,
-    pub scope: AuthzDeploymentRuleScope,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum AuthzDeploymentRuleScope {
-    AuthzSpaceValues(AuthzSpaceValues),
-    AuthzAllSpaces(AuthzAllSpaces),
-    AuthzDeploymentValues(AuthzDeploymentValues),
+    pub targets: Option<AuthzDeploymentValues>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AuthzSecretRule {
     pub permissions: Vec<AuthzSecretPermission>,
-    pub spaces: AuthzSecretRuleSpaces,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum AuthzSecretRuleSpaces {
-    AuthzSpaceValues(AuthzSpaceValues),
-    AuthzAllSpaces(AuthzAllSpaces),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AuthzPlainValueRule {
     pub permissions: Vec<AuthzPlainValuePermission>,
-    pub spaces: AuthzPlainValueRuleSpaces,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum AuthzPlainValueRuleSpaces {
-    AuthzSpaceValues(AuthzSpaceValues),
-    AuthzAllSpaces(AuthzAllSpaces),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AuthzAssetRule {
     pub permissions: Vec<AuthzAssetPermission>,
-    pub spaces: AuthzAssetRuleSpaces,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum AuthzAssetRuleSpaces {
-    AuthzSpaceValues(AuthzSpaceValues),
-    AuthzAllSpaces(AuthzAllSpaces),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -130,15 +102,15 @@ pub struct AuthzNetworkPolicyRule {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct AuthzServiceAccountRule {
-    pub permissions: Vec<AuthzServiceAccountPermission>,
-    pub service_accounts: AuthzServiceAccountRuleServiceAccounts,
+pub struct AuthzClusterServiceAccountRule {
+    pub permissions: Vec<AuthzClusterServiceAccountPermission>,
+    pub targets: Option<AuthzClusterServiceAccountValues>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum AuthzServiceAccountRuleServiceAccounts {
-    AuthzServiceAccountValues(AuthzServiceAccountValues),
-    AuthzAllServiceAccounts(AuthzAllServiceAccounts),
+pub struct AuthzServiceAccountRule {
+    pub permissions: Vec<AuthzServiceAccountPermission>,
+    pub targets: Option<AuthzServiceAccountValues>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -157,8 +129,8 @@ pub struct AuthzNodeAccessPolicyRule {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct AuthzSpaceDomainPolicyRule {
-    pub permissions: Vec<AuthzSpaceDomainPolicyPermission>,
+pub struct AuthzDomainAllocationRule {
+    pub permissions: Vec<AuthzDomainAllocationPermission>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -172,86 +144,48 @@ pub struct AuthzUserRule {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct AuthzAccessRule {
-    pub permissions: Vec<AuthzAccessPermission>,
+pub struct AuthzClusterAccessRule {
+    pub permissions: Vec<AuthzClusterAccessPermission>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct AuthzDeploymentTemplateRule {
-    pub permissions: Vec<AuthzDeploymentPermission>,
-    pub scope: AuthzDeploymentTemplateRuleScope,
+pub struct AuthzCustodyRule {
+    pub permissions: Vec<AuthzCustodyPermission>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum AuthzDeploymentTemplateRuleScope {
-    AuthzArgument(AuthzArgument),
-    AuthzSpaceValues(AuthzSpaceValues),
-    AuthzAllSpaces(AuthzAllSpaces),
-    AuthzDeploymentValues(AuthzDeploymentValues),
+pub struct AuthzSpaceAccessRule {
+    pub permissions: Vec<AuthzSpaceAccessPermission>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct AuthzSecretTemplateRule {
-    pub permissions: Vec<AuthzSecretPermission>,
-    pub spaces: AuthzSecretTemplateRuleSpaces,
+pub struct AuthzClusterCustodyRule {
+    pub permissions: Vec<AuthzClusterCustodyPermission>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum AuthzSecretTemplateRuleSpaces {
-    AuthzArgument(AuthzArgument),
-    AuthzSpaceValues(AuthzSpaceValues),
-    AuthzAllSpaces(AuthzAllSpaces),
+pub struct AuthzClusterSourceRule {
+    pub permissions: Vec<AuthzClusterSourcePermission>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct AuthzPlainValueTemplateRule {
-    pub permissions: Vec<AuthzPlainValuePermission>,
-    pub spaces: AuthzPlainValueTemplateRuleSpaces,
+pub struct AuthzSpaceSourceRule {
+    pub permissions: Vec<AuthzSpaceSourcePermission>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum AuthzPlainValueTemplateRuleSpaces {
-    AuthzArgument(AuthzArgument),
-    AuthzSpaceValues(AuthzSpaceValues),
-    AuthzAllSpaces(AuthzAllSpaces),
+pub struct AuthzSourceRule {
+    pub permissions: Vec<AuthzSourcePermission>,
+    pub targets: Option<AuthzSourceValues>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct AuthzAssetTemplateRule {
-    pub permissions: Vec<AuthzAssetPermission>,
-    pub spaces: AuthzAssetTemplateRuleSpaces,
+pub struct AuthzSpaceAdministrationRule {
+    pub permissions: Vec<AuthzSpaceAdministrationPermission>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum AuthzAssetTemplateRuleSpaces {
-    AuthzArgument(AuthzArgument),
-    AuthzSpaceValues(AuthzSpaceValues),
-    AuthzAllSpaces(AuthzAllSpaces),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct AuthzServiceAccountTemplateRule {
-    pub permissions: Vec<AuthzServiceAccountPermission>,
-    pub service_accounts: AuthzServiceAccountTemplateRuleServiceAccounts,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum AuthzServiceAccountTemplateRuleServiceAccounts {
-    AuthzArgument(AuthzArgument),
-    AuthzServiceAccountValues(AuthzServiceAccountValues),
-    AuthzAllServiceAccounts(AuthzAllServiceAccounts),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct AuthzArgument {
-    pub argument_id: PositiveU32,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AuthzAllSpaces {}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct AuthzAllServiceAccounts {}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AuthzSpaceValues {
@@ -264,7 +198,17 @@ pub struct AuthzDeploymentValues {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AuthzClusterServiceAccountValues {
+    pub values: Vec<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AuthzServiceAccountValues {
+    pub values: Vec<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AuthzSourceValues {
     pub values: Vec<u64>,
 }
 
@@ -292,6 +236,12 @@ pub enum AuthzSecretPermission {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u32)]
+pub enum AuthzCustodyPermission {
+    Rotate = 1,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u32)]
 pub enum AuthzPlainValuePermission {
     View = 1,
     Write = 2,
@@ -311,6 +261,14 @@ pub enum AuthzAssetPermission {
 pub enum AuthzNetworkPolicyPermission {
     View = 1,
     Manage = 2,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u32)]
+pub enum AuthzClusterServiceAccountPermission {
+    View = 1,
+    Manage = 2,
+    RunAs = 3,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -347,7 +305,7 @@ pub enum AuthzNodeAccessPolicyPermission {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u32)]
-pub enum AuthzSpaceDomainPolicyPermission {
+pub enum AuthzDomainAllocationPermission {
     View = 1,
     Manage = 2,
 }
@@ -367,7 +325,46 @@ pub enum AuthzUserPermission {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u32)]
-pub enum AuthzAccessPermission {
+pub enum AuthzClusterAccessPermission {
     View = 1,
-    Write = 2,
+    Manage = 2,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u32)]
+pub enum AuthzSpaceAccessPermission {
+    View = 1,
+    Manage = 2,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u32)]
+pub enum AuthzClusterCustodyPermission {
+    Rotate = 1,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u32)]
+pub enum AuthzClusterSourcePermission {
+    View = 1,
+    Manage = 2,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u32)]
+pub enum AuthzSpaceSourcePermission {
+    View = 1,
+    Manage = 2,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u32)]
+pub enum AuthzSourcePermission {
+    Use = 1,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u32)]
+pub enum AuthzSpaceAdministrationPermission {
+    Recover = 1,
 }

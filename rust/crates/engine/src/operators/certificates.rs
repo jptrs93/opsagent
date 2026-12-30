@@ -66,10 +66,14 @@ enum Decision {
     Fail(AcmeIssuanceAttempt),
 }
 
-fn fail(mut a: AcmeIssuanceAttempt, reason: &str, retry_after: i64) -> AcmeIssuanceAttempt {
+fn fail(
+    mut a: AcmeIssuanceAttempt,
+    reason: AcmeFailureReason,
+    retry_after: i64,
+) -> AcmeIssuanceAttempt {
     a.state = Failed;
     a.failure = Some(AcmeIssuanceFailure {
-        reason: reason.into(),
+        reason,
         retry_after,
     });
     a
@@ -88,8 +92,8 @@ impl WriteContext<'_> {
         {
             if self
                 .view()
-                .latest::<NodeObservedStatus>(id)?
-                .is_some_and(|s| s.unredacted.is_connected)
+                .latest_view::<NodeObservedStatus>(id)?
+                .is_some_and(|s| s.unredacted().is_connected())
             {
                 index.connected.insert(id);
             }
@@ -98,10 +102,10 @@ impl WriteContext<'_> {
             .ids(ACME_ISSUANCE)
             .filter(|&id| entities.live(ACME_ISSUANCE, id))
         {
-            let a = self.view().require::<AcmeIssuanceAttempt>(id)?;
+            let a = self.view().require_view::<AcmeIssuanceAttempt>(id)?;
             index
                 .hosts
-                .entry(a.hostname)
+                .entry(Hostname(a.hostname().to_owned()))
                 .or_default()
                 .attempts
                 .insert(id);
@@ -142,30 +146,30 @@ impl WriteContext<'_> {
         let mut attempt = 1;
         let mut due = None;
         if let Some(&id) = host.attempts.last() {
-            let row = self.latest::<AcmeIssuanceAttempt>(id)?.unwrap();
+            let row = self.latest_view::<AcmeIssuanceAttempt>(id)?.unwrap();
             let a = row.value.unwrap();
-            match a.state {
+            match a.state() {
                 Requested | ChallengePosted | ChallengeReady => {
                     let deadline = row.metadata.acceptance.time.saturating_add(TIMEOUT);
                     if method.is_none() {
                         return Ok(Decision::Fail(fail(
-                            a,
-                            "no route claims the hostname",
+                            a.to_owned_record()?,
+                            AcmeFailureReason::HostnameUnclaimed,
                             self.now,
                         )));
                     }
-                    if publisher != Some((a.method, a.initiator)) {
+                    if publisher != Some((a.method(), a.initiator())) {
                         return Ok(Decision::Fail(fail(
-                            a,
-                            "the challenge method or publisher changed",
+                            a.to_owned_record()?,
+                            AcmeFailureReason::PublisherChanged,
                             self.now,
                         )));
                     }
                     if self.now >= deadline {
-                        let next = self.now.saturating_add(retry(a.attempt));
+                        let next = self.now.saturating_add(retry(a.attempt()));
                         return Ok(Decision::Fail(fail(
-                            a,
-                            "the attempt passed its deadline",
+                            a.to_owned_record()?,
+                            AcmeFailureReason::DeadlineExceeded,
                             next,
                         )));
                     }
@@ -173,14 +177,15 @@ impl WriteContext<'_> {
                 }
                 Failed => {
                     // Only a failure using the same method advances its retry count.
-                    due = Some(a.failure.unwrap().retry_after);
-                    if method == Some(a.method) {
-                        attempt = a.attempt.0.saturating_add(1);
+                    due = Some(a.failure().unwrap().retry_after());
+                    if method == Some(a.method()) {
+                        attempt = a.attempt().0.saturating_add(1);
                     }
                 }
                 Issued => {
-                    let cert = a.certificate.unwrap();
-                    let renew = cert.not_after - cert.not_after.saturating_sub(cert.not_before) / 3;
+                    let cert = a.certificate().unwrap();
+                    let renew =
+                        cert.not_after() - cert.not_after().saturating_sub(cert.not_before()) / 3;
                     due = Some(renew);
                 }
             }
@@ -235,7 +240,7 @@ impl WriteContext<'_> {
         let name = a.hostname.clone();
         let delta = self.prepare_changes([self.put(a)?])?;
         self.apply(
-            self.primary_header(system::RECONCILE_CERTIFICATES),
+            self.leader_header(system::RECONCILE_CERTIFICATES),
             None,
             delta,
         )?;
@@ -250,24 +255,31 @@ impl WriteContext<'_> {
             .entry(name.clone())
             .or_default();
         host.attempts.insert(id);
-        let mut a = self.view().require::<AcmeIssuanceAttempt>(id)?;
-        if a.state == ChallengePosted && self.challenge_ready(&a) {
+        let a = self.view().require_view::<AcmeIssuanceAttempt>(id)?;
+        if a.state() == ChallengePosted && self.challenge_ready(&a) {
+            let mut a = a.to_owned_record()?;
             a.state = ChallengeReady;
             let delta = self.prepare_changes([self.put(a)?])?;
             self.apply(
-                self.primary_header(system::RECONCILE_CERTIFICATES),
+                self.leader_header(system::RECONCILE_CERTIFICATES),
                 None,
                 delta,
             )?;
-        } else if matches!(a.state, Requested | Issued) {
+        } else if matches!(a.state(), Requested | Issued) {
             // Keep the newest attempt and the last successfully issued one.
-            let mut issued = a.state == Issued;
+            let mut issued = a.state() == Issued;
             let mut old = Vec::new();
             for &other in self.engine.certificates.hosts[&name].attempts.iter().rev() {
                 if other == id {
                     continue;
                 }
-                if !issued && self.view().require::<AcmeIssuanceAttempt>(other)?.state == Issued {
+                if !issued
+                    && self
+                        .view()
+                        .require_view::<AcmeIssuanceAttempt>(other)?
+                        .state()
+                        == Issued
+                {
                     issued = true;
                 } else {
                     old.push(other);
@@ -280,7 +292,7 @@ impl WriteContext<'_> {
                     .collect::<Result<Vec<_>>>()?;
                 let delta = self.prepare_changes(changes)?;
                 self.apply(
-                    self.primary_header(system::RECONCILE_CERTIFICATES),
+                    self.leader_header(system::RECONCILE_CERTIFICATES),
                     None,
                     delta,
                 )?;
@@ -293,10 +305,10 @@ impl WriteContext<'_> {
         self.reschedule(&name)
     }
 
-    fn challenge_ready(&self, a: &AcmeIssuanceAttempt) -> bool {
-        a.answering_nodes.iter().all(|id| {
-            !self.engine.certificates.connected.contains(id)
-                || a.ready_reports.iter().any(|r| r.node == *id)
+    fn challenge_ready(&self, a: &datamodel::views::core::AcmeIssuanceAttemptView) -> bool {
+        a.answering_nodes().all(|id| {
+            !self.engine.certificates.connected.contains(&id)
+                || a.ready_reports().any(|r| r.node() == id)
         })
     }
 
@@ -311,14 +323,19 @@ impl WriteContext<'_> {
                 .filter_map(|(s, id)| (s == ACME_ISSUANCE).then_some(id))
                 .collect();
             for id in attempts {
-                let mut a = self.view().require::<AcmeIssuanceAttempt>(id)?;
-                if matches!(a.state, Issued | Failed) {
+                let a = self.view().require_view::<AcmeIssuanceAttempt>(id)?;
+                if matches!(a.state(), Issued | Failed) {
                     continue;
                 }
-                if a.initiator == node {
-                    let next = self.now.saturating_add(retry(a.attempt));
-                    self.write_attempt(fail(a, "the initiator disconnected", next))?;
-                } else if a.state == ChallengePosted && self.challenge_ready(&a) {
+                if a.initiator() == node {
+                    let next = self.now.saturating_add(retry(a.attempt()));
+                    self.write_attempt(fail(
+                        a.to_owned_record()?,
+                        AcmeFailureReason::InitiatorDisconnected,
+                        next,
+                    ))?;
+                } else if a.state() == ChallengePosted && self.challenge_ready(&a) {
+                    let mut a = a.to_owned_record()?;
                     a.state = ChallengeReady;
                     self.write_attempt(a)?;
                 }

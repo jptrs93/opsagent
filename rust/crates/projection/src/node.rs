@@ -5,8 +5,8 @@ use datamodel::projections::*;
 use std::sync::Arc;
 
 mod topology;
-pub use topology::EntityReplay;
 use topology::Topology;
+pub use topology::{EntityReplay, ProjectionCursor};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NodeLeaf {
@@ -16,6 +16,7 @@ pub enum NodeLeaf {
     Ingress(Box<NodeIngress>),
     Local(SelfNode),
     Assignment(Box<Assignment>),
+    Input(Box<AssignedSource>),
     Live(Vec<LiveDeployment>),
     Peer(Peer),
     Placement(Placement),
@@ -34,11 +35,11 @@ pub struct StoreReset {
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct NodeFrame {
-    pub control: Vec<datamodel::entities::core::ControlRecord>,
+    pub control: Option<datamodel::wire::ControlSequence>,
     pub block_seq: u64,
     pub snapshot: bool,
     pub entries: BTreeMap<Path, Option<Arc<NodeLeaf>>>,
-    /// Connect.Resets travels alongside projection frames in memory.
+    /// Subscribe.Resets travels alongside projection frames in memory.
     /// Some replaces the entire set, None leaves it unchanged.
     pub resets: Option<Arc<[StoreReset]>>,
 }
@@ -104,18 +105,14 @@ impl NodeForest {
     }
 }
 
-fn peer(n: &datamodel::partitions::unredacted::Node) -> PeerNode {
-    let underlay_address = match &n.reported.underlay_address {
-        NodeReportedUnderlayAddress::IPv4Address(a) => {
-            PeerNodeUnderlayAddress::IPv4Address(a.clone())
-        }
-        NodeReportedUnderlayAddress::IPv6Address(a) => {
-            PeerNodeUnderlayAddress::IPv6Address(a.clone())
-        }
+fn peer(address: NodeReportedUnderlayAddress, wg_public_key: [u8; 32]) -> PeerNode {
+    let underlay_address = match address {
+        NodeReportedUnderlayAddress::IPv4Address(a) => PeerNodeUnderlayAddress::IPv4Address(a),
+        NodeReportedUnderlayAddress::IPv6Address(a) => PeerNodeUnderlayAddress::IPv6Address(a),
     };
     PeerNode {
         underlay_address: Some(underlay_address),
-        wg_public_key: n.reported.wg_public_key.clone(),
+        wg_public_key,
         wg_listen_port: Port(51833),
     }
 }
@@ -126,7 +123,8 @@ type Leaves = BTreeMap<Path, NodeLeaf>;
 /// Keep only the prior scopes that changed, plus the paths touched this block.
 #[derive(Default)]
 struct Changes {
-    paths: BTreeMap<Path, bool>,
+    paths: BTreeMap<Path, Option<Arc<NodeLeaf>>>,
+    local: BTreeMap<u64, BTreeSet<u64>>,
     scopes: BTreeMap<u64, BTreeSet<Path>>,
 }
 
@@ -198,11 +196,11 @@ impl NodeForest {
                 continue;
             }
             let previous = self.leaves.insert(path.clone(), Arc::new(leaf));
-            changes.paths.insert(path, previous.is_some());
+            changes.paths.insert(path, previous);
         }
         for removed in paths {
-            self.leaves.remove(&removed);
-            changes.paths.insert(removed, true);
+            let previous = self.leaves.remove(&removed);
+            changes.paths.insert(removed, previous);
         }
     }
 
@@ -215,7 +213,9 @@ impl NodeForest {
         };
         for prefix in self.scopes.get(&node)? {
             for (path, value) in self.under(prefix) {
-                frame.entries.insert(path.clone(), Some(value.clone()));
+                frame
+                    .entries
+                    .insert(path.clone(), Some(self.topology.projected(node, value)));
             }
         }
         Some(frame)
@@ -280,12 +280,20 @@ impl NodeForest {
                 resets: resets_changed.then(|| self.resets.clone()),
                 ..Default::default()
             };
-            for (path, &existed) in &changes.paths {
+            for (path, previous) in &changes.paths {
                 if includes(scope, path)
                     && let Some(value) = self.leaves.get(path)
                 {
-                    frame.entries.insert(path.clone(), Some(value.clone()));
-                } else if existed && includes(old, path) {
+                    let next = self.topology.projected(node, value);
+                    if matches!(value.as_ref(), NodeLeaf::Placement(_))
+                        && let Some(previous) = previous
+                        && includes(old, path)
+                        && self.topology.projected_before(node, previous, &changes) == next
+                    {
+                        continue;
+                    }
+                    frame.entries.insert(path.clone(), Some(next));
+                } else if previous.is_some() && includes(old, path) {
                     frame.entries.insert(path.clone(), None);
                 }
             }
@@ -295,7 +303,9 @@ impl NodeForest {
                 for prefix in scope.difference(old) {
                     for (path, value) in self.under(prefix) {
                         if !includes(old, path) {
-                            frame.entries.insert(path.clone(), Some(value.clone()));
+                            frame
+                                .entries
+                                .insert(path.clone(), Some(self.topology.projected(node, value)));
                         }
                     }
                 }
@@ -363,6 +373,7 @@ impl From<NodeFrame> for datamodel::wire::ProjectionFrame {
                         NodeLeaf::Ingress(v) => v.encoded(),
                         NodeLeaf::Local(v) => v.encoded(),
                         NodeLeaf::Assignment(v) => v.encode_leaf(),
+                        NodeLeaf::Input(v) => v.encode_leaf(),
                         NodeLeaf::Live(v) => v.encoded(),
                         NodeLeaf::Peer(v) => v.encode_leaf(),
                         NodeLeaf::Placement(v) => v.encode_leaf(),

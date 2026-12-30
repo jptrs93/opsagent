@@ -3,13 +3,16 @@
 use super::*;
 use datamodel::authority::CopyKey;
 
-fn key(v: &Value) -> Result<CopyKey> {
-    match v {
-        Value::Whole(Entity::NodeInviteKey(k)) => Ok(CopyKey::Node(*k.clone())),
-        Value::Whole(Entity::UserInviteKey(k)) => Ok(CopyKey::Invite(*k.clone())),
-        Value::Whole(Entity::UserRecoveryKey(k)) => Ok(CopyKey::Recovery(*k.clone())),
-        _ => Err(Error::Denied),
-    }
+fn key(v: &CoreView) -> Result<CopyKey> {
+    Ok(match v {
+        CoreView::Whole(EntityView::NodeInviteKey(k)) => CopyKey::Node(k.to_owned_record()?),
+        CoreView::Whole(EntityView::AgentSessionInviteKey(k)) => {
+            CopyKey::Agent(k.to_owned_record()?)
+        }
+        CoreView::Whole(EntityView::UserInviteKey(k)) => CopyKey::Invite(k.to_owned_record()?),
+        CoreView::Whole(EntityView::UserRecoveryKey(k)) => CopyKey::Recovery(k.to_owned_record()?),
+        _ => return Err(Error::Denied),
+    })
 }
 
 pub(super) fn consume(op: u32) -> Option<u32> {
@@ -20,15 +23,29 @@ pub(super) fn consume(op: u32) -> Option<u32> {
     }
 }
 
+fn node_invite_open(v: &visible::NodeInviteView<&[u8]>, at: i64) -> bool {
+    v.status() == NodeInviteStatus::Active
+        && v.expires_at().is_none_or(|t| t > at)
+        && v.max_uses().is_none_or(|max| v.uses() < max.0)
+}
+
+fn user_invite_open(v: &visible::UserInviteView<&[u8]>, at: i64) -> bool {
+    v.status() == UserInviteStatus::Active
+        && v.expires_at() > at
+        && v.max_uses().is_none_or(|max| v.uses() < max.0)
+}
+
 impl CoreVerifier {
-    fn copy_issuer(&self, key: &CopyKey, at: i64) -> Result<&UserSigningKey> {
-        let issuer = self.signer(key.issuer_id(), at)?;
-        let rights = self.permissions(Subject::User(issuer.user_id), false)?;
+    fn copy_rights(&self, key: &CopyKey, issuer: u64) -> Result<()> {
+        if let CopyKey::Agent(k) = key {
+            let v = self.get::<AgentSessionInvite>(k.invite_id)?;
+            return require(v.user_id() == issuer);
+        }
+        let rights = self.permissions(Subject::User(issuer), false)?;
         require(match key {
             CopyKey::Node(_) => rights.node(AuthzNodePermission::Enrol),
             _ => rights.is_cluster_admin(),
-        })?;
-        Ok(issuer)
+        })
     }
 
     pub(super) fn copy_create(
@@ -37,57 +54,55 @@ impl CoreVerifier {
         event: &CoreEvent,
         at: i64,
     ) -> Result<()> {
-        let c = key(&body(&event.mutations[0])?)?;
+        let c = key(&value(&event.mutations[0])?.ok_or(Error::Malformed)?)?;
         require(valid_public(c.public_key()))?;
-        let issuer = self.copy_issuer(&c, at)?;
-        crate::verifier::proof::verify_key_create(&p.tenant, event, issuer, at)?;
+        let issuer = self.signer(c.issuer_id(), at)?;
+        let proof = p.proof(event, at)?;
+        let h = &event.header;
+        require(
+            h.author_kind == Kind::User
+                && h.session.is_none()
+                && h.author == issuer.user_id()
+                && proof.key_id == issuer.id(),
+        )?;
+        self.copy_rights(&c, issuer.user_id())?;
+        signature(p, event, &proof, &issuer.public_key(), None)?;
         match c {
+            CopyKey::Agent(k) => require(crate::submission::agent_invite_open(
+                self.get::<AgentSessionInvite>(k.invite_id)?,
+                at,
+            )),
             CopyKey::Node(k) => {
-                let Value::NodeInvite(v) = self.get((NODE_INVITE, k.invite_id))? else {
-                    unreachable!()
-                };
-                require(
-                    v.revoked_at.is_none()
-                        && v.expires_at.is_none_or(|t| t > at)
-                        && v.max_uses.is_none_or(|max| v.uses < max.0),
-                )
+                require(node_invite_open(&self.get::<NodeInvite>(k.invite_id)?, at))
             }
             CopyKey::Invite(k) => {
-                let Value::UserInvite(v) = self.get((USER_INVITE, k.invite_id))? else {
-                    unreachable!()
-                };
-                require(
-                    v.revoked_at.is_none()
-                        && v.expires_at > at
-                        && v.max_uses.is_none_or(|max| v.uses < max.0),
-                )
+                require(user_invite_open(&self.get::<UserInvite>(k.invite_id)?, at))
             }
             CopyKey::Recovery(k) => {
-                let Value::UserRecovery(r) = self.get((USER_RECOVERY, k.recovery_id))? else {
-                    unreachable!()
-                };
+                let r = self.get::<UserRecovery>(k.recovery_id)?;
                 require(
-                    r.user_id == k.target_user_id
-                        && r.revoked_at.is_none()
-                        && r.redeemed_at.is_none()
-                        && r.expires_at > at
-                        && matches!(
-                            self.user(r.user_id)?.status,
-                            UserStatus::Active | UserStatus::RecoveringLocked
-                        ),
+                    r.user_id() == k.target_user_id
+                        && r.status() == UserRecoveryStatus::Active
+                        && r.expires_at() > at
+                        && self.get::<User>(r.user_id())?.status() == UserStatus::Active,
                 )
             }
         }
     }
 
-    pub(super) fn link(&self, p: &AuthorityPolicy, f: &CoreStreamFrame, i: usize) -> Result<()> {
-        let e = &f.events[i];
+    pub(super) fn link(
+        &self,
+        p: &AuthorityPolicy,
+        write: &CoreEvent,
+        e: &CoreEvent,
+        at: i64,
+        next: Option<&CoreEvent>,
+    ) -> Result<()> {
         let h = &e.header;
         let id = h.author;
-        let at = f.time;
         require(h.session.is_none())?;
         if let Some(op) = consume(h.operation_id) {
-            let next = f.events.get(i + 1).ok_or(Error::Denied)?;
+            let next = next.ok_or(Error::Denied)?;
             require(
                 next.header.operation_id == op
                     && next
@@ -96,64 +111,42 @@ impl CoreVerifier {
                         .is_some_and(|m| m.header.entity_id == id),
             )?;
         }
-        let first = body(&e.mutations[0])?;
+        let first = &e.mutations[0];
         let mut target = 0;
-        match (h.operation_id, h.author_kind, first) {
-            (client::REDEEM_RECOVERY, Kind::UserRecovery, Value::User(u)) => {
-                let Value::UserRecovery(r) = self.get((USER_RECOVERY, id))? else {
-                    unreachable!()
-                };
-                target = r.user_id;
+        match (h.operation_id, h.author_kind) {
+            (client::REDEEM_RECOVERY, Kind::UserRecovery) => {
+                let u = stated::<User>(first)?;
+                let r = self.get::<UserRecovery>(id)?;
+                target = r.user_id();
                 require(
-                    u.id == target
+                    u.id() == target
                         && e.mutations[1].header.entity_id == id
-                        && r.revoked_at.is_none()
-                        && r.redeemed_at.is_none()
-                        && r.expires_at > at
-                        && u.status == UserStatus::RecoveringLocked
-                        && matches!(
-                            self.user(target)?.status,
-                            UserStatus::Active | UserStatus::RecoveringLocked
-                        ),
+                        && r.status() == UserRecoveryStatus::Active
+                        && r.expires_at() > at
+                        && u.status() == UserStatus::RecoveringLocked
+                        && self.get::<User>(target)?.status() == UserStatus::Active,
                 )?;
-                self.replace_keys(p, target, &e.mutations[2..], true)?;
+                self.replace_keys(target, &e.mutations[2..], true)?;
             }
-            (client::ACCEPT_INVITE, Kind::UserInvite, Value::User(u)) => {
-                let Value::UserInvite(v) = self.get((USER_INVITE, id))? else {
-                    unreachable!()
-                };
+            (client::ACCEPT_INVITE, Kind::UserInvite) => {
+                let u = stated::<User>(first)?;
                 require(
-                    v.expires_at > at
-                        && u.invite == Some(id)
-                        && u.status == UserStatus::UnapprovedLocked,
+                    user_invite_open(&self.get::<UserInvite>(id)?, at)
+                        && u.invite() == Some(id)
+                        && u.status() == UserStatus::UnapprovedLocked,
                 )?;
-                self.replace_keys(p, u.id, &e.mutations[1..], false)?;
+                self.replace_keys(u.id(), &e.mutations[2..], false)?;
             }
-            (client::ENROLLMENT_REQUEST, Kind::NodeInvite, Value::Node(n)) => {
-                let Value::NodeInvite(v) = self.get((NODE_INVITE, id))? else {
-                    unreachable!()
-                };
+            (client::ENROLLMENT_REQUEST, Kind::NodeInvite) => {
+                let n = stated::<Node>(first)?;
                 require(
-                    v.expires_at.is_none_or(|t| t > at)
-                        && v.revoked_at.is_none()
-                        && v.max_uses.is_none_or(|max| v.uses < max.0)
-                        && valid_public(
-                            n.signing_public_key
-                                .0
-                                .as_slice()
-                                .try_into()
-                                .map_err(|_| Error::Denied)?,
-                        )
-                        && n.invite == Some(id)
-                        && n.status == NodeLifecycleStatus::EnrollmentRequested,
+                    node_invite_open(&self.get::<NodeInvite>(id)?, at)
+                        && n.invite() == Some(id)
+                        && n.status() == NodeLifecycleStatus::EnrollmentRequested,
                 )?;
+                crate::verifier::proof::check_enrollment(&p.tenant, &n)?;
             }
             _ => return Err(Error::Denied),
-        }
-        // Only locked user candidates may omit proof under the optional policy.
-        // Recovery can revoke active credentials and always requires both proofs.
-        if !p.verify_invites && e.signature.is_none() && h.operation_id == client::ACCEPT_INVITE {
-            return Ok(());
         }
         let kind = match h.operation_id {
             client::ENROLLMENT_REQUEST => NODE_INVITE_KEY,
@@ -161,10 +154,13 @@ impl CoreVerifier {
             client::REDEEM_RECOVERY => USER_RECOVERY_KEY,
             _ => return Err(Error::Denied),
         };
-        let proof = p.proof(e, at)?;
-        let c = key(self.get((kind, proof.key_id))?)?;
+        let proof = p.proof(write, at)?;
+        let c = key(self.live((kind, proof.key_id))?)?;
         require(c.parent_id() == id && c.target_user_id() == target)?;
-        self.copy_issuer(&c, at)?;
-        signature(p, e, &proof, c.public_key(), None)
+        // Only registration requires the temporary key itself to be live.
+        let issuer = self.get::<UserSigningKey>(c.issuer_id())?;
+        self.credential(issuer.user_key_id(), issuer.user_id())?;
+        self.copy_rights(&c, issuer.user_id())?;
+        signature(p, write, &proof, c.public_key(), None)
     }
 }

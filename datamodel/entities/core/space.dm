@@ -1,6 +1,7 @@
-/// There is no space 0. What the cluster itself holds, the system secrets,
-/// is in no space. Creation reserves the first pending CustodialKey
-/// in the same block. An assigned custodian initiates its mint later.
+/// There is no space 0. Cluster resources are in no space. Creation reserves the first pending CustodialKey
+/// in the same block. An entitled custodian initiates its mint later. A
+/// custody scope names the space by its number alone, so an entitlement of
+/// the control state can name a space that is gone, and then covers nothing.
 type Space@R8 {
     id@1: SpaceNumber [key]
     name@2: Label
@@ -19,12 +20,12 @@ type Space@R8 {
     }
     laws global {
         delete_needs_unused@4 on delete {
-            prose "A Space cannot be deleted while a Deployment, Secret, PlainValue, VaultDirectory, Asset or AssetDirectory is in it, or while an address reference of a Deployment, a NetworkPolicy, a NodeAccessPolicy, a SpaceDomainPolicy, an AuthzGrant, an AuthzGrantTemplate or an explicit space list in a CustodyAssignment names it."
+            prose "Deletion requires the removal of local grants, templates, service accounts, sources, deployments, publications, network policies, files and directories. No DomainAllocation, NodeAccessPolicy or cluster Source may still select this space by ID. An external connectivity reference does not prevent deletion."
         }
     }
     laws access {
         permissions@1 {
-            prose "Viewing a Space requires it to be visible. Creating, updating or deleting one requires space.manage."
+            prose "A Space is visible to a viewer if and only if the viewer holds space.manage, holds space_administration.recover as a person or, after delegation and denies, holds at least one permission on an entity in that space. A permission covering future entities counts even when the space is empty. Visibility of the Space grants no access to its contents. The space register belongs to the cluster. Creating, updating or deleting a Space requires space.manage. The first administrator is appointed by a separate SpaceGrant."
         }
     }
 }

@@ -13,15 +13,8 @@ pub mod redacted {
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub struct AgentSessionInvite {
         pub label: Option<core::Label>,
-        pub link_key: String,
     }
-    record!(AgentSessionInvite, label: 2, link_key: 8);
-
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    pub struct Asset {
-        pub key: core::FileName,
-    }
-    record!(Asset, key: 2);
+    record!(AgentSessionInvite, label: 2);
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub struct AssetContent {
@@ -37,11 +30,17 @@ pub mod redacted {
     record!(AssetDirectory, key: 3);
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    pub struct Threshold {
-        pub wrapped_custodian_share: core::AsymmetricWrap,
-        pub wrapped_primary_share: core::AsymmetricWrap,
+    pub struct AssetPlacement {
+        pub key: core::FileName,
     }
-    record!(Threshold, wrapped_custodian_share: 3, wrapped_primary_share: 4);
+    record!(AssetPlacement, key: 3);
+
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    pub struct Threshold {
+        pub wrapped_custodian_share: core::SealedCopy,
+        pub wrapped_leader_share: core::SealedCopy,
+    }
+    record!(Threshold, wrapped_custodian_share: 3, wrapped_leader_share: 4);
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub enum CustodialKeyRecoveryMaterial {
@@ -105,16 +104,16 @@ pub mod redacted {
     record!(Deployment, spec: 4);
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    pub struct GuardKeyRecovery {
+        pub wrap: core::SealedCopy,
+    }
+    record!(GuardKeyRecovery, wrap: 4);
+
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub struct InstanceSession {
         pub secret_hash: [u8; 32],
     }
     record!(InstanceSession, secret_hash: 5);
-
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    pub struct NodeReported {
-        pub key_material: Option<core::KeyMaterialStatus>,
-    }
-    record!(NodeReported, key_material: 8);
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub enum NodeProfileChoice {
@@ -125,17 +124,15 @@ pub mod redacted {
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub struct Node {
-        pub reported: redacted::NodeReported,
         pub profile: Option<redacted::NodeProfileChoice>,
     }
-    record!(Node, reported: 4, profile: 7);
+    record!(Node, profile: 7);
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub struct NodeInvite {
         pub label: Option<core::Label>,
-        pub link_key: String,
     }
-    record!(NodeInvite, label: 2, link_key: 7);
+    record!(NodeInvite, label: 2);
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub struct NodeProfile {
@@ -147,42 +144,33 @@ pub mod redacted {
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub struct PlainValue {
-        pub key: core::FileName,
         pub value: String,
     }
-    record!(PlainValue, key: 2, value: 4);
+    record!(PlainValue, value: 4);
+
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    pub struct PlainValuePlacement {
+        pub key: core::FileName,
+    }
+    record!(PlainValuePlacement, key: 3);
+
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    pub struct PrincipalInventory {
+        pub material: core::KeyMaterialStatus,
+    }
+    record!(PrincipalInventory, material: 4);
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub struct Secret {
-        pub sealed: Option<core::SecretSealed>,
-        pub value: Option<core::NonEmptyBytes>,
+        pub sealed: Option<core::CustodialSealed>,
     }
-    record!(Secret, sealed: 4, value: 5);
+    record!(Secret, sealed: 4);
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    pub struct Machine {
-        pub wrap: core::SymmetricWrap,
+    pub struct SecretPlacement {
+        pub key: core::FileName,
     }
-    record!(Machine, wrap: 2);
-
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    pub struct Recovery {
-        pub wrap: core::RecoveryWrap,
-    }
-    record!(Recovery, wrap: 2);
-
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    pub enum SecretKeyslotRecipient {
-        Machine(redacted::Machine),
-        Recovery(redacted::Recovery),
-    }
-    union!(SecretKeyslotRecipient, Machine: 1, Recovery: 2);
-
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    pub struct SecretKeyslot {
-        pub recipient: redacted::SecretKeyslotRecipient,
-    }
-    record!(SecretKeyslot, recipient: 4);
+    record!(SecretPlacement, key: 3);
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub enum PublicListenerTls {
@@ -230,25 +218,22 @@ pub mod redacted {
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub struct User {
-        pub name: Option<core::NonEmptyString>,
         pub web_authn_id: Vec<u8>,
-        pub email: Option<core::NonEmptyString>,
-        pub password_hash: Option<core::NonEmptyString>,
     }
-    record!(User, name: 2, web_authn_id: 3, email: 4, password_hash: 5);
+    record!(User, web_authn_id: 3);
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub struct UserInvite {
         pub label: Option<core::Label>,
-        pub link_key: String,
     }
-    record!(UserInvite, label: 2, link_key: 8);
+    record!(UserInvite, label: 2);
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    pub struct UserRecovery {
-        pub link_key: String,
+    pub struct UserProfile {
+        pub name: Option<core::NonEmptyString>,
+        pub email: Option<core::NonEmptyString>,
     }
-    record!(UserRecovery, link_key: 6);
+    record!(UserProfile, name: 2, email: 4);
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub struct VaultDirectory {
@@ -279,13 +264,12 @@ pub mod redacted {
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub struct RunnerStatus {
         pub running_pid: Option<core::PositiveU32>,
-        pub running_artifact: String,
-        pub network_diagnostics: Vec<String>,
+        pub running_artifact: Option<core::ImageReference>,
         pub exit_code: Option<i32>,
         pub crash_reason: Option<reported::CrashReason>,
-        pub devices: Vec<String>,
+        pub devices: Vec<core::DeviceId>,
     }
-    record!(RunnerStatus, running_pid: 1, running_artifact: 2, network_diagnostics: 6, exit_code: 7, crash_reason: 8, devices: 9);
+    record!(RunnerStatus, running_pid: 1, running_artifact: 2, exit_code: 7, crash_reason: 8, devices: 9);
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub struct InstanceStatus {
@@ -314,12 +298,14 @@ pub mod redacted {
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub struct NodeReportedStatus {
-        pub missing_accounts: Vec<String>,
-        pub failures: Vec<reported::ReconcileFailure>,
+        pub missing_accounts: Vec<core::AccountName>,
+        pub failures: reported::ReconcileFailures,
         pub proxy: Option<reported::ProxyStatus>,
-        pub runtime_versions: String,
+        pub runtime_versions: reported::RuntimeVersions,
+        pub nvidia_driver_version: Option<core::SoftwareVersion>,
+        pub nvidia_container_toolkit_version: Option<core::SoftwareVersion>,
     }
-    record!(NodeReportedStatus, missing_accounts: 3, failures: 4, proxy: 5, runtime_versions: 6);
+    record!(NodeReportedStatus, missing_accounts: 3, failures: 4, proxy: 5, runtime_versions: 6, nvidia_driver_version: 7, nvidia_container_toolkit_version: 8);
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub struct UserSession {
@@ -330,21 +316,17 @@ pub mod redacted {
     record!(UserSession, requesting_address: 6, user_agent: 7, token_hash: 8);
 
     pub type Instance = Empty;
+    pub type Asset = Empty;
     pub type NetworkPolicy = Empty;
     pub type Space = Empty;
-    pub type AuthzGrantTemplate = Empty;
-    pub type AuthzGrant = Empty;
     pub type NixStoreGeneration = Empty;
-    pub type SpaceDomainPolicy = Empty;
     pub type NodeAccessPolicy = Empty;
     pub type AcmeIssuanceAttempt = Empty;
-    pub type ServiceAccount = Empty;
-    pub type RootKey = Empty;
+    pub type UserRecovery = Empty;
+    pub type SpaceServiceAccount = Empty;
     pub type CustodialKey = Empty;
-    pub type CustodyAssignment = Empty;
     pub type CustodianPair = Empty;
     pub type CustodianContribution = Empty;
-    pub type ControlRecord = Empty;
     pub type Ingress = Empty;
     pub type UserKey = Empty;
     pub type UserSigningKey = Empty;
@@ -352,6 +334,17 @@ pub mod redacted {
     pub type UserInviteKey = Empty;
     pub type UserRecoveryKey = Empty;
     pub type NodeInviteKey = Empty;
+    pub type AgentSessionInviteKey = Empty;
+    pub type GuardKey = Empty;
+    pub type ControlWrite = Empty;
+    pub type ParticipantConnectivity = Empty;
+    pub type ClusterGrant = Empty;
+    pub type SpaceGrant = Empty;
+    pub type ClusterGrantTemplate = Empty;
+    pub type SpaceGrantTemplate = Empty;
+    pub type DomainAllocation = Empty;
+    pub type Source = Empty;
+    pub type ClusterServiceAccount = Empty;
 }
 pub mod unredacted {
     use super::*;
@@ -362,19 +355,10 @@ pub mod unredacted {
         pub max_uses: Option<core::PositiveU32>,
         pub uses: u32,
         pub expires_at: i64,
-        pub revoked_at: Option<i64>,
+        pub status: core::AgentSessionInviteStatus,
         pub user_id: u64,
     }
-    record!(AgentSessionInvite, id: 1, max_uses: 3, uses: 4, expires_at: 5, revoked_at: 6, user_id: 7);
-
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    pub struct Asset {
-        pub id: u64,
-        pub space_id: core::SpaceNumber,
-        pub content_id: u64,
-        pub directory_id: Option<u64>,
-    }
-    record!(Asset, id: 1, space_id: 3, content_id: 4, directory_id: 5);
+    record!(AgentSessionInvite, id: 1, max_uses: 3, uses: 4, expires_at: 5, status: 6, user_id: 7);
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub struct AssetContent {
@@ -394,11 +378,19 @@ pub mod unredacted {
     record!(AssetDirectory, id: 1, space_id: 2, parent_id: 4);
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    pub struct AssetPlacement {
+        pub asset_id: u64,
+        pub space_id: core::SpaceNumber,
+        pub directory_id: Option<u64>,
+    }
+    record!(AssetPlacement, asset_id: 1, space_id: 2, directory_id: 4);
+
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub struct Threshold {
         pub custodian_point: [u8; 32],
-        pub primary_point: [u8; 32],
+        pub leader_point: [u8; 32],
     }
-    record!(Threshold, custodian_point: 1, primary_point: 2);
+    record!(Threshold, custodian_point: 1, leader_point: 2);
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub enum CustodialKeyRecoveryMaterial {
@@ -411,10 +403,10 @@ pub mod unredacted {
     pub struct CustodialKeyRecovery {
         pub id: u64,
         pub key_id: u64,
-        pub root_key_id: u64,
+        pub recipient: core::WrappingKeyRef,
         pub material: unredacted::CustodialKeyRecoveryMaterial,
     }
-    record!(CustodialKeyRecovery, id: 1, key_id: 2, root_key_id: 3, material: 4);
+    record!(CustodialKeyRecovery, id: 1, key_id: 2, recipient: 3, material: 4);
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub enum ContainerRuntimeDefaultVolume {
@@ -442,10 +434,14 @@ pub mod unredacted {
         pub container: unredacted::Container,
         pub upgrade_strategy: core::ContainerSpecUpgradeStrategy,
         pub networking: core::NetworkingConfig,
-        pub service_account: Option<u64>,
+        pub service_account: Option<core::ServiceAccountRef>,
         pub uses_host_mounts: bool,
+        pub source_ref: core::SourceRef,
+        pub artifact_sha256: Option<[u8; 32]>,
+        pub input_signature: Option<[u8; 64]>,
+        pub input_digest: [u8; 32],
     }
-    record!(ContainerSpec, container: 1, upgrade_strategy: 2, networking: 3, service_account: 4, uses_host_mounts: 5);
+    record!(ContainerSpec, container: 1, upgrade_strategy: 2, networking: 3, service_account: 4, uses_host_mounts: 5, source_ref: 6, artifact_sha256: 7, input_signature: 8, input_digest: 9);
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub enum DeploymentSpec {
@@ -466,26 +462,22 @@ pub mod unredacted {
     record!(Deployment, id: 1, name: 2, space_id: 3, spec: 4, scheduling: 5, volume_id: 6, dependencies: 7);
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    pub struct GuardKeyRecovery {
+        pub id: u64,
+        pub guard_key_id: u64,
+        pub recipient: core::WrappingKeyRef,
+    }
+    record!(GuardKeyRecovery, id: 1, guard_key_id: 2, recipient: 3);
+
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub struct InstanceSession {
         pub id: u64,
-        pub service_account_id: u64,
+        pub service_account: core::ServiceAccountRef,
         pub instance_id: u64,
         pub node_id: u64,
         pub signing_public_key: Option<[u8; 32]>,
     }
-    record!(InstanceSession, id: 1, service_account_id: 2, instance_id: 3, node_id: 4, signing_public_key: 6);
-
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    pub struct NodeReported {
-        pub identifier: String,
-        pub underlay_address: core::NodeReportedUnderlayAddress,
-        pub wg_public_key: String,
-        pub host_addresses: Vec<core::NodeReportedHostAddresses>,
-        pub architecture: Option<core::CpuArchitecture>,
-        pub capacity: Option<core::NodeCapacity>,
-        pub release: Option<core::RunningRelease>,
-    }
-    record!(NodeReported, identifier: 1, underlay_address: 2, wg_public_key: 3, host_addresses: 4, architecture: 5, capacity: 6, release: 7);
+    record!(InstanceSession, id: 1, service_account: 2, instance_id: 3, node_id: 4, signing_public_key: 6);
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub enum NodeProfileChoice {
@@ -499,14 +491,15 @@ pub mod unredacted {
         pub id: u64,
         pub status: core::NodeLifecycleStatus,
         pub operator: core::NodeOperator,
-        pub reported: unredacted::NodeReported,
+        pub reported: core::NodeReported,
         pub invite: Option<u64>,
         pub release: Option<core::NodeRelease>,
         pub profile: Option<unredacted::NodeProfileChoice>,
-        pub signing_public_key: core::NonEmptyBytes,
+        pub signing_key: core::NodeSigningKey,
         pub capabilities: core::NodeCapabilities,
+        pub enrollment_signature: Option<[u8; 64]>,
     }
-    record!(Node, id: 1, status: 2, operator: 3, reported: 4, invite: 5, release: 6, profile: 7, signing_public_key: 8, capabilities: 9);
+    record!(Node, id: 1, status: 2, operator: 3, reported: 4, invite: 5, release: 6, profile: 7, signing_key: 8, capabilities: 9, enrollment_signature: 10);
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub struct NodeInvite {
@@ -514,9 +507,9 @@ pub mod unredacted {
         pub max_uses: Option<core::PositiveU32>,
         pub uses: u32,
         pub expires_at: Option<i64>,
-        pub revoked_at: Option<i64>,
+        pub status: core::NodeInviteStatus,
     }
-    record!(NodeInvite, id: 1, max_uses: 3, uses: 4, expires_at: 5, revoked_at: 6);
+    record!(NodeInvite, id: 1, max_uses: 3, uses: 4, expires_at: 5, status: 6);
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub struct NodeProfile {
@@ -528,46 +521,41 @@ pub mod unredacted {
     pub struct PlainValue {
         pub id: u64,
         pub space_id: core::SpaceNumber,
+    }
+    record!(PlainValue, id: 1, space_id: 3);
+
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    pub struct PlainValuePlacement {
+        pub plain_value_id: u64,
+        pub space_id: core::SpaceNumber,
         pub directory_id: Option<u64>,
     }
-    record!(PlainValue, id: 1, space_id: 3, directory_id: 5);
+    record!(PlainValuePlacement, plain_value_id: 1, space_id: 2, directory_id: 4);
+
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    pub struct PrincipalInventory {
+        pub id: u64,
+        pub principal_id: u32,
+        pub signing_key: control::SigningKey,
+    }
+    record!(PrincipalInventory, id: 1, principal_id: 2, signing_key: 3);
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub struct Secret {
         pub id: u64,
-        pub key: core::FileName,
+        pub space_id: Option<core::SpaceNumber>,
+        pub purpose: Option<core::SystemSecretPurpose>,
+        pub ingress_hostname: Option<core::Hostname>,
+    }
+    record!(Secret, id: 1, space_id: 3, purpose: 7, ingress_hostname: 8);
+
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    pub struct SecretPlacement {
+        pub secret_id: u64,
         pub space_id: Option<core::SpaceNumber>,
         pub directory_id: Option<u64>,
     }
-    record!(Secret, id: 1, key: 2, space_id: 3, directory_id: 6);
-
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    pub struct Machine {
-        pub node_id: u64,
-    }
-    record!(Machine, node_id: 1);
-
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    pub struct Recovery {
-        pub root_key_id: u64,
-    }
-    record!(Recovery, root_key_id: 1);
-
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    pub enum SecretKeyslotRecipient {
-        Machine(unredacted::Machine),
-        Recovery(unredacted::Recovery),
-    }
-    union!(SecretKeyslotRecipient, Machine: 1, Recovery: 2);
-
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    pub struct SecretKeyslot {
-        pub id: u64,
-        pub purpose: core::KeyPurpose,
-        pub key_version: core::PositiveU32,
-        pub recipient: unredacted::SecretKeyslotRecipient,
-    }
-    record!(SecretKeyslot, id: 1, purpose: 2, key_version: 3, recipient: 4);
+    record!(SecretPlacement, secret_id: 1, space_id: 2, directory_id: 4);
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub enum PublicListenerTls {
@@ -602,12 +590,12 @@ pub mod unredacted {
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub struct ClusterSettings {
-        pub repo: core::RepoSettings,
         pub auth: core::AuthSettings,
         pub host: unredacted::ClusterSettingsHost,
         pub retention: core::RetentionPolicy,
+        pub discovery: Option<core::Discovery>,
     }
-    record!(ClusterSettings, repo: 1, auth: 3, host: 5, retention: 6);
+    record!(ClusterSettings, auth: 3, host: 5, retention: 6, discovery: 7);
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub struct SystemConfig {
@@ -632,20 +620,16 @@ pub mod unredacted {
         pub max_uses: Option<core::PositiveU32>,
         pub uses: u32,
         pub expires_at: i64,
-        pub revoked_at: Option<i64>,
-        pub grants: Vec<core::UserInviteGrants>,
+        pub status: core::UserInviteStatus,
+        pub grants: Vec<core::SuggestedGrant>,
     }
-    record!(UserInvite, id: 1, max_uses: 3, uses: 4, expires_at: 5, revoked_at: 6, grants: 7);
+    record!(UserInvite, id: 1, max_uses: 3, uses: 4, expires_at: 5, status: 6, grants: 7);
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    pub struct UserRecovery {
-        pub id: u64,
+    pub struct UserProfile {
         pub user_id: u64,
-        pub expires_at: i64,
-        pub revoked_at: Option<i64>,
-        pub redeemed_at: Option<i64>,
     }
-    record!(UserRecovery, id: 1, user_id: 2, expires_at: 3, revoked_at: 4, redeemed_at: 5);
+    record!(UserProfile, user_id: 1);
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub struct VaultDirectory {
@@ -658,9 +642,9 @@ pub mod unredacted {
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub struct AgentToken {
         pub prefix: core::NonEmptyString,
-        pub expires_at: i64,
+        pub lifetime: i64,
     }
-    record!(AgentToken, prefix: 2, expires_at: 3);
+    record!(AgentToken, prefix: 2, lifetime: 3);
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub struct AgentSession {
@@ -668,12 +652,12 @@ pub mod unredacted {
         pub session_id: core::NonEmptyString,
         pub user_id: u64,
         pub status: reported::AgentSessionStatus,
-        pub approved_at: Option<i64>,
         pub token: Option<unredacted::AgentToken>,
         pub invite: Option<u64>,
         pub requested_signing_key: Option<[u8; 32]>,
+        pub signing_key_id: Option<u64>,
     }
-    record!(AgentSession, id: 1, session_id: 2, user_id: 3, status: 4, approved_at: 5, token: 8, invite: 9, requested_signing_key: 10);
+    record!(AgentSession, id: 1, session_id: 2, user_id: 3, status: 4, token: 8, invite: 9, requested_signing_key: 10, signing_key_id: 11);
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub struct DeploymentMetricsChunk {
@@ -757,28 +741,24 @@ pub mod unredacted {
         pub id: u64,
         pub session_id: core::NonEmptyString,
         pub user_id: u64,
-        pub expires_at: i64,
-        pub revoked_at: Option<i64>,
+        pub lifetime: i64,
+        pub status: reported::UserSessionStatus,
         pub user_key_id: Option<u64>,
     }
-    record!(UserSession, id: 1, session_id: 2, user_id: 3, expires_at: 4, revoked_at: 5, user_key_id: 9);
+    record!(UserSession, id: 1, session_id: 2, user_id: 3, lifetime: 4, status: 5, user_key_id: 9);
 
     pub type Instance = core::Instance;
+    pub type Asset = core::Asset;
     pub type NetworkPolicy = core::NetworkPolicy;
     pub type Space = core::Space;
-    pub type AuthzGrantTemplate = core::AuthzGrantTemplate;
-    pub type AuthzGrant = core::AuthzGrant;
     pub type NixStoreGeneration = core::NixStoreGeneration;
-    pub type SpaceDomainPolicy = core::SpaceDomainPolicy;
     pub type NodeAccessPolicy = core::NodeAccessPolicy;
     pub type AcmeIssuanceAttempt = core::AcmeIssuanceAttempt;
-    pub type ServiceAccount = core::ServiceAccount;
-    pub type RootKey = core::RootKey;
+    pub type UserRecovery = core::UserRecovery;
+    pub type SpaceServiceAccount = core::SpaceServiceAccount;
     pub type CustodialKey = core::CustodialKey;
-    pub type CustodyAssignment = core::CustodyAssignment;
     pub type CustodianPair = core::CustodianPair;
     pub type CustodianContribution = core::CustodianContribution;
-    pub type ControlRecord = core::ControlRecord;
     pub type Ingress = core::Ingress;
     pub type UserKey = core::UserKey;
     pub type UserSigningKey = core::UserSigningKey;
@@ -786,22 +766,30 @@ pub mod unredacted {
     pub type UserInviteKey = core::UserInviteKey;
     pub type UserRecoveryKey = core::UserRecoveryKey;
     pub type NodeInviteKey = core::NodeInviteKey;
+    pub type AgentSessionInviteKey = core::AgentSessionInviteKey;
+    pub type GuardKey = core::GuardKey;
+    pub type ControlWrite = core::ControlWrite;
+    pub type ParticipantConnectivity = core::ParticipantConnectivity;
+    pub type ClusterGrant = core::ClusterGrant;
+    pub type SpaceGrant = core::SpaceGrant;
+    pub type ClusterGrantTemplate = core::ClusterGrantTemplate;
+    pub type SpaceGrantTemplate = core::SpaceGrantTemplate;
+    pub type DomainAllocation = core::DomainAllocation;
+    pub type Source = core::Source;
+    pub type ClusterServiceAccount = core::ClusterServiceAccount;
 }
 
 impl From<core::LogicalAgentSessionInvite> for core::AgentSessionInvite {
     fn from(v: core::LogicalAgentSessionInvite) -> Self {
         let (redacted, unredacted) = {
             (
-                redacted::AgentSessionInvite {
-                    label: v.label,
-                    link_key: v.link_key,
-                },
+                redacted::AgentSessionInvite { label: v.label },
                 unredacted::AgentSessionInvite {
                     id: v.id,
                     max_uses: v.max_uses,
                     uses: v.uses,
                     expires_at: v.expires_at,
-                    revoked_at: v.revoked_at,
+                    status: v.status,
                     user_id: v.user_id,
                 },
             )
@@ -825,9 +813,8 @@ impl TryFrom<core::AgentSessionInvite> for core::LogicalAgentSessionInvite {
             max_uses: u.max_uses,
             uses: u.uses,
             expires_at: u.expires_at,
-            revoked_at: u.revoked_at,
+            status: u.status,
             user_id: u.user_id,
-            link_key: r.link_key,
         })
     }
 }
@@ -845,65 +832,6 @@ impl Record for core::AgentSessionInvite {
         let mut reader = Reader::new(bytes);
         let redacted: redacted::AgentSessionInvite = Value::get(Present(2), &mut reader)?;
         let unredacted: unredacted::AgentSessionInvite = Value::get(Present(3), &mut reader)?;
-        reader.finish()?;
-        let entity = Self {
-            redacted,
-            unredacted,
-        };
-        entity.validate_partitions()?;
-        Ok(entity)
-    }
-}
-
-impl From<core::LogicalAsset> for core::Asset {
-    fn from(v: core::LogicalAsset) -> Self {
-        let (redacted, unredacted) = {
-            (
-                redacted::Asset { key: v.key },
-                unredacted::Asset {
-                    id: v.id,
-                    space_id: v.space_id,
-                    content_id: v.content_id,
-                    directory_id: v.directory_id,
-                },
-            )
-        };
-        Self {
-            redacted,
-            unredacted,
-        }
-    }
-}
-impl TryFrom<core::Asset> for core::LogicalAsset {
-    type Error = Malformed;
-    fn try_from(v: core::Asset) -> Result<Self, Malformed> {
-        let core::Asset {
-            redacted: r,
-            unredacted: u,
-        } = v;
-        Ok(core::LogicalAsset {
-            id: u.id,
-            key: r.key,
-            space_id: u.space_id,
-            content_id: u.content_id,
-            directory_id: u.directory_id,
-        })
-    }
-}
-impl core::Asset {
-    pub fn validate_partitions(&self) -> Result<(), Malformed> {
-        Ok(())
-    }
-}
-impl Record for core::Asset {
-    fn encode(&self, out: &mut Vec<u8>) {
-        self.redacted.put(Present(2), out);
-        self.unredacted.put(Present(3), out);
-    }
-    fn decode(bytes: &[u8]) -> Result<Self, Malformed> {
-        let mut reader = Reader::new(bytes);
-        let redacted: redacted::Asset = Value::get(Present(2), &mut reader)?;
-        let unredacted: unredacted::Asset = Value::get(Present(3), &mut reader)?;
         reader.finish()?;
         let entity = Self {
             redacted,
@@ -1034,15 +962,72 @@ impl Record for core::AssetDirectory {
     }
 }
 
+impl From<core::LogicalAssetPlacement> for core::AssetPlacement {
+    fn from(v: core::LogicalAssetPlacement) -> Self {
+        let (redacted, unredacted) = {
+            (
+                redacted::AssetPlacement { key: v.key },
+                unredacted::AssetPlacement {
+                    asset_id: v.asset_id,
+                    space_id: v.space_id,
+                    directory_id: v.directory_id,
+                },
+            )
+        };
+        Self {
+            redacted,
+            unredacted,
+        }
+    }
+}
+impl TryFrom<core::AssetPlacement> for core::LogicalAssetPlacement {
+    type Error = Malformed;
+    fn try_from(v: core::AssetPlacement) -> Result<Self, Malformed> {
+        let core::AssetPlacement {
+            redacted: r,
+            unredacted: u,
+        } = v;
+        Ok(core::LogicalAssetPlacement {
+            asset_id: u.asset_id,
+            space_id: u.space_id,
+            key: r.key,
+            directory_id: u.directory_id,
+        })
+    }
+}
+impl core::AssetPlacement {
+    pub fn validate_partitions(&self) -> Result<(), Malformed> {
+        Ok(())
+    }
+}
+impl Record for core::AssetPlacement {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.redacted.put(Present(2), out);
+        self.unredacted.put(Present(3), out);
+    }
+    fn decode(bytes: &[u8]) -> Result<Self, Malformed> {
+        let mut reader = Reader::new(bytes);
+        let redacted: redacted::AssetPlacement = Value::get(Present(2), &mut reader)?;
+        let unredacted: unredacted::AssetPlacement = Value::get(Present(3), &mut reader)?;
+        reader.finish()?;
+        let entity = Self {
+            redacted,
+            unredacted,
+        };
+        entity.validate_partitions()?;
+        Ok(entity)
+    }
+}
+
 pub fn split_threshold(v: core::Threshold) -> (redacted::Threshold, unredacted::Threshold) {
     (
         redacted::Threshold {
             wrapped_custodian_share: v.wrapped_custodian_share,
-            wrapped_primary_share: v.wrapped_primary_share,
+            wrapped_leader_share: v.wrapped_leader_share,
         },
         unredacted::Threshold {
             custodian_point: v.custodian_point,
-            primary_point: v.primary_point,
+            leader_point: v.leader_point,
         },
     )
 }
@@ -1052,9 +1037,9 @@ pub fn merge_threshold(
 ) -> Result<core::Threshold, Malformed> {
     Ok(core::Threshold {
         custodian_point: u.custodian_point,
-        primary_point: u.primary_point,
+        leader_point: u.leader_point,
         wrapped_custodian_share: r.wrapped_custodian_share,
-        wrapped_primary_share: r.wrapped_primary_share,
+        wrapped_leader_share: r.wrapped_leader_share,
     })
 }
 
@@ -1111,7 +1096,7 @@ impl From<core::LogicalCustodialKeyRecovery> for core::CustodialKeyRecovery {
                 unredacted::CustodialKeyRecovery {
                     id: v.id,
                     key_id: v.key_id,
-                    root_key_id: v.root_key_id,
+                    recipient: v.recipient,
                     material: u_material,
                 },
             )
@@ -1132,7 +1117,7 @@ impl TryFrom<core::CustodialKeyRecovery> for core::LogicalCustodialKeyRecovery {
         Ok(core::LogicalCustodialKeyRecovery {
             id: u.id,
             key_id: u.key_id,
-            root_key_id: u.root_key_id,
+            recipient: u.recipient,
             material: merge_custodial_key_recovery_material(r.material, u.material)?,
         })
     }
@@ -1300,6 +1285,10 @@ pub fn split_container_spec(
             networking: v.networking,
             service_account: v.service_account,
             uses_host_mounts: v.uses_host_mounts,
+            source_ref: v.source_ref,
+            artifact_sha256: v.artifact_sha256,
+            input_signature: v.input_signature,
+            input_digest: v.input_digest,
         },
     )
 }
@@ -1313,6 +1302,10 @@ pub fn merge_container_spec(
         networking: u.networking,
         service_account: u.service_account,
         uses_host_mounts: u.uses_host_mounts,
+        source_ref: u.source_ref,
+        artifact_sha256: u.artifact_sha256,
+        input_signature: u.input_signature,
+        input_digest: u.input_digest,
     })
 }
 
@@ -1433,6 +1426,63 @@ impl Record for core::Deployment {
     }
 }
 
+impl From<core::LogicalGuardKeyRecovery> for core::GuardKeyRecovery {
+    fn from(v: core::LogicalGuardKeyRecovery) -> Self {
+        let (redacted, unredacted) = {
+            (
+                redacted::GuardKeyRecovery { wrap: v.wrap },
+                unredacted::GuardKeyRecovery {
+                    id: v.id,
+                    guard_key_id: v.guard_key_id,
+                    recipient: v.recipient,
+                },
+            )
+        };
+        Self {
+            redacted,
+            unredacted,
+        }
+    }
+}
+impl TryFrom<core::GuardKeyRecovery> for core::LogicalGuardKeyRecovery {
+    type Error = Malformed;
+    fn try_from(v: core::GuardKeyRecovery) -> Result<Self, Malformed> {
+        let core::GuardKeyRecovery {
+            redacted: r,
+            unredacted: u,
+        } = v;
+        Ok(core::LogicalGuardKeyRecovery {
+            id: u.id,
+            guard_key_id: u.guard_key_id,
+            recipient: u.recipient,
+            wrap: r.wrap,
+        })
+    }
+}
+impl core::GuardKeyRecovery {
+    pub fn validate_partitions(&self) -> Result<(), Malformed> {
+        Ok(())
+    }
+}
+impl Record for core::GuardKeyRecovery {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.redacted.put(Present(2), out);
+        self.unredacted.put(Present(3), out);
+    }
+    fn decode(bytes: &[u8]) -> Result<Self, Malformed> {
+        let mut reader = Reader::new(bytes);
+        let redacted: redacted::GuardKeyRecovery = Value::get(Present(2), &mut reader)?;
+        let unredacted: unredacted::GuardKeyRecovery = Value::get(Present(3), &mut reader)?;
+        reader.finish()?;
+        let entity = Self {
+            redacted,
+            unredacted,
+        };
+        entity.validate_partitions()?;
+        Ok(entity)
+    }
+}
+
 impl From<core::LogicalInstanceSession> for core::InstanceSession {
     fn from(v: core::LogicalInstanceSession) -> Self {
         let (redacted, unredacted) = {
@@ -1442,7 +1492,7 @@ impl From<core::LogicalInstanceSession> for core::InstanceSession {
                 },
                 unredacted::InstanceSession {
                     id: v.id,
-                    service_account_id: v.service_account_id,
+                    service_account: v.service_account,
                     instance_id: v.instance_id,
                     node_id: v.node_id,
                     signing_public_key: v.signing_public_key,
@@ -1464,7 +1514,7 @@ impl TryFrom<core::InstanceSession> for core::LogicalInstanceSession {
         } = v;
         Ok(core::LogicalInstanceSession {
             id: u.id,
-            service_account_id: u.service_account_id,
+            service_account: u.service_account,
             instance_id: u.instance_id,
             node_id: u.node_id,
             secret_hash: r.secret_hash,
@@ -1494,40 +1544,6 @@ impl Record for core::InstanceSession {
         entity.validate_partitions()?;
         Ok(entity)
     }
-}
-
-pub fn split_node_reported(
-    v: core::NodeReported,
-) -> (redacted::NodeReported, unredacted::NodeReported) {
-    (
-        redacted::NodeReported {
-            key_material: v.key_material,
-        },
-        unredacted::NodeReported {
-            identifier: v.identifier,
-            underlay_address: v.underlay_address,
-            wg_public_key: v.wg_public_key,
-            host_addresses: v.host_addresses,
-            architecture: v.architecture,
-            capacity: v.capacity,
-            release: v.release,
-        },
-    )
-}
-pub fn merge_node_reported(
-    r: redacted::NodeReported,
-    u: unredacted::NodeReported,
-) -> Result<core::NodeReported, Malformed> {
-    Ok(core::NodeReported {
-        identifier: u.identifier,
-        underlay_address: u.underlay_address,
-        wg_public_key: u.wg_public_key,
-        host_addresses: u.host_addresses,
-        architecture: u.architecture,
-        capacity: u.capacity,
-        release: u.release,
-        key_material: r.key_material,
-    })
 }
 
 pub fn split_node_profile_choice(
@@ -1570,7 +1586,6 @@ pub fn merge_node_profile_choice(
 impl From<core::LogicalNode> for core::Node {
     fn from(v: core::LogicalNode) -> Self {
         let (redacted, unredacted) = {
-            let (r_reported, u_reported) = split_node_reported(v.reported);
             let (r_profile, u_profile) = match v.profile {
                 Some(inner) => {
                     let (a, b) = split_node_profile_choice(inner);
@@ -1579,20 +1594,18 @@ impl From<core::LogicalNode> for core::Node {
                 None => (None, None),
             };
             (
-                redacted::Node {
-                    reported: r_reported,
-                    profile: r_profile,
-                },
+                redacted::Node { profile: r_profile },
                 unredacted::Node {
                     id: v.id,
                     status: v.status,
                     operator: v.operator,
-                    reported: u_reported,
+                    reported: v.reported,
                     invite: v.invite,
                     release: v.release,
                     profile: u_profile,
-                    signing_public_key: v.signing_public_key,
+                    signing_key: v.signing_key,
                     capabilities: v.capabilities,
+                    enrollment_signature: v.enrollment_signature,
                 },
             )
         };
@@ -1613,7 +1626,7 @@ impl TryFrom<core::Node> for core::LogicalNode {
             id: u.id,
             status: u.status,
             operator: u.operator,
-            reported: merge_node_reported(r.reported, u.reported)?,
+            reported: u.reported,
             invite: u.invite,
             release: u.release,
             profile: match (r.profile, u.profile) {
@@ -1621,8 +1634,9 @@ impl TryFrom<core::Node> for core::LogicalNode {
                 (None, None) => None,
                 _ => return Err(Malformed),
             },
-            signing_public_key: u.signing_public_key,
+            signing_key: u.signing_key,
             capabilities: u.capabilities,
+            enrollment_signature: u.enrollment_signature,
         })
     }
 }
@@ -1669,16 +1683,13 @@ impl From<core::LogicalNodeInvite> for core::NodeInvite {
     fn from(v: core::LogicalNodeInvite) -> Self {
         let (redacted, unredacted) = {
             (
-                redacted::NodeInvite {
-                    label: v.label,
-                    link_key: v.link_key,
-                },
+                redacted::NodeInvite { label: v.label },
                 unredacted::NodeInvite {
                     id: v.id,
                     max_uses: v.max_uses,
                     uses: v.uses,
                     expires_at: v.expires_at,
-                    revoked_at: v.revoked_at,
+                    status: v.status,
                 },
             )
         };
@@ -1701,8 +1712,7 @@ impl TryFrom<core::NodeInvite> for core::LogicalNodeInvite {
             max_uses: u.max_uses,
             uses: u.uses,
             expires_at: u.expires_at,
-            revoked_at: u.revoked_at,
-            link_key: r.link_key,
+            status: u.status,
         })
     }
 }
@@ -1791,14 +1801,10 @@ impl From<core::LogicalPlainValue> for core::PlainValue {
     fn from(v: core::LogicalPlainValue) -> Self {
         let (redacted, unredacted) = {
             (
-                redacted::PlainValue {
-                    key: v.key,
-                    value: v.value,
-                },
+                redacted::PlainValue { value: v.value },
                 unredacted::PlainValue {
                     id: v.id,
                     space_id: v.space_id,
-                    directory_id: v.directory_id,
                 },
             )
         };
@@ -1817,10 +1823,8 @@ impl TryFrom<core::PlainValue> for core::LogicalPlainValue {
         } = v;
         Ok(core::LogicalPlainValue {
             id: u.id,
-            key: r.key,
             space_id: u.space_id,
             value: r.value,
-            directory_id: u.directory_id,
         })
     }
 }
@@ -1848,19 +1852,132 @@ impl Record for core::PlainValue {
     }
 }
 
+impl From<core::LogicalPlainValuePlacement> for core::PlainValuePlacement {
+    fn from(v: core::LogicalPlainValuePlacement) -> Self {
+        let (redacted, unredacted) = {
+            (
+                redacted::PlainValuePlacement { key: v.key },
+                unredacted::PlainValuePlacement {
+                    plain_value_id: v.plain_value_id,
+                    space_id: v.space_id,
+                    directory_id: v.directory_id,
+                },
+            )
+        };
+        Self {
+            redacted,
+            unredacted,
+        }
+    }
+}
+impl TryFrom<core::PlainValuePlacement> for core::LogicalPlainValuePlacement {
+    type Error = Malformed;
+    fn try_from(v: core::PlainValuePlacement) -> Result<Self, Malformed> {
+        let core::PlainValuePlacement {
+            redacted: r,
+            unredacted: u,
+        } = v;
+        Ok(core::LogicalPlainValuePlacement {
+            plain_value_id: u.plain_value_id,
+            space_id: u.space_id,
+            key: r.key,
+            directory_id: u.directory_id,
+        })
+    }
+}
+impl core::PlainValuePlacement {
+    pub fn validate_partitions(&self) -> Result<(), Malformed> {
+        Ok(())
+    }
+}
+impl Record for core::PlainValuePlacement {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.redacted.put(Present(2), out);
+        self.unredacted.put(Present(3), out);
+    }
+    fn decode(bytes: &[u8]) -> Result<Self, Malformed> {
+        let mut reader = Reader::new(bytes);
+        let redacted: redacted::PlainValuePlacement = Value::get(Present(2), &mut reader)?;
+        let unredacted: unredacted::PlainValuePlacement = Value::get(Present(3), &mut reader)?;
+        reader.finish()?;
+        let entity = Self {
+            redacted,
+            unredacted,
+        };
+        entity.validate_partitions()?;
+        Ok(entity)
+    }
+}
+
+impl From<core::LogicalPrincipalInventory> for core::PrincipalInventory {
+    fn from(v: core::LogicalPrincipalInventory) -> Self {
+        let (redacted, unredacted) = {
+            (
+                redacted::PrincipalInventory {
+                    material: v.material,
+                },
+                unredacted::PrincipalInventory {
+                    id: v.id,
+                    principal_id: v.principal_id,
+                    signing_key: v.signing_key,
+                },
+            )
+        };
+        Self {
+            redacted,
+            unredacted,
+        }
+    }
+}
+impl TryFrom<core::PrincipalInventory> for core::LogicalPrincipalInventory {
+    type Error = Malformed;
+    fn try_from(v: core::PrincipalInventory) -> Result<Self, Malformed> {
+        let core::PrincipalInventory {
+            redacted: r,
+            unredacted: u,
+        } = v;
+        Ok(core::LogicalPrincipalInventory {
+            id: u.id,
+            principal_id: u.principal_id,
+            signing_key: u.signing_key,
+            material: r.material,
+        })
+    }
+}
+impl core::PrincipalInventory {
+    pub fn validate_partitions(&self) -> Result<(), Malformed> {
+        Ok(())
+    }
+}
+impl Record for core::PrincipalInventory {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.redacted.put(Present(2), out);
+        self.unredacted.put(Present(3), out);
+    }
+    fn decode(bytes: &[u8]) -> Result<Self, Malformed> {
+        let mut reader = Reader::new(bytes);
+        let redacted: redacted::PrincipalInventory = Value::get(Present(2), &mut reader)?;
+        let unredacted: unredacted::PrincipalInventory = Value::get(Present(3), &mut reader)?;
+        reader.finish()?;
+        let entity = Self {
+            redacted,
+            unredacted,
+        };
+        entity.validate_partitions()?;
+        Ok(entity)
+    }
+}
+
 impl From<core::LogicalSecret> for core::Secret {
     fn from(v: core::LogicalSecret) -> Self {
         let (redacted, unredacted) = {
             (
-                redacted::Secret {
-                    sealed: v.sealed,
-                    value: v.value,
-                },
+                redacted::Secret { sealed: v.sealed },
                 unredacted::Secret {
                     id: v.id,
-                    key: v.key,
                     space_id: v.space_id,
-                    directory_id: v.directory_id,
+                    purpose: v.purpose,
+                    ingress_hostname: v.ingress_hostname,
                 },
             )
         };
@@ -1879,11 +1996,10 @@ impl TryFrom<core::Secret> for core::LogicalSecret {
         } = v;
         Ok(core::LogicalSecret {
             id: u.id,
-            key: u.key,
             space_id: u.space_id,
             sealed: r.sealed,
-            value: r.value,
-            directory_id: u.directory_id,
+            purpose: u.purpose,
+            ingress_hostname: u.ingress_hostname,
         })
     }
 }
@@ -1911,95 +2027,15 @@ impl Record for core::Secret {
     }
 }
 
-pub fn split_machine(v: core::Machine) -> (redacted::Machine, unredacted::Machine) {
-    (
-        redacted::Machine { wrap: v.wrap },
-        unredacted::Machine { node_id: v.node_id },
-    )
-}
-pub fn merge_machine(
-    r: redacted::Machine,
-    u: unredacted::Machine,
-) -> Result<core::Machine, Malformed> {
-    Ok(core::Machine {
-        node_id: u.node_id,
-        wrap: r.wrap,
-    })
-}
-
-pub fn split_recovery(v: core::Recovery) -> (redacted::Recovery, unredacted::Recovery) {
-    (
-        redacted::Recovery { wrap: v.wrap },
-        unredacted::Recovery {
-            root_key_id: v.root_key_id,
-        },
-    )
-}
-pub fn merge_recovery(
-    r: redacted::Recovery,
-    u: unredacted::Recovery,
-) -> Result<core::Recovery, Malformed> {
-    Ok(core::Recovery {
-        root_key_id: u.root_key_id,
-        wrap: r.wrap,
-    })
-}
-
-pub fn split_secret_keyslot_recipient(
-    v: core::SecretKeyslotRecipient,
-) -> (
-    redacted::SecretKeyslotRecipient,
-    unredacted::SecretKeyslotRecipient,
-) {
-    match v {
-        core::SecretKeyslotRecipient::Machine(value) => {
-            let (a, b) = split_machine(value);
-            (
-                redacted::SecretKeyslotRecipient::Machine(a),
-                unredacted::SecretKeyslotRecipient::Machine(b),
-            )
-        }
-        core::SecretKeyslotRecipient::Recovery(value) => {
-            let (a, b) = split_recovery(value);
-            (
-                redacted::SecretKeyslotRecipient::Recovery(a),
-                unredacted::SecretKeyslotRecipient::Recovery(b),
-            )
-        }
-    }
-}
-pub fn merge_secret_keyslot_recipient(
-    r: redacted::SecretKeyslotRecipient,
-    u: unredacted::SecretKeyslotRecipient,
-) -> Result<core::SecretKeyslotRecipient, Malformed> {
-    match (r, u) {
-        (
-            redacted::SecretKeyslotRecipient::Machine(a),
-            unredacted::SecretKeyslotRecipient::Machine(b),
-        ) => Ok(core::SecretKeyslotRecipient::Machine(merge_machine(a, b)?)),
-        (
-            redacted::SecretKeyslotRecipient::Recovery(a),
-            unredacted::SecretKeyslotRecipient::Recovery(b),
-        ) => Ok(core::SecretKeyslotRecipient::Recovery(merge_recovery(
-            a, b,
-        )?)),
-        _ => Err(Malformed),
-    }
-}
-
-impl From<core::LogicalSecretKeyslot> for core::SecretKeyslot {
-    fn from(v: core::LogicalSecretKeyslot) -> Self {
+impl From<core::LogicalSecretPlacement> for core::SecretPlacement {
+    fn from(v: core::LogicalSecretPlacement) -> Self {
         let (redacted, unredacted) = {
-            let (r_recipient, u_recipient) = split_secret_keyslot_recipient(v.recipient);
             (
-                redacted::SecretKeyslot {
-                    recipient: r_recipient,
-                },
-                unredacted::SecretKeyslot {
-                    id: v.id,
-                    purpose: v.purpose,
-                    key_version: v.key_version,
-                    recipient: u_recipient,
+                redacted::SecretPlacement { key: v.key },
+                unredacted::SecretPlacement {
+                    secret_id: v.secret_id,
+                    space_id: v.space_id,
+                    directory_id: v.directory_id,
                 },
             )
         };
@@ -2009,46 +2045,35 @@ impl From<core::LogicalSecretKeyslot> for core::SecretKeyslot {
         }
     }
 }
-impl TryFrom<core::SecretKeyslot> for core::LogicalSecretKeyslot {
+impl TryFrom<core::SecretPlacement> for core::LogicalSecretPlacement {
     type Error = Malformed;
-    fn try_from(v: core::SecretKeyslot) -> Result<Self, Malformed> {
-        let core::SecretKeyslot {
+    fn try_from(v: core::SecretPlacement) -> Result<Self, Malformed> {
+        let core::SecretPlacement {
             redacted: r,
             unredacted: u,
         } = v;
-        Ok(core::LogicalSecretKeyslot {
-            id: u.id,
-            purpose: u.purpose,
-            key_version: u.key_version,
-            recipient: merge_secret_keyslot_recipient(r.recipient, u.recipient)?,
+        Ok(core::LogicalSecretPlacement {
+            secret_id: u.secret_id,
+            space_id: u.space_id,
+            key: r.key,
+            directory_id: u.directory_id,
         })
     }
 }
-impl core::SecretKeyslot {
+impl core::SecretPlacement {
     pub fn validate_partitions(&self) -> Result<(), Malformed> {
-        match (&self.redacted.recipient, &self.unredacted.recipient) {
-            (
-                redacted::SecretKeyslotRecipient::Machine(_),
-                unredacted::SecretKeyslotRecipient::Machine(_),
-            ) => {}
-            (
-                redacted::SecretKeyslotRecipient::Recovery(_),
-                unredacted::SecretKeyslotRecipient::Recovery(_),
-            ) => {}
-            _ => return Err(Malformed),
-        }
         Ok(())
     }
 }
-impl Record for core::SecretKeyslot {
+impl Record for core::SecretPlacement {
     fn encode(&self, out: &mut Vec<u8>) {
         self.redacted.put(Present(2), out);
         self.unredacted.put(Present(3), out);
     }
     fn decode(bytes: &[u8]) -> Result<Self, Malformed> {
         let mut reader = Reader::new(bytes);
-        let redacted: redacted::SecretKeyslot = Value::get(Present(2), &mut reader)?;
-        let unredacted: unredacted::SecretKeyslot = Value::get(Present(3), &mut reader)?;
+        let redacted: redacted::SecretPlacement = Value::get(Present(2), &mut reader)?;
+        let unredacted: unredacted::SecretPlacement = Value::get(Present(3), &mut reader)?;
         reader.finish()?;
         let entity = Self {
             redacted,
@@ -2219,10 +2244,10 @@ pub fn split_cluster_settings(
             host: r_host,
         },
         unredacted::ClusterSettings {
-            repo: v.repo,
             auth: v.auth,
             host: u_host,
             retention: v.retention,
+            discovery: v.discovery,
         },
     )
 }
@@ -2231,12 +2256,12 @@ pub fn merge_cluster_settings(
     u: unredacted::ClusterSettings,
 ) -> Result<core::ClusterSettings, Malformed> {
     Ok(core::ClusterSettings {
-        repo: u.repo,
         assets: r.assets,
         auth: u.auth,
         archive: r.archive,
         host: merge_cluster_settings_host(r.host, u.host)?,
         retention: u.retention,
+        discovery: u.discovery,
     })
 }
 
@@ -2332,10 +2357,7 @@ impl From<core::LogicalUser> for core::User {
         let (redacted, unredacted) = {
             (
                 redacted::User {
-                    name: v.name,
                     web_authn_id: v.web_authn_id,
-                    email: v.email,
-                    password_hash: v.password_hash,
                 },
                 unredacted::User {
                     id: v.id,
@@ -2359,10 +2381,7 @@ impl TryFrom<core::User> for core::LogicalUser {
         } = v;
         Ok(core::LogicalUser {
             id: u.id,
-            name: r.name,
             web_authn_id: r.web_authn_id,
-            email: r.email,
-            password_hash: r.password_hash,
             status: u.status,
             invite: u.invite,
         })
@@ -2396,16 +2415,13 @@ impl From<core::LogicalUserInvite> for core::UserInvite {
     fn from(v: core::LogicalUserInvite) -> Self {
         let (redacted, unredacted) = {
             (
-                redacted::UserInvite {
-                    label: v.label,
-                    link_key: v.link_key,
-                },
+                redacted::UserInvite { label: v.label },
                 unredacted::UserInvite {
                     id: v.id,
                     max_uses: v.max_uses,
                     uses: v.uses,
                     expires_at: v.expires_at,
-                    revoked_at: v.revoked_at,
+                    status: v.status,
                     grants: v.grants,
                 },
             )
@@ -2429,9 +2445,8 @@ impl TryFrom<core::UserInvite> for core::LogicalUserInvite {
             max_uses: u.max_uses,
             uses: u.uses,
             expires_at: u.expires_at,
-            revoked_at: u.revoked_at,
+            status: u.status,
             grants: u.grants,
-            link_key: r.link_key,
         })
     }
 }
@@ -2459,20 +2474,15 @@ impl Record for core::UserInvite {
     }
 }
 
-impl From<core::LogicalUserRecovery> for core::UserRecovery {
-    fn from(v: core::LogicalUserRecovery) -> Self {
+impl From<core::LogicalUserProfile> for core::UserProfile {
+    fn from(v: core::LogicalUserProfile) -> Self {
         let (redacted, unredacted) = {
             (
-                redacted::UserRecovery {
-                    link_key: v.link_key,
+                redacted::UserProfile {
+                    name: v.name,
+                    email: v.email,
                 },
-                unredacted::UserRecovery {
-                    id: v.id,
-                    user_id: v.user_id,
-                    expires_at: v.expires_at,
-                    revoked_at: v.revoked_at,
-                    redeemed_at: v.redeemed_at,
-                },
+                unredacted::UserProfile { user_id: v.user_id },
             )
         };
         Self {
@@ -2481,37 +2491,34 @@ impl From<core::LogicalUserRecovery> for core::UserRecovery {
         }
     }
 }
-impl TryFrom<core::UserRecovery> for core::LogicalUserRecovery {
+impl TryFrom<core::UserProfile> for core::LogicalUserProfile {
     type Error = Malformed;
-    fn try_from(v: core::UserRecovery) -> Result<Self, Malformed> {
-        let core::UserRecovery {
+    fn try_from(v: core::UserProfile) -> Result<Self, Malformed> {
+        let core::UserProfile {
             redacted: r,
             unredacted: u,
         } = v;
-        Ok(core::LogicalUserRecovery {
-            id: u.id,
+        Ok(core::LogicalUserProfile {
             user_id: u.user_id,
-            expires_at: u.expires_at,
-            revoked_at: u.revoked_at,
-            redeemed_at: u.redeemed_at,
-            link_key: r.link_key,
+            name: r.name,
+            email: r.email,
         })
     }
 }
-impl core::UserRecovery {
+impl core::UserProfile {
     pub fn validate_partitions(&self) -> Result<(), Malformed> {
         Ok(())
     }
 }
-impl Record for core::UserRecovery {
+impl Record for core::UserProfile {
     fn encode(&self, out: &mut Vec<u8>) {
         self.redacted.put(Present(2), out);
         self.unredacted.put(Present(3), out);
     }
     fn decode(bytes: &[u8]) -> Result<Self, Malformed> {
         let mut reader = Reader::new(bytes);
-        let redacted: redacted::UserRecovery = Value::get(Present(2), &mut reader)?;
-        let unredacted: unredacted::UserRecovery = Value::get(Present(3), &mut reader)?;
+        let redacted: redacted::UserProfile = Value::get(Present(2), &mut reader)?;
+        let unredacted: unredacted::UserProfile = Value::get(Present(3), &mut reader)?;
         reader.finish()?;
         let entity = Self {
             redacted,
@@ -2586,7 +2593,7 @@ pub fn split_agent_token(
         redacted::AgentToken { hash: v.hash },
         unredacted::AgentToken {
             prefix: v.prefix,
-            expires_at: v.expires_at,
+            lifetime: v.lifetime,
         },
     )
 }
@@ -2597,7 +2604,7 @@ pub fn merge_agent_token(
     Ok(reported::AgentToken {
         hash: r.hash,
         prefix: u.prefix,
-        expires_at: u.expires_at,
+        lifetime: u.lifetime,
     })
 }
 
@@ -2622,10 +2629,10 @@ impl From<reported::LogicalAgentSession> for reported::AgentSession {
                     session_id: v.session_id,
                     user_id: v.user_id,
                     status: v.status,
-                    approved_at: v.approved_at,
                     token: u_token,
                     invite: v.invite,
                     requested_signing_key: v.requested_signing_key,
+                    signing_key_id: v.signing_key_id,
                 },
             )
         };
@@ -2647,7 +2654,6 @@ impl TryFrom<reported::AgentSession> for reported::LogicalAgentSession {
             session_id: u.session_id,
             user_id: u.user_id,
             status: u.status,
-            approved_at: u.approved_at,
             requesting_address: r.requesting_address,
             approval_code: r.approval_code,
             token: match (r.token, u.token) {
@@ -2657,6 +2663,7 @@ impl TryFrom<reported::AgentSession> for reported::LogicalAgentSession {
             },
             invite: u.invite,
             requested_signing_key: u.requested_signing_key,
+            signing_key_id: u.signing_key_id,
         })
     }
 }
@@ -2767,7 +2774,6 @@ pub fn split_runner_status(
         redacted::RunnerStatus {
             running_pid: v.running_pid,
             running_artifact: v.running_artifact,
-            network_diagnostics: v.network_diagnostics,
             exit_code: v.exit_code,
             crash_reason: v.crash_reason,
             devices: v.devices,
@@ -2789,7 +2795,6 @@ pub fn merge_runner_status(
         status: u.status,
         number_of_restarts: u.number_of_restarts,
         last_restart_at: u.last_restart_at,
-        network_diagnostics: r.network_diagnostics,
         exit_code: r.exit_code,
         crash_reason: r.crash_reason,
         devices: r.devices,
@@ -3086,6 +3091,8 @@ impl From<reported::LogicalNodeReportedStatus> for reported::NodeReportedStatus 
                     failures: v.failures,
                     proxy: v.proxy,
                     runtime_versions: v.runtime_versions,
+                    nvidia_driver_version: v.nvidia_driver_version,
+                    nvidia_container_toolkit_version: v.nvidia_container_toolkit_version,
                 },
                 unredacted::NodeReportedStatus {
                     node_id: v.node_id,
@@ -3113,6 +3120,8 @@ impl TryFrom<reported::NodeReportedStatus> for reported::LogicalNodeReportedStat
             failures: r.failures,
             proxy: r.proxy,
             runtime_versions: r.runtime_versions,
+            nvidia_driver_version: r.nvidia_driver_version,
+            nvidia_container_toolkit_version: r.nvidia_container_toolkit_version,
         })
     }
 }
@@ -3153,8 +3162,8 @@ impl From<reported::LogicalUserSession> for reported::UserSession {
                     id: v.id,
                     session_id: v.session_id,
                     user_id: v.user_id,
-                    expires_at: v.expires_at,
-                    revoked_at: v.revoked_at,
+                    lifetime: v.lifetime,
+                    status: v.status,
                     user_key_id: v.user_key_id,
                 },
             )
@@ -3176,8 +3185,8 @@ impl TryFrom<reported::UserSession> for reported::LogicalUserSession {
             id: u.id,
             session_id: u.session_id,
             user_id: u.user_id,
-            expires_at: u.expires_at,
-            revoked_at: u.revoked_at,
+            lifetime: u.lifetime,
+            status: u.status,
             requesting_address: r.requesting_address,
             user_agent: r.user_agent,
             token_hash: r.token_hash,
@@ -3216,7 +3225,6 @@ pub fn is_split(ty: u32) -> bool {
         1 | 3
             | 4
             | 5
-            | 6
             | 9
             | 10
             | 11
@@ -3225,12 +3233,10 @@ pub fn is_split(ty: u32) -> bool {
             | 16
             | 17
             | 18
-            | 20
             | 23
             | 24
             | 25
             | 27
-            | 28
             | 29
             | 30
             | 31
@@ -3238,13 +3244,19 @@ pub fn is_split(ty: u32) -> bool {
             | 35
             | 36
             | 38
+            | 52
+            | 54
+            | 63
+            | 64
+            | 65
+            | 66
     )
 }
 
 /// Validate before returning slices. This also rejects an opaque body in
 /// a simulator block, which must never be published as `unredacted`.
 pub fn split(ty: u32, bytes: &[u8]) -> Result<(&[u8], &[u8]), Malformed> {
-    crate::operations::Entity::decode(ty, bytes)?;
+    crate::views::validate_entity(ty, bytes)?;
     if !is_split(ty) {
         return Ok((&[], bytes));
     }
@@ -3264,6 +3276,6 @@ pub fn merge(ty: u32, hidden: &[u8], visible: &[u8]) -> Result<Vec<u8>, Malforme
         Empty::decode(hidden)?;
         out.extend_from_slice(visible);
     }
-    crate::operations::Entity::decode(ty, &out)?;
+    crate::views::validate_entity(ty, &out)?;
     Ok(out)
 }

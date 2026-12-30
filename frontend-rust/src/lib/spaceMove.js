@@ -1,6 +1,6 @@
-import {ASSET, DEPLOYMENT, INGRESS, NETWORK_POLICY, PLAIN_VALUE, SECRET, written} from "../state/tree.js";
+import {ASSET, DEPLOYMENT, INGRESS, NETWORK_POLICY, PLAIN_VALUE, SECRET, placementOf, written} from "../state/tree.js";
+import {dirIdForWire} from "./valueExplorer.js";
 import {targetId, certificatePin} from "./ingress.js";
-import {describeGrantUsers} from "./authz.js";
 import {deploymentDeleted} from "./deployment.js";
 import {resolvePolicyPeer} from "./networkPolicies.js";
 import {RULE_MOVE_MUTATIONS_DIFFER, RULE_MOVE_REFERRERS_DIFFER, STALE, refusedBy} from "./writeRefusal.js";
@@ -25,17 +25,14 @@ const kindOf = (kind) => {
 const DEFAULT_SPACE_ID = 1;
 const reaches = (deploymentSpace, valueSpace) => Number(valueSpace) === DEFAULT_SPACE_ID || Number(valueSpace) === Number(deploymentSpace);
 
-// Build a plan entirely from the signed-in admin's current view. The engine
+// Build a plan entirely from the signed-in user's current view. The engine
 // checks the submitted rewrites and rejects stale or incomplete plans.
-export function planMove({kind, id}, target, {deployments, ingresses = [], networkPolicies, grants, templates, clusterAdmin}, w) {
-    const source = w.held(kindOf(kind).entityType, id);
+export function planMove({kind, id}, target, {deployments, ingresses = [], networkPolicies, grants, templates}, w) {
+    const type = kindOf(kind).entityType;
+    const source = w.held(type, id);
     if (!source) throw new Error("Reload to see the latest version before moving it.");
     const referencingDeployments = [], referencingNetworkPolicies = [], grantIds = [], refusals = [];
     const plan = {referencingDeployments, referencingNetworkPolicies, grantIds, refusals};
-    if (!clusterAdmin) {
-        refusals.push({message: "Only a cluster admin can move items between spaces."});
-        return plan;
-    }
     const older = [], outside = [], running = [];
     for (const {config, instances = []} of deployments) {
         if (!config?.deployment || deploymentDeleted(config)) continue;
@@ -69,21 +66,32 @@ export function planMove({kind, id}, target, {deployments, ingresses = [], netwo
     }
     if (older.length) refusals.push({code: "move_pins_old_version", entities: older});
     if (running.length) refusals.push({code: "move_pinned_by_instance", entities: running});
-    if (kind !== "deployment") return plan;
+    if (kind !== "deployment") {
+        const placement = w.held(placementOf[type].type, id);
+        if (!placement) throw new Error("Reload to see the latest name and folder before moving it.");
+        plan.contentBlockSeq = source.blockSeq;
+        plan.placementBlockSeq = placement.blockSeq;
+        return plan;
+    }
     if (source.entity.scheduling?.running) refusals.push({code: "deployment_move_not_stopped"});
+    if (source.entity.spec?.serviceAccount?.account.value.spaceServiceAccountId) refusals.push({message: "Remove the space service account before moving this deployment."});
     for (const policy of networkPolicies) {
+        if (Number(policy.destination?.target?.value?.deployment?.deploymentId) === Number(id)) {
+            refusals.push({message: `Retarget or remove destination policy #${policy.id} before moving this deployment.`});
+            continue;
+        }
         const copy = structuredClone(policy);
         rewritePolicy(copy, id, w.PLACEHOLDER);
         if (JSON.stringify(copy) !== JSON.stringify(policy)) {
             referencingNetworkPolicies.push({networkPolicyId: policy.id, expectedBlockSeq: policy.blockSeq});
         }
     }
-    const namesDeployment = rule => rule.kind.value.deployment?.scope.value.deployments?.values.includes(id);
-    for (const {id: grantId, grant} of grants) {
-        const {rules, template} = grant.value;
-        const names = rules ? rules.rules.some(namesDeployment)
-            : template.args.some(arg => arg.values.value.deployments?.values.includes(id));
-        if (names) grantIds.push(grantId);
+    const namesDeployment = rule => rule.kind.value.deployment?.targets?.values.includes(id);
+    for (const {id: grantId, terms} of grants) {
+        const {spaceRules, spaceTemplateBinding} = terms.grant.value;
+        if (spaceRules?.rules.some(namesDeployment) || spaceTemplateBinding?.deployments?.values.includes(id)) {
+            grantIds.push(grantId);
+        }
     }
     for (const template of templates) {
         if (template.spec.rules.some(namesDeployment)) {
@@ -105,10 +113,9 @@ export const moveGroup = (kind) => kindOf(kind).group;
 // and in its destination. The clone of a deployment keeps the volume of the
 // deployment it is made from. The clone of a secret states no value: the
 // primary seals the value of the secret again for the clone.
-export function movedClone(kind, entity, {spaceId, directoryId} = {}) {
+export function movedClone(kind, entity, {spaceId} = {}) {
     const out = {...entity, id: 0, spaceId: Number(spaceId)};
     if (kind === "deployment") out.volumeId = entity.volumeId ?? Number(entity.id);
-    else out.fs = {...entity.fs, directoryId: Number(directoryId || 0) || undefined};
     return out;
 }
 
@@ -145,6 +152,10 @@ export function rewriteReferrer(kind, deployment, id, clone, spaceId, checkPin) 
     }
     if (kind === "asset") for (const mount of runtime.assetMounts || []) repin(mount.asset, "assetId");
     if (kind === "deployment") {
+        for (const {value} of deployment.spec?.networking?.connectsTo || []) {
+            const peer = value.deploymentTarget;
+            if (peer && Number(peer.deploymentId) === from) peer.deploymentId = clone;
+        }
         for (const mount of runtime.crossDeploymentMounts || []) {
             if (Number(mount.deploymentId) === from) mount.deploymentId = clone;
         }
@@ -160,15 +171,22 @@ export function rewritePolicy(policy, id, clone) {
     }
 }
 
-// moveMutations is the write of a move: the clone, the referrers the preview
-// lists with their references rewritten to the clone, and the delete of the
-// entity. w is the write module: held, clone, update, remove and PLACEHOLDER.
-// The primary derives the same mutations and refuses a write that differs.
+// Value moves pair a new placement with the clone and retire the old
+// placement just before deleting its resource. Referrers pin the clone.
 export function moveMutations({kind, id, expectedBlockSeq = 0}, target, preview, w) {
     const type = kindOf(kind).entityType;
     const source = w.held(type, id)?.entity;
     if (!source) throw new Error(`The ${kindOf(kind).noun} is not loaded. Reload the page and try again.`);
-    const out = [w.clone(type, id, movedClone(kind, source, target))];
+    const clone = movedClone(kind, source, target);
+    const out = [w.clone(type, id, clone)];
+    const placement = placementOf[type];
+    if (placement) {
+        const current = w.held(placement.type, id);
+        if (!current) throw new Error("The name and folder are not loaded. Reload the page and try again.");
+        out.push(w.create(placement.type, {
+            [placement.id]: 0, spaceId: clone.spaceId, key: current.entity.key, directoryId: dirIdForWire(target.directoryId),
+        }));
+    }
     for (const item of deploymentSeqs(preview)) {
         out.push(w.update(DEPLOYMENT, item.deploymentId,
             (deployment) => rewriteReferrer(kind, deployment, id, w.PLACEHOLDER, target.spaceId), {blockSeq: item.expectedBlockSeq}));
@@ -185,7 +203,8 @@ export function moveMutations({kind, id, expectedBlockSeq = 0}, target, preview,
             out.push(w.update(NETWORK_POLICY, item.networkPolicyId, (policy) => rewritePolicy(policy, id, w.PLACEHOLDER), {blockSeq: item.expectedBlockSeq}));
         }
     }
-    out.push(w.remove(type, id, {blockSeq: expectedBlockSeq}));
+    if (placement) out.push(w.remove(placement.type, id, {blockSeq: preview.placementBlockSeq || 0}));
+    out.push(w.remove(type, id, {blockSeq: preview.contentBlockSeq || expectedBlockSeq}));
     return out;
 }
 
@@ -247,14 +266,18 @@ export function entityLabel(ref, stores = {}) {
 export function grantLabel(id, {grants, userName} = {}) {
     const grant = (grants || []).find((item) => Number(item.id) === Number(id));
     if (!grant) return `grant ${id}`;
-    return `${grant.name || `grant ${id}`}, for ${describeGrantUsers(grant, userName)}`;
+    const {exactUsers, exactServiceAccounts, exactClusterServiceAccounts} = grant.subjects.value;
+    const names = exactUsers ? exactUsers.users.map(userName).join(", ")
+        : exactServiceAccounts ? exactServiceAccounts.serviceAccounts.map(n => `space account #${n}`).join(", ")
+        : exactClusterServiceAccounts ? exactClusterServiceAccounts.serviceAccounts.map(n => `cluster account #${n}`).join(", ") : "selected users";
+    return `${grant.name || `grant ${id}`}, for ${names}`;
 }
 
 const REFUSAL_TEXT = {
     move_same_space: ({noun, destination}) => `This ${noun} is already in ${destination}.`,
     move_space_not_found: () => "The destination space no longer exists.",
     move_references_outside_space: ({noun, destination}) =>
-        `Deployments outside ${destination} reference this ${noun}. A deployment can only reference a ${noun} of its own space or of the global space. Change these deployments first, or move to the global space:`,
+        `Deployments outside ${destination} reference this ${noun}. A deployment can only reference a ${noun} of its own space or of the default space. Change these deployments first, or move to the default space:`,
     move_pins_old_version: ({noun}) =>
         `Deployments pin a version of this ${noun} that is not the current one. The new ${noun} holds only the current version. Roll these deployments to the current version first:`,
     move_pinned_by_instance: ({noun}) =>
@@ -262,7 +285,7 @@ const REFUSAL_TEXT = {
     deployment_move_not_stopped: () => "The deployment is not stopped. Stop it and wait until every instance has stopped.",
     deployment_move_system_space: () => "A deployment cannot be moved into the _system space.",
     secret_reserved_name: () => "This secret has a reserved name and cannot be moved.",
-    secrets_locked: () => "The secrets store is locked. Unlock it with the root key first: the new secret has to be sealed again.",
+    secrets_locked: () => "The secrets store is locked. The leader does not hold the guard key, and the new secret cannot be sealed without it.",
     asset_content_missing: () => "The content of the asset's current version is not stored yet. Try again when the upload has finished.",
     duplicate_deployment: ({name, destination}) => `A deployment named ${name} already exists in ${destination}.`,
     secret_name_exists: ({name}) => `The destination folder already holds a secret, plain value or folder named ${name}.`,

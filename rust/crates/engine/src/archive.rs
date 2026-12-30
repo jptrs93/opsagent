@@ -6,8 +6,17 @@ use crate::{
 };
 use crate::{hold, law};
 use datamodel::entities::{core::*, reported::*};
-use datamodel::partitions::redacted as private;
+use datamodel::views::{core as view, redacted::ClusterSettingsHostView as Host};
 use std::collections::{BTreeMap, BTreeSet};
+
+/// The most chunks one inventory lists. A node reports one day in an
+/// inventory: a log file and a metric file of each deployment it ran.
+pub const INVENTORY_CHUNKS: usize = 4096;
+/// The most chunks of one kind that a node holds without an archive copy.
+pub const UNARCHIVED_PER_NODE: usize = 100_000;
+/// The most uploads one request reports, which is the most that one
+/// answer assigns.
+pub const REPORTED_UPLOADS: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Kind {
@@ -203,22 +212,22 @@ pub struct Summary {
 
 impl Engine {
     pub fn archive_version(&self) -> Result<Option<PositiveU32>> {
-        let Some(config) = self.latest::<SystemConfig>(1)? else {
+        let Some(config) = self.latest_view::<SystemConfig>(1)? else {
             return Ok(None);
         };
-        let settings = config.value.unwrap().redacted.settings;
-        let ClusterSettingsArchive::ArchiveOn(on) = settings.archive else {
+        let value = config.value.unwrap();
+        let hidden = value.redacted();
+        let settings = hidden.settings();
+        let view::ClusterSettingsArchiveView::ArchiveOn(on) = settings.archive() else {
             return Ok(None);
         };
-        let enabled = matches!(on.store, ArchiveOnStore::S3Target(_))
-            || matches!(
-                settings.host,
-                private::ClusterSettingsHost::ManagedHost(_)
-                    | private::ClusterSettingsHost::SelfHosted(private::SelfHosted {
-                        backup: SelfHostedBackup::BackupOn(_),
-                        ..
-                    })
-            );
+        let enabled = matches!(on.store(), view::ArchiveOnStoreView::S3Target(_))
+            || match settings.host() {
+                Host::ManagedHost(_) => true,
+                Host::SelfHosted(h) => {
+                    matches!(h.backup(), view::SelfHostedBackupView::BackupOn(_))
+                }
+            };
         Ok(enabled.then_some(config.metadata.authorship.version))
     }
 
@@ -228,7 +237,7 @@ impl Engine {
             || inv.logs.as_ref().map_or(0, Vec::len)
                 + inv.deployment_metrics.as_ref().map_or(0, Vec::len)
                 + inv.node_metrics.as_ref().map_or(0, Vec::len)
-                > 10_000
+                > INVENTORY_CHUNKS
         {
             return Err(Error::Request("invalid inventory range or count"));
         }
@@ -270,9 +279,10 @@ impl Engine {
             )?;
         }
         self.write(now, |w| {
-            resources::member(&w.view().require::<Node>(node)?)?;
+            resources::member_status(w.view().require_view::<Node>(node)?.unredacted().status())?;
             let mut counts = SyncCounts::default();
             let mut changes = Vec::new();
+            let mut freed = [0; 3];
             for (s, id) in w.view().laws().reports.in_days(node, first, last) {
                 if !kinds.contains(&s) {
                     continue;
@@ -302,10 +312,12 @@ impl Engine {
                     changes.push(w.put(old.into_entity())?);
                 } else {
                     changes.push(w.delete(old.reference().kind.entity(), id)?);
+                    freed[old.reference().kind as usize] += 1;
                 }
                 counts.released += 1;
             }
             let mut ids = BTreeMap::new();
+            let mut added = [0; 3];
             for ((kind, ..), mut chunk) in listed {
                 let next = ids
                     .entry(kind)
@@ -315,11 +327,33 @@ impl Engine {
                     .checked_add(1)
                     .ok_or(Error::Exhausted("chunk id exhausted"))?;
                 changes.push(Mutation::Create(chunk.into_entity()));
+                added[kind as usize] += 1;
                 counts.created += 1;
+            }
+            for (kind, law) in [
+                (Kind::Log, &law::REPORTED_LOG_CHUNK_UNARCHIVED_PER_NODE),
+                (
+                    Kind::DeploymentMetrics,
+                    &law::REPORTED_DEPLOYMENT_METRICS_CHUNK_UNARCHIVED_PER_NODE,
+                ),
+                (
+                    Kind::NodeMetrics,
+                    &law::REPORTED_NODE_METRICS_CHUNK_UNARCHIVED_PER_NODE,
+                ),
+            ] {
+                if added[kind as usize] == 0 {
+                    continue;
+                }
+                let view = w.view();
+                let held = view.laws().reports.unarchived(node, kind.entity() as u32);
+                hold(
+                    held - freed[kind as usize] + added[kind as usize] <= UNARCHIVED_PER_NODE,
+                    law,
+                )?;
             }
             if !changes.is_empty() {
                 let delta = w.prepare_changes(changes)?;
-                w.apply(w.primary_header(system::RECONCILE_CHUNKS), None, delta)?;
+                w.apply(w.leader_header(system::RECONCILE_CHUNKS), None, delta)?;
             }
             Ok(counts)
         })
@@ -335,7 +369,7 @@ impl Engine {
         };
         let mut rows = Vec::new();
         for (s, id) in self.indexes().laws.reports.pending(node) {
-            let chunk = Chunk::from_entity(self.previous(s, id)?);
+            let chunk = Chunk::from_entity(self.previous(s, id)?.to_entity());
             if !skip.contains(&chunk.reference()) {
                 rows.push(chunk);
                 if rows.len() == limit as usize {
@@ -348,11 +382,14 @@ impl Engine {
 
     pub fn reported_uploads(&self, node: u64, refs: Vec<ChunkRef>) -> Result<Vec<Chunk>> {
         self.require_member(node)?;
+        if refs.len() > REPORTED_UPLOADS {
+            return Err(Error::Request("too many reported uploads"));
+        }
         let mut rows = vec![];
         for r in refs.into_iter().collect::<BTreeSet<_>>() {
             let s = r.kind.entity() as u32;
             if self.indexes().entities.live(s, r.id) {
-                let c = Chunk::from_entity(self.previous(s, r.id)?);
+                let c = Chunk::from_entity(self.previous(s, r.id)?.to_entity());
                 if c.node() == node {
                     rows.push(c)
                 }
@@ -370,11 +407,11 @@ impl Engine {
         verified: Vec<Chunk>,
     ) -> Result<u32> {
         self.write(now, |w| {
-            resources::member(&w.view().require::<Node>(node)?)?;
+            resources::member_status(w.view().require_view::<Node>(node)?.unredacted().status())?;
             let mut changes = vec![];
             let mut count = 0;
             // A settings write may have redirected the store during the asynchronous check.
-            if w.latest::<SystemConfig>(1)?
+            if w.latest_view::<SystemConfig>(1)?
                 .unwrap()
                 .metadata
                 .authorship
@@ -404,7 +441,7 @@ impl Engine {
             }
             if !changes.is_empty() {
                 let delta = w.prepare_changes(changes)?;
-                w.apply(w.primary_header(system::ARCHIVE_CHUNKS), None, delta)?;
+                w.apply(w.leader_header(system::ARCHIVE_CHUNKS), None, delta)?;
             }
             Ok(count)
         })
@@ -423,7 +460,7 @@ impl Engine {
         };
         for s in [LOG_CHUNK, DEPLOYMENT_METRICS, NODE_METRICS] {
             for id in self.live(s) {
-                let chunk = Chunk::from_entity(self.previous(s, id)?);
+                let chunk = Chunk::from_entity(self.previous(s, id)?.to_entity());
                 let totals = summary
                     .nodes
                     .entry(chunk.node())

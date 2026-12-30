@@ -28,6 +28,8 @@ const FOREVER: &str = "public, max-age=31536000, immutable";
 
 #[derive(Debug)]
 pub struct Site {
+    /// The browser-facing origin may terminate TLS at a reverse proxy.
+    pub public_origin: Option<String>,
     /// A directory served in place of the browser build the binary holds.
     pub web: Option<PathBuf>,
     pub releases: Option<PathBuf>,

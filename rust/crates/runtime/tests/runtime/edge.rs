@@ -28,6 +28,26 @@ pub(super) async fn send(c: &Connection, id: u64, message: impl Into<protocol::M
         )
         .unwrap()
 }
+pub(super) async fn hello(c: &mut Connection) -> protocol::Message {
+    send(
+        c,
+        91,
+        msg::Connect::Hello(p::MemberHello {
+            cluster_protocol_version: datamodel::CLUSTER_PROTOCOL_VERSION,
+            control: p::ControlQuery {
+                after: None,
+                checkpoint: None,
+            },
+        }),
+    )
+    .await;
+    reply(c, 91).await
+}
+pub(super) async fn greet(c: &mut Connection) {
+    assert!(
+        matches!(hello(c).await,protocol::Message::Connect(msg::Connect::Welcome(page)) if !page.more)
+    );
+}
 pub(super) async fn recv(c: &mut Connection) -> Command {
     timeout(Duration::from_secs(5), c.output.recv())
         .await
@@ -51,13 +71,13 @@ fn byte_owner_controls_limits_and_isolates_termination() -> Result<()> {
     let (_dir, rt, worker) = single("wire-login", Default::default())?;
     let g = rt.gateway();
     io_runtime().block_on(async {
-        let mut c = g.connect(A, Peer::Client).await.unwrap();
+        let mut c = g.connect(*A, Peer::Client).await.unwrap();
         send(&c, 1, resume(vec![0])).await;
         assert!(matches!(
             reply(&mut c, 1).await,
             protocol::Message::ResumeSession(msg::ResumeSession::Refused(_))
         ));
-        send(&c, 3, resume(vec![A[0], 1])).await;
+        send(&c, 3, resume(vec![tag(&A), 1])).await;
         assert!(matches!(
             recv(&mut c).await,
             Command::SetLimit(SESSION_LIMIT)
@@ -76,10 +96,10 @@ fn byte_owner_controls_limits_and_isolates_termination() -> Result<()> {
         reply(&mut c, 7).await;
         send(&c, 9, resume(vec![0; GUEST_LIMIT + 1])).await;
         assert!((&mut c.terminated).await.is_err());
-        let mut bad = g.connect(A, Peer::Client).await.unwrap();
+        let mut bad = g.connect(*A, Peer::Client).await.unwrap();
         bad.input.reserve().await.submit(vec![0].into()).unwrap();
         assert!((&mut bad.terminated).await.is_err());
-        let mut good = g.connect(A, Peer::Client).await.unwrap();
+        let mut good = g.connect(*A, Peer::Client).await.unwrap();
         send(&good, 1, msg::Head::Request(p::Empty {})).await;
         reply(&mut good, 1).await;
         good.input.close().unwrap();
@@ -91,8 +111,47 @@ fn byte_owner_controls_limits_and_isolates_termination() -> Result<()> {
 }
 
 #[test]
+fn revoking_the_bound_session_flushes_only_a_commit_receipt_before_close() -> Result<()> {
+    use protocol::Message as M;
+    let (_dir, rt, worker) = single("wire-sign-out", Default::default())?;
+    let gateway = rt.gateway();
+    io_runtime().block_on(async {
+        let mut c = gateway.connect(*A, Peer::Client).await.unwrap();
+        send(&c, 1, resume(vec![tag(&A), 1])).await;
+        assert!(matches!(
+            recv(&mut c).await,
+            Command::SetLimit(SESSION_LIMIT)
+        ));
+        let M::ResumeSession(msg::ResumeSession::Authenticated(session)) = reply(&mut c, 1).await
+        else {
+            panic!()
+        };
+        send(&c, 3, msg::StateSnapshot::Request(p::Empty {})).await;
+        let M::StateSnapshot(msg::StateSnapshot::Result(state)) = reply(&mut c, 3).await else {
+            panic!()
+        };
+        let viewer = client::viewer::Viewer::snapshot(*state).unwrap();
+        let proposal = viewer
+            .session_revocation(&session, p::SessionKind::User, session.session_id, 0)
+            .unwrap()
+            .unwrap();
+        send(&c, 5, msg::RevokeSession::Request(proposal)).await;
+        let result = reply(&mut c, 5).await;
+        let M::RevokeSession(msg::RevokeSession::Written(frame)) = result else {
+            panic!("unexpected revocation response {result:?}")
+        };
+        assert_eq!(frame.block.block_seq.0, 2);
+        assert!(frame.core.is_none() && frame.reported.is_none());
+        assert!(matches!(recv(&mut c).await, Command::Close));
+    });
+    rt.shutdown()?;
+    worker.join().unwrap();
+    Ok(())
+}
+
+#[test]
 fn round_robin_and_full_queue_do_not_block_other_tunnels() -> Result<()> {
-    let (_dir, log, configs, worker) = tenants("wire-queue", &[A])?;
+    let (_dir, log, configs, worker) = tenants("wire-queue", &[*A])?;
     let rt = Runtime::start(
         log,
         2.try_into().unwrap(),
@@ -102,9 +161,9 @@ fn round_robin_and_full_queue_do_not_block_other_tunnels() -> Result<()> {
     )?;
     let g = rt.gateway();
     io_runtime().block_on(async {
-        let mut slow = g.connect(A, Peer::Client).await.unwrap();
-        let other = rt.gateway().connect(A, Peer::Client).await.unwrap();
-        let mut peer = g.connect(A, Peer::Client).await.unwrap();
+        let mut slow = g.connect(*A, Peer::Client).await.unwrap();
+        let other = rt.gateway().connect(*A, Peer::Client).await.unwrap();
+        let mut peer = g.connect(*A, Peer::Client).await.unwrap();
         assert_eq!(slow.id.application, peer.id.application);
         assert_ne!(slow.id.application, other.id.application);
         for i in 0..=runtime::wire::RETURN_CAPACITY {
@@ -170,7 +229,7 @@ fn tls_websocket_and_separate_http_asset_requests() -> Result<()> {
                 listener,
                 TlsAcceptor::from(Arc::new(server)),
                 gateway,
-                |_| Some(A),
+                |_| Some(*A),
             ));
             let socket = TcpStream::connect(addr).await.unwrap();
             let stream = TlsConnector::from(Arc::new(cfg))
@@ -187,7 +246,7 @@ fn tls_websocket_and_separate_http_asset_requests() -> Result<()> {
             let pump = tokio::spawn(client::websocket::drive(driver, ws, |_| panic!()));
             let session = client
                 .resume_session(p::Credential {
-                    secret: vec![A[0], 1],
+                    secret: vec![tag(&A), 1],
                 })
                 .await
                 .unwrap();
@@ -205,11 +264,19 @@ fn tls_websocket_and_separate_http_asset_requests() -> Result<()> {
                 name: Label("files".into()),
             };
             client
-                .entity_writes(session.write(1, [Mutation::Create(space.into())]))
+                .entity_writes(session.write(
+                    submission::ENTITY_WRITES,
+                    0,
+                    [Mutation::Create(space.into())],
+                ))
                 .await
                 .unwrap();
             assert!(live.advance().await.unwrap());
             live.stop().await.unwrap();
+            client
+                .entity_writes(session.write(submission::ENTITY_WRITES, 0, [recover_space(1)]))
+                .await
+                .unwrap();
             let http = reqwest::Client::builder()
                 .timeout(deadline)
                 .no_proxy()
@@ -251,15 +318,14 @@ fn tls_websocket_and_separate_http_asset_requests() -> Result<()> {
                 panic!()
             };
             assert_eq!(saved.size_bytes, size);
-            let asset = Asset::from(LogicalAsset {
-                id: 0,
-                space_id: SpaceNumber(1),
-                key: FileName("big".into()),
-                directory_id: None,
-                content_id: saved.content_id,
-            });
+            let asset = files::create_asset(
+                SpaceNumber(1),
+                FileName("big".into()),
+                None,
+                saved.content_id,
+            );
             client
-                .entity_writes(session.write(2, [Mutation::Create(asset.into())]))
+                .entity_writes(session.write(submission::ENTITY_WRITES, 0, asset))
                 .await
                 .unwrap();
             let mut download = client
@@ -326,6 +392,7 @@ fn the_site_answers_the_compressed_form_a_request_takes() -> Result<()> {
     }
     let (_dir, rt, worker) = single("site-forms", Default::default())?;
     let site = Arc::new(edge::web::Site {
+        public_origin: None,
         web: Some(web.path().into()),
         releases: None,
         published: "",
@@ -334,7 +401,7 @@ fn the_site_answers_the_compressed_form_a_request_takes() -> Result<()> {
     rt.io_handle().block_on(async {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(edge::web::serve(listener, None, gateway, A, site));
+        let server = tokio::spawn(edge::web::serve(listener, None, gateway, *A, site));
         let get = async |path: &str, accept: &str| {
             let mut socket = TcpStream::connect(address).await.unwrap();
             let request = format!(
@@ -378,6 +445,7 @@ fn the_public_listener_carries_the_site_and_the_tunnel_on_one_http2_connection()
     std::fs::write(web.path().join("assets/a.js.br"), "brotli")?;
     let (_dir, rt, worker) = single("site-http2", Default::default())?;
     let site = Arc::new(edge::web::Site {
+        public_origin: None,
         web: Some(web.path().into()),
         releases: None,
         published: "",
@@ -409,7 +477,7 @@ fn the_public_listener_carries_the_site_and_the_tunnel_on_one_http2_connection()
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let acceptor = Some(TlsAcceptor::from(Arc::new(server)));
-        let server = tokio::spawn(edge::web::serve(listener, acceptor, gateway, A, site));
+        let server = tokio::spawn(edge::web::serve(listener, acceptor, gateway, *A, site));
         let connect = async |protocol: &[u8]| {
             let mut cfg = cfg.clone();
             cfg.alpn_protocols = vec![protocol.to_vec()];
@@ -423,7 +491,7 @@ fn the_public_listener_carries_the_site_and_the_tunnel_on_one_http2_connection()
         };
         let resumes = async |client: Client| {
             let credential = p::Credential {
-                secret: vec![A[0], 1],
+                secret: vec![tag(&A), 1],
             };
             client.resume_session(credential).await.unwrap();
         };
@@ -498,14 +566,14 @@ fn stalled_socket_stops_on_shutdown_and_read_credit_is_per_tunnel() -> Result<()
     let (_dir, rt, worker) = single("wire-credit", Default::default())?;
     let g = rt.gateway();
     io_runtime().block_on(async {
-        let stalled = g.connect(A, Peer::Client).await.unwrap();
+        let stalled = g.connect(*A, Peer::Client).await.unwrap();
         let mut guards = Vec::new();
         for _ in 0..runtime::wire::READ_PERMITS {
             guards.push(stalled.input.reserve().await);
         }
         use futures_util::FutureExt;
         assert!(stalled.input.reserve().now_or_never().is_none());
-        let mut good = g.connect(A, Peer::Client).await.unwrap();
+        let mut good = g.connect(*A, Peer::Client).await.unwrap();
         send(&good, 1, msg::Head::Request(p::Empty {})).await;
         reply(&mut good, 1).await;
         let frame = Frame {
@@ -538,9 +606,9 @@ fn transfer_cancel_and_late_result_cannot_complete_reused_exchange() -> Result<(
     let (_dir, mut rt, worker) = single("wire-cancel", Default::default())?;
     let gateway = rt.gateway();
     let app = rt.application(0);
-    let c = app.connect(A)?;
-    app_request(app, c, 1, app_resume_session(A, 1))?;
-    app_request(app, c, 2, Exchange::Write(create_space("x")))?;
+    let c = app.connect(*A)?;
+    app_request(app, c, 1, app_resume_session(*A, 1))?;
+    create_owned_space(app, c, 2, "x", 1)?;
     let offer = || {
         let Reply::Transfer(t) = app_request(app, c, 3, Exchange::UploadAsset(1)).unwrap() else {
             panic!()
@@ -553,9 +621,9 @@ fn transfer_cancel_and_late_result_cannot_complete_reused_exchange() -> Result<(
     ));
     let ticket = offer();
     let io = io_runtime();
-    assert!(io.block_on(gateway.download(A, &ticket.token)).is_err());
-    assert!(io.block_on(gateway.upload(B, &ticket.token, 1)).is_err());
-    let mut upload = io.block_on(gateway.upload(A, &ticket.token, 1))?;
+    assert!(io.block_on(gateway.download(*A, &ticket.token)).is_err());
+    assert!(io.block_on(gateway.upload(*B, &ticket.token, 1)).is_err());
+    let mut upload = io.block_on(gateway.upload(*A, &ticket.token, 1))?;
     assert!(io.block_on(upload.write(b"too long")).is_err());
     drop(upload);
     assert!(matches!(
@@ -569,7 +637,7 @@ fn transfer_cancel_and_late_result_cannot_complete_reused_exchange() -> Result<(
         }
     ));
     let second = offer();
-    let mut stale = io.block_on(gateway.upload(A, &second.token, 1))?;
+    let mut stale = io.block_on(gateway.upload(*A, &second.token, 1))?;
     app.open(c, ExchangeId(5), Exchange::Logout)?;
     assert!(matches!(
         next_output(app),
@@ -591,7 +659,7 @@ fn transfer_cancel_and_late_result_cannot_complete_reused_exchange() -> Result<(
             ..
         }
     ));
-    app_request(app, c, 7, app_resume_session(A, 1))?;
+    app_request(app, c, 7, app_resume_session(*A, 1))?;
     let replacement = offer();
     assert!(io.block_on(stale.write(b"x")).is_err());
     drop(stale);
@@ -608,7 +676,7 @@ fn transfer_cancel_and_late_result_cannot_complete_reused_exchange() -> Result<(
     ));
     let unused = offer();
     app.disconnect(c)?;
-    assert!(io.block_on(gateway.upload(A, &unused.token, 1)).is_err());
+    assert!(io.block_on(gateway.upload(*A, &unused.token, 1)).is_err());
     rt.shutdown()?;
     worker.join().unwrap();
     Ok(())
@@ -619,12 +687,12 @@ fn unclaimed_tickets_count_against_the_tunnel_exchange_limit() -> Result<()> {
     let (_dir, mut rt, worker) = single("wire-limit", Default::default())?;
     let g = rt.gateway();
     let app = rt.application(0);
-    let admin = app.connect(A)?;
-    app_request(app, admin, 1, app_resume_session(A, 1))?;
-    app_request(app, admin, 3, Exchange::Write(create_space("files")))?;
+    let admin = app.connect(*A)?;
+    app_request(app, admin, 1, app_resume_session(*A, 1))?;
+    create_owned_space(app, admin, 3, "files", 1)?;
     io_runtime().block_on(async {
-        let mut c = g.connect(A, Peer::Client).await.unwrap();
-        send(&c, 1, resume(vec![A[0], 1])).await;
+        let mut c = g.connect(*A, Peer::Client).await.unwrap();
+        send(&c, 1, resume(vec![tag(&A), 1])).await;
         assert!(matches!(
             recv(&mut c).await,
             Command::SetLimit(SESSION_LIMIT)
@@ -662,7 +730,7 @@ fn incomplete_message_times_out_even_when_the_socket_is_open() -> Result<()> {
     let (_dir, rt, worker) = single("wire-deadline", Default::default())?;
     let g = rt.gateway();
     io_runtime().block_on(async {
-        let c = g.connect(A, Peer::Client).await.unwrap();
+        let c = g.connect(*A, Peer::Client).await.unwrap();
         tokio::time::pause();
         let (server, client) = tokio::io::duplex(CHUNK * 2);
         let mut ws = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
@@ -695,25 +763,25 @@ fn host_runtime_survives_primary_shutdown_and_transfer_admission_is_bounded() ->
     assert_eq!(rt.io_handle().id(), host.handle().id());
     let gateway = rt.gateway();
     let app = rt.application(0);
-    let c = app.connect(A)?;
-    app_request(app, c, 1, app_resume_session(A, 1))?;
-    app_request(app, c, 2, Exchange::Write(create_space("files")))?;
+    let c = app.connect(*A)?;
+    app_request(app, c, 1, app_resume_session(*A, 1))?;
+    create_owned_space(app, c, 2, "files", 1)?;
     let offer = |id| {
         let Reply::Transfer(t) = app_request(app, c, id, Exchange::UploadAsset(1)).unwrap() else {
             panic!()
         };
         t
     };
-    let first = host.block_on(gateway.upload(A, &offer(3).token, 1))?;
+    let first = host.block_on(gateway.upload(*A, &offer(3).token, 1))?;
     let busy = host
-        .block_on(gateway.upload(A, &offer(5).token, 1))
+        .block_on(gateway.upload(*A, &offer(5).token, 1))
         .unwrap_err();
     assert_eq!(busy.kind(), io::ErrorKind::WouldBlock);
     let output = |id| typed_reply(&mut VecDeque::from([next_output(app)]), c, ExchangeId(id));
     assert!(matches!(output(5), Err(Error::Busy)));
     drop(first);
     assert!(matches!(output(3), Err(Error::Unavailable)));
-    let mut last = host.block_on(gateway.upload(A, &offer(7).token, 1))?;
+    let mut last = host.block_on(gateway.upload(*A, &offer(7).token, 1))?;
     rt.shutdown()?;
     worker.join().unwrap();
     host.block_on(async {

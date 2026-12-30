@@ -1,4 +1,5 @@
 import van from "vanjs-core";
+import {readHex, sourceDefinition} from "../lib/sources.js";
 import {containerWorkload, dedicatedScheduling, desiredRunning, workloadVersion} from "../lib/deployment.js";
 import {
     deploymentToForm,
@@ -48,6 +49,8 @@ const emptyVersions = () => ({loaded: false, loading: false, error: ''});
 const shortID = id => (id && id.length > 7 && /^[0-9a-f]+$/i.test(id) ? id.slice(0, 7) : id || '');
 
 const sourceTupleOf = form => ({
+    spaceId: Number(form.spaceId.val),
+    definition: sourceDefinition(form),
     type: form.sourceType.val,
     repo: form.nixRepo.val.trim(),
     flake: form.nixFlake.val.trim(),
@@ -95,7 +98,9 @@ export class DeploymentCreationUpdate {
         if (typeof validateSource !== 'function') throw new Error('validateSource is required');
         const editorMode = mode || (deploymentRow ? 'update' : 'create');
         if (editorMode !== 'create' && editorMode !== 'update') throw new Error(`Unsupported deployment editor mode: ${editorMode}`);
-        this.validateSource = validateSource;
+        this.validateSource = request => validateSource({
+            ...request, spaceId: Number(this.form.spaceId.val), definition: sourceDefinition(this.form),
+        });
         this.loadDeploymentVersions = typeof loadDeploymentVersions === 'function' ? loadDeploymentVersions : null;
         this.mode = editorMode;
         this.existingState = deploymentRow;
@@ -332,6 +337,10 @@ export class DeploymentCreationUpdate {
     selectVersion(id) {
         this.syncSourceTuple();
         const version = (id || '').trim();
+        if (version !== this.selectedTargetVersion()) {
+            this.form.inputSignature.val = '';
+            this.form.artifactSha256.val = version.startsWith('sha256:') ? version.slice(7) : '';
+        }
         if (this.isImage()) {
             this.containerImage.selectedTag.val = version;
             return;
@@ -527,9 +536,20 @@ export class DeploymentCreationUpdate {
 
     // ---- save gating -----------------------------------------------------------
 
-    // sourceInvalidReason blocks any save on a source the checks rejected, and
-    // while a check is running.
+    // Discovery is optional for pinned inputs. A private origin may be
+    // reachable only from the worker using the assigned credential.
     sourceInvalidReason() {
+        const signature = this.form.inputSignature.val;
+        const artifact = this.form.artifactSha256.val;
+        if (signature && !readHex(signature, 64)) return 'Enter a 64-byte input signature in hex.';
+        if (artifact && !readHex(artifact, 32)) return 'Enter a 32-byte image digest in hex.';
+        const version = this.selectedTargetVersion();
+        if (this.isImage() && version.startsWith('sha256:') && artifact && version.slice(7) !== artifact.toLowerCase())
+            return 'The image digest must match the digest in the reference.';
+        if (this.isNix() && artifact) return 'A Nix build pins its commit, so clear the image digest.';
+        if (sourceDefinition(this.form) && this.isImage() && this.desiredRunning.val && !artifact)
+            return 'Enter the SHA-256 digest of the image manifest before starting.';
+        if (sourceDefinition(this.form)) return '';
         const layers = this.layers.val;
         for (const [name, item] of Object.entries(layers)) {
             if (item.status === 'error') return `${LAYER_NAMES[name] || name}: ${item.message}`;
@@ -555,7 +575,7 @@ export class DeploymentCreationUpdate {
             const local = validateLocalFlakePath(this.form.nixFlake.val);
             if (!local.ok) return local.message;
         }
-        if (!this.sourceValid()) {
+        if (!sourceDefinition(this.form) && !this.sourceValid()) {
             return this.overallStatus() === 'checking'
                 ? 'Validating the source.'
                 : 'Validate the source before setting the deployment to Running.';
@@ -574,7 +594,9 @@ export class DeploymentCreationUpdate {
         const version = this.createDesiredVersion();
         return {
             identity: formToDeploymentIdentity(this.form),
-            scheduling: dedicatedScheduling(this.desiredRunning.val, this.form.nodeId.val),
+            scheduling: this.form.dynamic.val
+                ? {running: this.desiredRunning.val, placement: {value: {dynamicScheduling: {}}}}
+                : dedicatedScheduling(this.desiredRunning.val, this.form.nodeId.val),
             spec: formToSpec(this.form, {version}),
         };
     }
@@ -615,7 +637,9 @@ export class DeploymentCreationUpdate {
         return {
             name: identity.name,
             spaceId: identity.spaceId,
-            scheduling: dedicatedScheduling(this.desiredRunning.val, this.form.nodeId.val),
+            scheduling: this.form.dynamic.val
+                ? {running: this.desiredRunning.val, placement: {value: {dynamicScheduling: {}}}}
+                : dedicatedScheduling(this.desiredRunning.val, this.form.nodeId.val),
             spec: formToSpec(this.form, {version}),
         };
     }

@@ -53,54 +53,6 @@
         hover:border-gray-400 hover:text-gray-200;
     }
 
-    .access-rule-pill {
-        @apply border;
-    }
-
-    .access-rule-name {
-        @apply text-blue-300;
-    }
-
-    .access-rule-arg {
-        @apply text-amber-300;
-    }
-
-    .access-rule-flag-on {
-        @apply text-teal-300;
-    }
-
-    .access-rule-flag-off {
-        @apply text-gray-500;
-    }
-
-    .access-pane-title {
-        @apply flex-none border-b px-3 py-1 text-gray-400;
-    }
-
-    .access-subtabs {
-        @apply flex flex-wrap items-end gap-0.5 px-2 pt-1;
-    }
-
-    .access-subtab {
-        @apply cursor-pointer px-2 py-1 text-[11px] text-gray-400 transition-colors hover:text-gray-200;
-    }
-
-    .access-subtab[aria-selected="true"] {
-        @apply text-gray-100;
-    }
-
-    .access-token-on {
-        @apply border-blue-500/40 bg-blue-500/15 text-blue-200;
-    }
-
-    .access-token-off {
-        @apply border-gray-800 text-gray-600;
-    }
-
-    .access-card {
-        @apply rounded-md border;
-    }
-
     .access-section-head {
         @apply flex flex-wrap items-baseline gap-x-2 gap-y-0.5;
     }
@@ -165,11 +117,11 @@
             @apply py-1;
         }
 
-        .access-chip-role {
+        .access-chip-template {
             @apply border-blue-500/30 bg-blue-500/10 text-gray-300;
         }
 
-        .access-chip-role .access-chip-label {
+        .access-chip-template .access-chip-label {
             @apply text-blue-300;
         }
 
@@ -189,64 +141,12 @@
             @apply border-gray-600;
         }
 
-        .access-rule-pill {
-            @apply border-gray-700 bg-gray-950/40;
-        }
-
-        .access-rule-flag-on {
-            @apply bg-teal-950/40;
-        }
-
-        .access-explainer {
-            @apply bg-surface;
-        }
-
-        .access-explainer-line {
-            @apply border-gray-800;
-        }
-
-        .access-pane-title {
-            @apply border-gray-800 bg-gray-950/50 text-[10px] font-semibold uppercase tracking-wider;
-        }
-
-        .access-definition {
-            @apply border-gray-700 bg-gray-950/25;
-        }
-
-        .access-subtabs {
-            @apply border-b border-gray-800;
-        }
-
-        .access-subtab {
-            @apply -mb-px border-b-2 border-transparent;
-        }
-
-        .access-subtab[aria-selected="true"] {
-            @apply border-brand;
-        }
-
-        .access-subtab-system[aria-selected="true"] {
-            @apply border-amber-400/70;
-        }
-
         .access-dialog {
             @apply rounded-[0.3rem] border-gray-700 bg-surface;
         }
 
-        .access-dialog-line {
-            @apply border-gray-800;
-        }
-
-        .access-card {
-            @apply border-gray-700/60 bg-gray-950/30;
-        }
-
         .access-inset {
             @apply border-gray-800 bg-gray-950/40;
-        }
-
-        .access-menu {
-            @apply bg-surface;
         }
 
         .access-section-head {
@@ -350,7 +250,7 @@
             @apply border-white/10 text-gray-300;
         }
 
-        .access-chip-role .access-chip-label {
+        .access-chip-template .access-chip-label {
             @apply text-blue-300;
         }
 
@@ -366,59 +266,8 @@
             @apply border-white/15;
         }
 
-        .access-rule-pill {
-            @apply border-white/10;
-        }
-
-        .access-explainer {
-            @apply bg-raised;
-        }
-
-        .access-explainer-line,
-        .access-subtabs,
-        .access-dialog-line {
-            @apply border-line;
-        }
-
-        .access-pane-title {
-            @apply border-line text-[11px] font-medium;
-        }
-
-        .access-definition {
-            @apply border-line;
-        }
-
-        .access-subtabs {
-            @apply gap-1 pb-1.5 pt-1.5;
-        }
-
-        .access-subtab {
-            @apply rounded-md py-0.5 hover:bg-white/5;
-        }
-
-        .access-subtab[aria-selected="true"] {
-            @apply bg-white/10 text-white;
-        }
-
-        .access-subtab-system[aria-selected="true"] {
-            @apply bg-amber-400/10 text-amber-200;
-        }
-
-        .access-token-on {
-            @apply border-blue-400/30 bg-blue-400/10 text-blue-200;
-        }
-
-        .access-token-off {
-            @apply border-white/[0.06] text-gray-500;
-        }
-
-        .access-card,
         .access-inset {
             @apply border-line;
-        }
-
-        .access-menu {
-            @apply bg-raised;
         }
 
         .access-section-head {
@@ -511,7 +360,7 @@
             @apply border-gray-700 text-gray-400;
         }
 
-        .access-chip-role .access-chip-label {
+        .access-chip-template .access-chip-label {
             @apply text-gray-100;
         }
 
@@ -527,67 +376,8 @@
             @apply border-gray-600;
         }
 
-        .access-rule-pill {
-            @apply border-gray-700;
-        }
-
-        .access-rule-name {
-            @apply text-white;
-        }
-
-        .access-rule-arg {
-            @apply text-[#d8b36a];
-        }
-
-        .access-explainer {
-            @apply bg-raised;
-        }
-
-        .access-explainer-line,
-        .access-subtabs,
-        .access-dialog-line {
-            @apply border-line;
-        }
-
-        .access-pane-title {
-            @apply border-line text-[10.5px] font-semibold uppercase tracking-wider text-gray-500;
-        }
-
-        .access-definition {
-            @apply border-line;
-        }
-
-        .access-subtabs {
-            @apply border-b;
-        }
-
-        .access-subtab {
-            @apply -mb-px border-b-2 border-transparent;
-        }
-
-        .access-subtab[aria-selected="true"] {
-            @apply border-brand;
-        }
-
-        .access-subtab-system[aria-selected="true"] {
-            @apply border-[#d8b36a];
-        }
-
-        .access-token-on {
-            @apply border-blue-400/35 bg-blue-500/15 text-blue-100;
-        }
-
-        .access-token-off {
-            @apply border-white/[0.06] text-gray-500;
-        }
-
-        .access-card,
         .access-inset {
             @apply border-line;
-        }
-
-        .access-menu {
-            @apply bg-raised;
         }
 
         .access-section-head {

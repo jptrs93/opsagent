@@ -1,12 +1,14 @@
-//! Validate grants against the proposed access configuration. Template expansion
-//! is shared with evaluation so the same rules determine administrative access.
-use super::rules::{Spaces, gives_admin, rule_spaces};
-use crate::{Error, Result, View, hold, law, series::*};
-use datamodel::{entities::core::*, laws::Law};
-use std::collections::{BTreeMap, BTreeSet};
+//! The writer and verifier enforce the same binding rules on the proposed state.
+use super::rules::gives_admin;
+use crate::{EntityRecord, EntityView, Result, View, hold, law, series::*};
+use datamodel::{
+    entities::core::*,
+    laws::Law,
+    views::{core::*, unredacted as visible},
+};
+use std::collections::BTreeSet;
 
-fn identifier(name: &Identifier) -> Result<()> {
-    let s = &name.0;
+fn identifier(s: &str) -> Result<()> {
     hold(
         s.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
             && s.bytes()
@@ -16,507 +18,569 @@ fn identifier(name: &Identifier) -> Result<()> {
     hold(s.len() <= 64, &law::IDENTIFIER_MAX_LENGTH)
 }
 
-fn stated_once<T: Ord>(values: &[T], law: &'static Law) -> Result<()> {
+fn stated_once<T: Ord>(values: impl Iterator<Item = T> + Clone, law: &'static Law) -> Result<()> {
     hold(
-        !values.is_empty() && values.iter().collect::<BTreeSet<_>>().len() == values.len(),
+        values.clone().next().is_some()
+            && values.clone().collect::<BTreeSet<_>>().len() == values.count(),
         law,
     )
 }
 
-fn spaces(spaces: Spaces<'_>) -> Result<()> {
-    match spaces {
-        Spaces::Listed(values) => hold(
-            !values.is_empty(),
-            &law::AUTHZ_SPACE_VALUES_VALUES_NOT_EMPTY,
-        ),
-        Spaces::All => Ok(()),
-    }
-}
-
-fn rule(r: &AuthzRule) -> Result<()> {
-    use AuthzRuleKind::*;
-    match &r.kind {
-        AuthzDeploymentRule(k) => {
-            stated_once(&k.permissions, &law::AUTHZ_RULE_PERMISSIONS_STATED_ONCE)?;
-            match &k.scope {
-                AuthzDeploymentRuleScope::AuthzDeploymentValues(v) => hold(
-                    !v.values.is_empty(),
-                    &law::AUTHZ_DEPLOYMENT_VALUES_VALUES_NOT_EMPTY,
-                ),
-                AuthzDeploymentRuleScope::AuthzSpaceValues(_)
-                | AuthzDeploymentRuleScope::AuthzAllSpaces(_) => {
-                    spaces(rule_spaces(&r.kind).unwrap())
+fn cluster_rules(spec: &ClusterRules) -> Result<()> {
+    use ClusterRuleKind::*;
+    hold(!spec.rules.is_empty(), &law::CLUSTER_RULES_RULES_NOT_EMPTY)?;
+    let once = &law::CLUSTER_RULE_PERMISSIONS_STATED_ONCE;
+    for rule in &spec.rules {
+        match &rule.kind {
+            AuthzNodeRule(r) => {
+                stated_once(r.permissions.iter(), once)?;
+            }
+            AuthzSpaceRule(r) => {
+                stated_once(r.permissions.iter(), once)?;
+            }
+            AuthzNodeAccessPolicyRule(r) => {
+                stated_once(r.permissions.iter(), once)?;
+            }
+            AuthzDomainAllocationRule(r) => {
+                stated_once(r.permissions.iter(), once)?;
+            }
+            AuthzClusterRule(r) => {
+                stated_once(r.permissions.iter(), once)?;
+            }
+            AuthzUserRule(r) => {
+                stated_once(r.permissions.iter(), once)?;
+            }
+            AuthzClusterAccessRule(r) => {
+                stated_once(r.permissions.iter(), once)?;
+                hold(
+                    !matches!(rule.effect, ClusterRuleEffect::AuthzDeny(_)),
+                    &law::CLUSTER_RULE_ADMINISTRATION,
+                )?;
+            }
+            AuthzClusterServiceAccountRule(r) => {
+                stated_once(r.permissions.iter(), once)?;
+                if let Some(v) = &r.targets {
+                    stated_once(
+                        v.values.iter(),
+                        &law::AUTHZ_CLUSTER_SERVICE_ACCOUNT_VALUES_VALUES_NOT_EMPTY,
+                    )?;
                 }
             }
-        }
-        AuthzSecretRule(k) => stated_once(&k.permissions, &law::AUTHZ_RULE_PERMISSIONS_STATED_ONCE)
-            .and(spaces((&k.spaces).into())),
-        AuthzPlainValueRule(k) => {
-            stated_once(&k.permissions, &law::AUTHZ_RULE_PERMISSIONS_STATED_ONCE)
-                .and(spaces((&k.spaces).into()))
-        }
-        AuthzAssetRule(k) => stated_once(&k.permissions, &law::AUTHZ_RULE_PERMISSIONS_STATED_ONCE)
-            .and(spaces((&k.spaces).into())),
-        AuthzNetworkPolicyRule(k) => {
-            stated_once(&k.permissions, &law::AUTHZ_RULE_PERMISSIONS_STATED_ONCE)
-        }
-        AuthzServiceAccountRule(k) => {
-            stated_once(&k.permissions, &law::AUTHZ_RULE_PERMISSIONS_STATED_ONCE)?;
-            match &k.service_accounts {
-                AuthzServiceAccountRuleServiceAccounts::AuthzServiceAccountValues(v) => hold(
-                    !v.values.is_empty(),
-                    &law::AUTHZ_SERVICE_ACCOUNT_VALUES_VALUES_NOT_EMPTY,
-                ),
-                AuthzServiceAccountRuleServiceAccounts::AuthzAllServiceAccounts(_) => Ok(()),
+            AuthzClusterSourceRule(r) => {
+                stated_once(r.permissions.iter(), once)?;
+            }
+            AuthzClusterCustodyRule(r) => {
+                stated_once(r.permissions.iter(), once)?;
+            }
+            AuthzSpaceAdministrationRule(r) => {
+                stated_once(r.permissions.iter(), once)?;
             }
         }
-        AuthzNodeRule(k) => stated_once(&k.permissions, &law::AUTHZ_RULE_PERMISSIONS_STATED_ONCE),
-        AuthzSpaceRule(k) => stated_once(&k.permissions, &law::AUTHZ_RULE_PERMISSIONS_STATED_ONCE),
-        AuthzNodeAccessPolicyRule(k) => {
-            stated_once(&k.permissions, &law::AUTHZ_RULE_PERMISSIONS_STATED_ONCE)
-        }
-        AuthzSpaceDomainPolicyRule(k) => {
-            stated_once(&k.permissions, &law::AUTHZ_RULE_PERMISSIONS_STATED_ONCE)
-        }
-        AuthzClusterRule(k) => {
-            stated_once(&k.permissions, &law::AUTHZ_RULE_PERMISSIONS_STATED_ONCE)
-        }
-        AuthzUserRule(k) => stated_once(&k.permissions, &law::AUTHZ_RULE_PERMISSIONS_STATED_ONCE),
-        AuthzAccessRule(k) => {
-            hold(
-                !matches!(r.effect, AuthzRuleEffect::AuthzDeny(_)),
-                &law::AUTHZ_RULE_CANNOT_DENY_ACCESS,
-            )?;
-            stated_once(&k.permissions, &law::AUTHZ_RULE_PERMISSIONS_STATED_ONCE)
-        }
-    }
-}
-
-pub(crate) fn rules(r: &AuthzRules) -> Result<()> {
-    hold(!r.rules.is_empty(), &law::AUTHZ_RULES_RULES_NOT_EMPTY)?;
-    r.rules.iter().try_for_each(rule)
-}
-
-pub(crate) fn grant(g: &AuthzGrant) -> Result<()> {
-    if let Some(name) = &g.name {
-        identifier(name)?;
-    }
-    hold(
-        !g.disabled || g.builtin == AuthzGrantBuiltin::None,
-        &law::AUTHZ_GRANT_BUILTIN_ALWAYS_ENABLED,
-    )?;
-    let (ids, distinct) = match &g.users {
-        AuthzGrantUsers::AuthzExactUsers(v) => {
-            hold(!v.users.is_empty(), &law::AUTHZ_EXACT_USERS_NOT_EMPTY)?;
-            (&v.users, &law::AUTHZ_EXACT_USERS_DISTINCT)
-        }
-        AuthzGrantUsers::AuthzAllUsers(v) => (&v.excluding, &law::AUTHZ_ALL_USERS_DISTINCT),
-        AuthzGrantUsers::AuthzExactServiceAccounts(v) => {
-            hold(
-                !v.service_accounts.is_empty(),
-                &law::AUTHZ_EXACT_SERVICE_ACCOUNTS_NOT_EMPTY,
-            )?;
-            (
-                &v.service_accounts,
-                &law::AUTHZ_EXACT_SERVICE_ACCOUNTS_DISTINCT,
-            )
-        }
-    };
-    hold(
-        ids.iter().collect::<BTreeSet<_>>().len() == ids.len(),
-        distinct,
-    )?;
-    if let AuthzGrantGrant::AuthzRules(r) = &g.grant {
-        rules(r)?;
     }
     Ok(())
 }
 
-pub(crate) enum Scope<'a, T> {
-    Argument(&'a AuthzArgument),
-    Fixed(&'a T),
-    All,
-}
-
-pub(crate) trait Scoped<T> {
-    fn scope(&self) -> Scope<'_, T>;
-}
-
-macro_rules! scoped {
-    ($fixed:ident, $all:ident: $($ty:ident),+) => {
-        $(impl Scoped<$fixed> for $ty {
-            fn scope(&self) -> Scope<'_, $fixed> {
-                match self {
-                    Self::AuthzArgument(a) => Scope::Argument(a),
-                    Self::$fixed(v) => Scope::Fixed(v),
-                    Self::$all(_) => Scope::All,
+fn space_rules(spec: &SpaceRules) -> Result<()> {
+    use SpaceRuleKind::*;
+    hold(!spec.rules.is_empty(), &law::SPACE_RULES_RULES_NOT_EMPTY)?;
+    let once = &law::SPACE_RULE_PERMISSIONS_STATED_ONCE;
+    for rule in &spec.rules {
+        match &rule.kind {
+            AuthzDeploymentRule(r) => {
+                stated_once(r.permissions.iter(), once)?;
+                if let Some(v) = &r.targets {
+                    stated_once(
+                        v.values.iter(),
+                        &law::AUTHZ_DEPLOYMENT_VALUES_VALUES_NOT_EMPTY,
+                    )?;
                 }
             }
-        })+
-    };
-}
-
-scoped!(
-    AuthzSpaceValues, AuthzAllSpaces:
-    AuthzSecretTemplateRuleSpaces,
-    AuthzPlainValueTemplateRuleSpaces,
-    AuthzAssetTemplateRuleSpaces
-);
-scoped!(
-    AuthzServiceAccountValues, AuthzAllServiceAccounts:
-    AuthzServiceAccountTemplateRuleServiceAccounts
-);
-
-pub(crate) struct TemplateScopes<'a> {
-    pub(crate) spaces: Option<Scope<'a, AuthzSpaceValues>>,
-    pub(crate) deployments: Option<&'a AuthzDeploymentValues>,
-    pub(crate) service_accounts: Option<Scope<'a, AuthzServiceAccountValues>>,
-    /// The argument of a deployment rule, declared as spaces or as deployments.
-    pub(crate) either: Option<&'a AuthzArgument>,
-}
-
-pub(crate) fn template_scopes(kind: &AuthzTemplateRuleKind) -> TemplateScopes<'_> {
-    use AuthzTemplateRuleKind::*;
-    let mut scopes = TemplateScopes {
-        spaces: None,
-        deployments: None,
-        service_accounts: None,
-        either: None,
-    };
-    match kind {
-        AuthzDeploymentTemplateRule(k) => match &k.scope {
-            AuthzDeploymentTemplateRuleScope::AuthzArgument(a) => scopes.either = Some(a),
-            AuthzDeploymentTemplateRuleScope::AuthzSpaceValues(s) => {
-                scopes.spaces = Some(Scope::Fixed(s))
+            AuthzSecretRule(r) => {
+                stated_once(r.permissions.iter(), once)?;
             }
-            AuthzDeploymentTemplateRuleScope::AuthzAllSpaces(_) => scopes.spaces = Some(Scope::All),
-            AuthzDeploymentTemplateRuleScope::AuthzDeploymentValues(d) => {
-                scopes.deployments = Some(d)
+            AuthzPlainValueRule(r) => {
+                stated_once(r.permissions.iter(), once)?;
             }
-        },
-        AuthzSecretTemplateRule(k) => scopes.spaces = Some(k.spaces.scope()),
-        AuthzPlainValueTemplateRule(k) => scopes.spaces = Some(k.spaces.scope()),
-        AuthzAssetTemplateRule(k) => scopes.spaces = Some(k.spaces.scope()),
-        AuthzServiceAccountTemplateRule(k) => {
-            scopes.service_accounts = Some(k.service_accounts.scope())
+            AuthzAssetRule(r) => {
+                stated_once(r.permissions.iter(), once)?;
+            }
+            AuthzNetworkPolicyRule(r) => {
+                stated_once(r.permissions.iter(), once)?;
+            }
+            AuthzServiceAccountRule(r) => {
+                stated_once(r.permissions.iter(), once)?;
+                if let Some(v) = &r.targets {
+                    stated_once(
+                        v.values.iter(),
+                        &law::AUTHZ_SERVICE_ACCOUNT_VALUES_VALUES_NOT_EMPTY,
+                    )?;
+                }
+            }
+            AuthzCustodyRule(r) => {
+                stated_once(r.permissions.iter(), once)?;
+            }
+            AuthzSpaceAccessRule(r) => {
+                stated_once(r.permissions.iter(), once)?;
+                hold(
+                    !matches!(rule.effect, SpaceRuleEffect::AuthzDeny(_)),
+                    &law::SPACE_RULE_ADMINISTRATION,
+                )?;
+            }
+            AuthzSpaceSourceRule(r) => {
+                stated_once(r.permissions.iter(), once)?;
+            }
+            AuthzSourceRule(r) => {
+                stated_once(r.permissions.iter(), once)?;
+                if let Some(v) = &r.targets {
+                    stated_once(v.values.iter(), &law::AUTHZ_SOURCE_VALUES_VALUES_NOT_EMPTY)?;
+                }
+            }
         }
-        AuthzNetworkPolicyRule(_)
-        | AuthzNodeRule(_)
-        | AuthzSpaceRule(_)
-        | AuthzNodeAccessPolicyRule(_)
-        | AuthzSpaceDomainPolicyRule(_)
-        | AuthzClusterRule(_)
-        | AuthzUserRule(_)
-        | AuthzAccessRule(_) => {}
     }
-    scopes
+    Ok(())
 }
 
-fn template_permissions(r: &AuthzTemplateRule) -> Result<()> {
-    use AuthzTemplateRuleKind::*;
-    match &r.kind {
-        AuthzDeploymentTemplateRule(k) => stated_once(
-            &k.permissions,
-            &law::AUTHZ_TEMPLATE_RULE_PERMISSIONS_STATED_ONCE,
-        ),
-        AuthzSecretTemplateRule(k) => stated_once(
-            &k.permissions,
-            &law::AUTHZ_TEMPLATE_RULE_PERMISSIONS_STATED_ONCE,
-        ),
-        AuthzPlainValueTemplateRule(k) => stated_once(
-            &k.permissions,
-            &law::AUTHZ_TEMPLATE_RULE_PERMISSIONS_STATED_ONCE,
-        ),
-        AuthzAssetTemplateRule(k) => stated_once(
-            &k.permissions,
-            &law::AUTHZ_TEMPLATE_RULE_PERMISSIONS_STATED_ONCE,
-        ),
-        AuthzNetworkPolicyRule(k) => stated_once(
-            &k.permissions,
-            &law::AUTHZ_TEMPLATE_RULE_PERMISSIONS_STATED_ONCE,
-        ),
-        AuthzServiceAccountTemplateRule(k) => stated_once(
-            &k.permissions,
-            &law::AUTHZ_TEMPLATE_RULE_PERMISSIONS_STATED_ONCE,
-        ),
-        AuthzNodeRule(k) => stated_once(
-            &k.permissions,
-            &law::AUTHZ_TEMPLATE_RULE_PERMISSIONS_STATED_ONCE,
-        ),
-        AuthzSpaceRule(k) => stated_once(
-            &k.permissions,
-            &law::AUTHZ_TEMPLATE_RULE_PERMISSIONS_STATED_ONCE,
-        ),
-        AuthzNodeAccessPolicyRule(k) => stated_once(
-            &k.permissions,
-            &law::AUTHZ_TEMPLATE_RULE_PERMISSIONS_STATED_ONCE,
-        ),
-        AuthzSpaceDomainPolicyRule(k) => stated_once(
-            &k.permissions,
-            &law::AUTHZ_TEMPLATE_RULE_PERMISSIONS_STATED_ONCE,
-        ),
-        AuthzClusterRule(k) => stated_once(
-            &k.permissions,
-            &law::AUTHZ_TEMPLATE_RULE_PERMISSIONS_STATED_ONCE,
-        ),
-        AuthzUserRule(k) => stated_once(
-            &k.permissions,
-            &law::AUTHZ_TEMPLATE_RULE_PERMISSIONS_STATED_ONCE,
-        ),
-        AuthzAccessRule(k) => {
+pub(crate) fn validate(value: &EntityView, before: Option<&EntityView>) -> Result<()> {
+    match value {
+        EntityView::ClusterGrant(g) => {
+            if let Some(n) = g.name() {
+                identifier(n)?;
+            }
+            if let Some(old) = before.map(ClusterGrant::viewed) {
+                hold(
+                    old.builtin() == g.builtin(),
+                    &law::CLUSTER_GRANT_BUILTIN_FIXED,
+                )?;
+                hold(
+                    old.builtin() == ClusterGrantBuiltin::None,
+                    &law::CLUSTER_GRANT_BUILTIN_READ_ONLY,
+                )?;
+            }
+        }
+        EntityView::SpaceGrant(g) => {
+            if let Some(n) = g.name() {
+                identifier(n)?;
+            }
             hold(
-                !matches!(r.effect, AuthzTemplateRuleEffect::AuthzDeny(_)),
-                &law::AUTHZ_TEMPLATE_RULE_CANNOT_DENY_ACCESS,
-            )?;
-            stated_once(
-                &k.permissions,
-                &law::AUTHZ_TEMPLATE_RULE_PERMISSIONS_STATED_ONCE,
-            )
-        }
-    }
-}
-
-pub(crate) fn template(t: &AuthzGrantTemplate) -> Result<()> {
-    identifier(&t.name)?;
-    hold(
-        !t.spec.rules.is_empty(),
-        &law::AUTHZ_GRANT_TEMPLATE_SPEC_RULES_NOT_EMPTY,
-    )?;
-    let mut declared = BTreeMap::new();
-    let mut names = BTreeSet::new();
-    for arg in &t.spec.arguments {
-        identifier(&arg.name)?;
-        hold(arg.id.0 != 0, &law::POSITIVE_U32_POSITIVE)?;
-        hold(
-            declared.insert(arg.id.0, arg.kind).is_none(),
-            &law::AUTHZ_GRANT_TEMPLATE_SPEC_ARGUMENT_IDS_UNIQUE,
-        )?;
-        hold(
-            names.insert(&arg.name.0),
-            &law::AUTHZ_GRANT_TEMPLATE_SPEC_ARGUMENT_NAMES_UNIQUE,
-        )?;
-    }
-    let mut used = BTreeSet::new();
-    use AuthzArgumentKind as K;
-    let mut check = |arg: &AuthzArgument, kinds: &[K]| -> Result<()> {
-        hold(
-            declared
-                .get(&arg.argument_id.0)
-                .is_some_and(|kind| kinds.contains(kind)),
-            &law::AUTHZ_GRANT_TEMPLATE_SPEC_ARGUMENTS_DECLARED,
-        )?;
-        used.insert(arg.argument_id.0);
-        Ok(())
-    };
-    for r in &t.spec.rules {
-        template_permissions(r)?;
-        let scopes = template_scopes(&r.kind);
-        if let Some(a) = scopes.either {
-            check(a, &[K::Space, K::Deployment])?;
-        }
-        match scopes.spaces {
-            Some(Scope::Argument(a)) => check(a, &[K::Space])?,
-            Some(Scope::Fixed(v)) => hold(
-                !v.values.is_empty(),
-                &law::AUTHZ_SPACE_VALUES_VALUES_NOT_EMPTY,
-            )?,
-            Some(Scope::All) | None => {}
-        }
-        if let Some(v) = scopes.deployments {
-            hold(
-                !v.values.is_empty(),
-                &law::AUTHZ_DEPLOYMENT_VALUES_VALUES_NOT_EMPTY,
+                before.is_none_or(|v| SpaceGrant::viewed(v).space_id() == g.space_id()),
+                &law::SPACE_GRANT_ONE_SPACE,
             )?;
         }
-        match scopes.service_accounts {
-            Some(Scope::Argument(a)) => check(a, &[K::ServiceAccount])?,
-            Some(Scope::Fixed(v)) => hold(
-                !v.values.is_empty(),
-                &law::AUTHZ_SERVICE_ACCOUNT_VALUES_VALUES_NOT_EMPTY,
-            )?,
-            Some(Scope::All) | None => {}
+        EntityView::ClusterGrantTemplate(t) => {
+            identifier(t.name())?;
+            if let Some(old) = before.map(ClusterGrantTemplate::viewed) {
+                hold(
+                    old.builtin() == t.builtin(),
+                    &law::CLUSTER_GRANT_TEMPLATE_BUILTIN_FIXED,
+                )?;
+                hold(
+                    old.builtin() == ClusterTemplateBuiltin::None,
+                    &law::CLUSTER_GRANT_TEMPLATE_BUILTIN_READ_ONLY,
+                )?;
+            }
+            cluster_rules(&t.spec().to_owned_record()?)?;
+        }
+        EntityView::SpaceGrantTemplate(t) => {
+            identifier(t.name())?;
+            if let Some(old) = before.map(SpaceGrantTemplate::viewed) {
+                hold(
+                    old.space_id() == t.space_id() && old.builtin() == t.builtin(),
+                    &law::SPACE_GRANT_TEMPLATE_FIXED,
+                )?;
+                hold(
+                    old.builtin() == SpaceTemplateBuiltin::None,
+                    &law::SPACE_GRANT_TEMPLATE_BUILTIN_READ_ONLY,
+                )?;
+            }
+            space_rules(&t.spec().to_owned_record()?)?;
+        }
+        _ => unreachable!(),
+    }
+    Ok(())
+}
+
+pub(crate) fn expand(spec: SpaceRules, binding: &SpaceTemplateBinding) -> Vec<SpaceRule> {
+    use SpaceRuleKind::*;
+    let mut rules = spec.rules;
+    for rule in &mut rules {
+        match &mut rule.kind {
+            AuthzDeploymentRule(r) => {
+                if let Some(limit) = &binding.deployments {
+                    match &mut r.targets {
+                        Some(v) => v.values.retain(|id| limit.values.contains(id)),
+                        None => r.targets = Some(limit.clone()),
+                    }
+                }
+            }
+            AuthzServiceAccountRule(r) => {
+                if let Some(limit) = &binding.service_accounts {
+                    match &mut r.targets {
+                        Some(v) => v.values.retain(|id| limit.values.contains(id)),
+                        None => r.targets = Some(limit.clone()),
+                    }
+                }
+            }
+            AuthzSourceRule(r) => {
+                if let Some(limit) = &binding.sources {
+                    match &mut r.targets {
+                        Some(v) => v.values.retain(|id| limit.values.contains(id)),
+                        None => r.targets = Some(limit.clone()),
+                    }
+                }
+            }
+
+            _ => {}
         }
     }
+    rules
+}
+
+pub(crate) trait State {
+    fn approved(&self, id: u64) -> Result<bool>;
+    fn target(&self, kind: u32, id: u64, space: SpaceNumber, added: bool) -> Result<bool>;
+    fn template(&self, id: u64) -> Result<SpaceGrantTemplate>;
+    fn cluster_template(&self, id: u64) -> Result<ClusterGrantTemplate>;
+}
+
+impl State for View<'_> {
+    fn approved(&self, id: u64) -> Result<bool> {
+        Ok(self.laws().access.approved(id))
+    }
+    fn target(&self, kind: u32, id: u64, space: SpaceNumber, added: bool) -> Result<bool> {
+        Ok(match kind {
+            DEPLOYMENT => self.require_view::<Deployment>(id)?.unredacted().space_id() == space,
+            SPACE_SERVICE_ACCOUNT => {
+                self.require_view::<SpaceServiceAccount>(id)?.space_id() == space
+            }
+            SOURCE => {
+                let src = self.require_view::<Source>(id)?;
+                src.space_id().map_or_else(
+                    || !added || src.available_to().contains(&space),
+                    |s| s == space,
+                )
+            }
+            _ => unreachable!(),
+        })
+    }
+    fn cluster_template(&self, id: u64) -> Result<ClusterGrantTemplate> {
+        self.require_view::<ClusterGrantTemplate>(id)?
+            .to_owned_record()
+            .map_err(Into::into)
+    }
+
+    fn template(&self, id: u64) -> Result<SpaceGrantTemplate> {
+        self.require_view::<SpaceGrantTemplate>(id)?
+            .to_owned_record()
+            .map_err(Into::into)
+    }
+}
+
+fn users(state: &impl State, users: AuthzExactUsersView<&[u8]>) -> Result<()> {
+    hold(!users.users().is_empty(), &law::AUTHZ_EXACT_USERS_NOT_EMPTY)?;
+    stated_once(users.users(), &law::AUTHZ_EXACT_USERS_DISTINCT)?;
+    for id in users.users() {
+        hold(state.approved(id)?, &law::AUTHZ_EXACT_USERS_APPROVED)?;
+    }
+    Ok(())
+}
+
+fn exclusions(v: AuthzAllUsersView<&[u8]>) -> Result<()> {
     hold(
-        used.len() == declared.len(),
-        &law::AUTHZ_GRANT_TEMPLATE_SPEC_ARGUMENTS_USED,
+        v.excluding().collect::<BTreeSet<_>>().len() == v.excluding().len(),
+        &law::AUTHZ_ALL_USERS_DISTINCT,
     )
 }
 
-pub(crate) fn expand(
-    t: &AuthzGrantTemplate,
-    binding: &AuthzTemplateGrant,
-) -> Result<Vec<AuthzRule>> {
-    let mut args = BTreeMap::new();
-    for b in &binding.args {
-        hold(
-            args.insert(b.argument_id.0, &b.values).is_none(),
-            if t.spec.arguments.iter().any(|a| a.id == b.argument_id) {
-                &law::AUTHZ_TEMPLATE_GRANT_EVERY_ARGUMENT_BOUND_ONCE
-            } else {
-                &law::AUTHZ_TEMPLATE_GRANT_EVERY_BINDING_DECLARED
-            },
-        )?;
-    }
+fn cluster_accounts(accounts: AuthzExactClusterServiceAccountsView<&[u8]>) -> Result<()> {
     hold(
-        args.len() >= t.spec.arguments.len(),
-        &law::AUTHZ_TEMPLATE_GRANT_EVERY_ARGUMENT_BOUND_ONCE,
+        !accounts.service_accounts().is_empty(),
+        &law::AUTHZ_EXACT_CLUSTER_SERVICE_ACCOUNTS_NOT_EMPTY,
     )?;
-    hold(
-        args.len() == t.spec.arguments.len(),
-        &law::AUTHZ_TEMPLATE_GRANT_EVERY_BINDING_DECLARED,
-    )?;
-    let invalid = |held: Option<&&AuthzArgumentBindingValues>| {
-        Error::Law(match held {
-            Some(_) => &law::AUTHZ_TEMPLATE_GRANT_BINDING_TYPES_MATCH,
-            None => &law::AUTHZ_TEMPLATE_GRANT_EVERY_ARGUMENT_BOUND_ONCE,
-        })
-    };
-    use AuthzArgumentBindingValues as Values;
-    let spaces = |scope: Scope<'_, AuthzSpaceValues>| match scope {
-        Scope::All => Ok(None),
-        Scope::Fixed(v) => Ok(Some(v.clone())),
-        Scope::Argument(a) => match args.get(&a.argument_id.0) {
-            Some(Values::AuthzSpaceValues(v)) => Ok(Some((*v).clone())),
-            other => Err(invalid(other)),
-        },
-    };
-    macro_rules! held {
-        ($ty:ident, $listed:expr) => {
-            match $listed {
-                Some(values) => $ty::AuthzSpaceValues(values),
-                None => $ty::AuthzAllSpaces(AuthzAllSpaces {}),
-            }
-        };
-    }
-    use AuthzDeploymentRuleScope as Held;
-    use AuthzDeploymentTemplateRuleScope as Stated;
-    let deployment_scope = |scope: &Stated| match scope {
-        Stated::AuthzSpaceValues(s) => Ok(Held::AuthzSpaceValues(s.clone())),
-        Stated::AuthzAllSpaces(a) => Ok(Held::AuthzAllSpaces(a.clone())),
-        Stated::AuthzDeploymentValues(d) => Ok(Held::AuthzDeploymentValues(d.clone())),
-        Stated::AuthzArgument(a) => match args.get(&a.argument_id.0) {
-            Some(Values::AuthzSpaceValues(v)) => Ok(Held::AuthzSpaceValues((*v).clone())),
-            Some(Values::AuthzDeploymentValues(v)) => Ok(Held::AuthzDeploymentValues((*v).clone())),
-            other => Err(invalid(other)),
-        },
-    };
-    use AuthzServiceAccountRuleServiceAccounts as Accounts;
-    let service_accounts = |scope: Scope<'_, AuthzServiceAccountValues>| match scope {
-        Scope::All => Ok(Accounts::AuthzAllServiceAccounts(
-            AuthzAllServiceAccounts {},
-        )),
-        Scope::Fixed(v) => Ok(Accounts::AuthzServiceAccountValues(v.clone())),
-        Scope::Argument(a) => match args.get(&a.argument_id.0) {
-            Some(Values::AuthzServiceAccountValues(v)) => {
-                Ok(Accounts::AuthzServiceAccountValues((*v).clone()))
-            }
-            other => Err(invalid(other)),
-        },
-    };
-    use AuthzRuleKind as R;
-    use AuthzTemplateRuleKind as T;
-    let mut rules = Vec::with_capacity(t.spec.rules.len());
-    for r in &t.spec.rules {
-        let kind = match &r.kind {
-            T::AuthzDeploymentTemplateRule(k) => R::AuthzDeploymentRule(AuthzDeploymentRule {
-                permissions: k.permissions.clone(),
-                scope: deployment_scope(&k.scope)?,
-            }),
-            T::AuthzSecretTemplateRule(k) => R::AuthzSecretRule(AuthzSecretRule {
-                permissions: k.permissions.clone(),
-                spaces: held!(AuthzSecretRuleSpaces, spaces(k.spaces.scope())?),
-            }),
-            T::AuthzPlainValueTemplateRule(k) => R::AuthzPlainValueRule(AuthzPlainValueRule {
-                permissions: k.permissions.clone(),
-                spaces: held!(AuthzPlainValueRuleSpaces, spaces(k.spaces.scope())?),
-            }),
-            T::AuthzAssetTemplateRule(k) => R::AuthzAssetRule(AuthzAssetRule {
-                permissions: k.permissions.clone(),
-                spaces: held!(AuthzAssetRuleSpaces, spaces(k.spaces.scope())?),
-            }),
-            T::AuthzNetworkPolicyRule(k) => R::AuthzNetworkPolicyRule(k.clone()),
-            T::AuthzServiceAccountTemplateRule(k) => {
-                R::AuthzServiceAccountRule(AuthzServiceAccountRule {
-                    permissions: k.permissions.clone(),
-                    service_accounts: service_accounts(k.service_accounts.scope())?,
-                })
-            }
-            T::AuthzNodeRule(k) => R::AuthzNodeRule(k.clone()),
-            T::AuthzSpaceRule(k) => R::AuthzSpaceRule(k.clone()),
-            T::AuthzNodeAccessPolicyRule(k) => R::AuthzNodeAccessPolicyRule(k.clone()),
-            T::AuthzSpaceDomainPolicyRule(k) => R::AuthzSpaceDomainPolicyRule(k.clone()),
-            T::AuthzClusterRule(k) => R::AuthzClusterRule(k.clone()),
-            T::AuthzUserRule(k) => R::AuthzUserRule(k.clone()),
-            T::AuthzAccessRule(k) => R::AuthzAccessRule(k.clone()),
-        };
-        let effect = match &r.effect {
-            AuthzTemplateRuleEffect::AuthzAllow(a) => AuthzRuleEffect::AuthzAllow(a.clone()),
-            AuthzTemplateRuleEffect::AuthzDeny(d) => AuthzRuleEffect::AuthzDeny(d.clone()),
-        };
-        let resolved = AuthzRule { effect, kind };
-        rule(&resolved)?;
-        rules.push(resolved);
-    }
-    Ok(rules)
+    stated_once(
+        accounts.service_accounts(),
+        &law::AUTHZ_EXACT_CLUSTER_SERVICE_ACCOUNTS_DISTINCT,
+    )
 }
 
-pub(crate) fn check_binding(view: &View<'_>, grant: &AuthzGrant) -> Result<()> {
-    if let AuthzGrantGrant::AuthzTemplateGrant(b) = &grant.grant {
-        expand(&view.require(b.template_id)?, b)?;
+pub(crate) fn cluster(
+    state: &impl State,
+    terms: ClusterGrantTermsView<&[u8]>,
+    accounts: bool,
+) -> Result<()> {
+    let spec = match terms.grant() {
+        ClusterGrantTermsGrantView::ClusterRules(r) => {
+            let spec = r.to_owned_record()?;
+            cluster_rules(&spec)?;
+            spec
+        }
+        ClusterGrantTermsGrantView::ClusterGrantTemplateId(id) => {
+            if !accounts {
+                return Ok(());
+            }
+            state.cluster_template(id)?.spec
+        }
+    };
+    if accounts {
+        let manages = spec.rules.iter().any(|r| {
+            gives_admin(r)
+                || matches!(&r.kind, ClusterRuleKind::AuthzSpaceAdministrationRule(a)
+                if matches!(r.effect, ClusterRuleEffect::AuthzAllow(_))
+                    && a.permissions.contains(&AuthzSpaceAdministrationPermission::Recover))
+        });
+        hold(!manages, &law::CLUSTER_GRANT_SCOPE)?;
     }
     Ok(())
 }
 
-pub(crate) fn check_invite(view: &View<'_>, invite: &UserInvite) -> Result<()> {
-    for offer in &invite.unredacted.grants {
-        match offer {
-            UserInviteGrants::AuthzRules(r) => rules(r)?,
-            UserInviteGrants::AuthzTemplateGrant(b) => {
-                expand(&view.require(b.template_id)?, b)?;
+pub(crate) fn space(
+    state: &impl State,
+    owner: SpaceNumber,
+    terms: SpaceGrantTermsView<&[u8]>,
+    accounts: bool,
+) -> Result<()> {
+    use SpaceRuleKind::*;
+    let rules = match terms.grant() {
+        SpaceGrantTermsGrantView::SpaceRules(r) => {
+            let spec = r.to_owned_record()?;
+            space_rules(&spec)?;
+            spec.rules
+        }
+        SpaceGrantTermsGrantView::SpaceTemplateBinding(b) => {
+            let t = state.template(b.template_id())?;
+            hold(
+                t.space_id.is_none_or(|s| s == owner),
+                &law::SPACE_GRANT_SCOPE,
+            )?;
+            let law = &law::SPACE_TEMPLATE_BINDING_APPLICABLE_TARGETS;
+            if let Some(v) = b.deployments() {
+                stated_once(v.values(), &law::AUTHZ_DEPLOYMENT_VALUES_VALUES_NOT_EMPTY)?;
+                hold(
+                    t.spec
+                        .rules
+                        .iter()
+                        .any(|r| matches!(r.kind, AuthzDeploymentRule(_))),
+                    law,
+                )?;
             }
+            if let Some(v) = b.service_accounts() {
+                stated_once(
+                    v.values(),
+                    &law::AUTHZ_SERVICE_ACCOUNT_VALUES_VALUES_NOT_EMPTY,
+                )?;
+                hold(
+                    t.spec
+                        .rules
+                        .iter()
+                        .any(|r| matches!(r.kind, AuthzServiceAccountRule(_))),
+                    law,
+                )?;
+            }
+            if let Some(v) = b.sources() {
+                stated_once(v.values(), &law::AUTHZ_SOURCE_VALUES_VALUES_NOT_EMPTY)?;
+                hold(
+                    t.spec
+                        .rules
+                        .iter()
+                        .any(|r| matches!(r.kind, AuthzSourceRule(_))),
+                    law,
+                )?;
+            }
+            t.spec.rules
+        }
+    };
+    if accounts {
+        let manages = rules.iter().any(|r| {
+            matches!(&r.kind, AuthzSpaceAccessRule(a)
+                if a.permissions.contains(&AuthzSpaceAccessPermission::Manage))
+        });
+        hold(!manages, &law::SPACE_GRANT_SCOPE)?;
+    }
+    Ok(())
+}
+
+fn targets(
+    state: &impl State,
+    owner: Option<SpaceNumber>,
+    refs: BTreeSet<(u32, u64)>,
+    previous: BTreeSet<(u32, u64)>,
+) -> Result<()> {
+    for (kind, id) in refs {
+        if matches!(kind, DEPLOYMENT | SOURCE | SPACE_SERVICE_ACCOUNT) {
+            let space = owner.ok_or(crate::Error::Law(&law::SPACE_GRANT_TEMPLATE_LOCAL_TARGETS))?;
+            hold(
+                state.target(kind, id, space, !previous.contains(&(kind, id)))?,
+                &law::SPACE_GRANT_SCOPE,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn check(
+    state: &impl State,
+    value: &EntityView,
+    before: Option<&EntityView>,
+) -> Result<()> {
+    let owner = match value {
+        EntityView::ClusterGrant(g) => {
+            match g.subjects() {
+                ClusterGrantSubjectsView::AuthzExactUsers(v) => users(state, v)?,
+                ClusterGrantSubjectsView::AuthzAllUsers(v) => exclusions(v)?,
+                ClusterGrantSubjectsView::AuthzExactClusterServiceAccounts(v) => {
+                    cluster_accounts(v)?
+                }
+            }
+            return cluster(
+                state,
+                g.terms(),
+                matches!(
+                    g.subjects(),
+                    ClusterGrantSubjectsView::AuthzExactClusterServiceAccounts(_)
+                ),
+            );
+        }
+        EntityView::SpaceGrant(g) => {
+            let accounts = match g.subjects() {
+                SpaceGrantSubjectsView::AuthzExactUsers(v) => {
+                    users(state, v)?;
+                    false
+                }
+                SpaceGrantSubjectsView::AuthzAllUsers(v) => {
+                    exclusions(v)?;
+                    false
+                }
+                SpaceGrantSubjectsView::AuthzExactClusterServiceAccounts(v) => {
+                    cluster_accounts(v)?;
+                    true
+                }
+                SpaceGrantSubjectsView::AuthzExactServiceAccounts(v) => {
+                    hold(
+                        !v.service_accounts().is_empty(),
+                        &law::AUTHZ_EXACT_SERVICE_ACCOUNTS_NOT_EMPTY,
+                    )?;
+                    stated_once(
+                        v.service_accounts(),
+                        &law::AUTHZ_EXACT_SERVICE_ACCOUNTS_DISTINCT,
+                    )?;
+                    true
+                }
+            };
+            space(state, g.space_id(), g.terms(), accounts)?;
+            Some(g.space_id())
+        }
+        EntityView::SpaceGrantTemplate(t) => t.space_id(),
+        _ => unreachable!(),
+    };
+    let refs = |value| {
+        let mut keys = BTreeSet::new();
+        crate::references::references(value, |k| {
+            keys.insert(k);
+        });
+        keys
+    };
+    targets(
+        state,
+        owner,
+        refs(value),
+        before.map(refs).unwrap_or_default(),
+    )
+}
+
+pub(crate) fn check_invite(
+    state: &impl State,
+    invite: &visible::UserInviteView<&[u8]>,
+) -> Result<()> {
+    for offer in invite.grants() {
+        match offer.suggestion() {
+            SuggestedGrantSuggestionView::ClusterGrantTerms(t) => cluster(state, t, false)?,
+            SuggestedGrantSuggestionView::SuggestedSpaceGrant(g) => {
+                space(state, g.space_id(), g.terms(), false)?;
+                let mut keys = BTreeSet::new();
+                crate::references::space_terms(g.terms(), &mut |k| {
+                    keys.insert(k);
+                });
+                targets(state, Some(g.space_id()), keys, BTreeSet::new())?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn check_cluster_dependants(view: &View<'_>, template: u64) -> Result<()> {
+    for (kind, id) in view.referring_to(CLUSTER_GRANT_TEMPLATE, template) {
+        if kind == CLUSTER_GRANT {
+            let g = view.require_view::<ClusterGrant>(id)?;
+            cluster(
+                view,
+                g.terms(),
+                matches!(
+                    g.subjects(),
+                    ClusterGrantSubjectsView::AuthzExactClusterServiceAccounts(_)
+                ),
+            )?;
         }
     }
     Ok(())
 }
 
 pub(crate) fn check_dependants(view: &View<'_>, template: u64) -> Result<()> {
-    for (series, id) in view.referring_to(GRANT_TEMPLATE, template) {
-        match series {
-            GRANT => check_binding(view, &view.require(id)?)?,
-            USER_INVITE => {}
-            _ => unreachable!(),
+    for (kind, id) in view.referring_to(SPACE_GRANT_TEMPLATE, template) {
+        if kind == SPACE_GRANT {
+            let g = view.require_view::<SpaceGrant>(id)?;
+            space(
+                view,
+                g.space_id(),
+                g.terms(),
+                matches!(
+                    g.subjects(),
+                    SpaceGrantSubjectsView::AuthzExactServiceAccounts(_)
+                        | SpaceGrantSubjectsView::AuthzExactClusterServiceAccounts(_)
+                ),
+            )?;
         }
     }
     Ok(())
 }
 
-// The last-admin law counts approved humans, including those in recovery.
-// An empty cluster can acquire its first administrator at bootstrap.
+pub(crate) fn gives_administration(
+    g: &ClusterGrantView<&[u8]>,
+    template: impl FnOnce(u64) -> Result<ClusterRules>,
+) -> Result<bool> {
+    if g.disabled()
+        || matches!(
+            g.subjects(),
+            ClusterGrantSubjectsView::AuthzExactClusterServiceAccounts(_)
+        )
+    {
+        return Ok(false);
+    }
+    let spec = match g.terms().grant() {
+        ClusterGrantTermsGrantView::ClusterRules(r) => r.to_owned_record()?,
+        ClusterGrantTermsGrantView::ClusterGrantTemplateId(id) => template(id)?,
+    };
+    Ok(spec.rules.iter().any(gives_admin))
+}
+
 pub(crate) fn has_admin(view: &View<'_>) -> Result<bool> {
     let access = &view.laws().access;
     for id in access.enabled_grant_ids() {
-        let grant = view.require::<AuthzGrant>(id)?;
-        if matches!(grant.users, AuthzGrantUsers::AuthzExactServiceAccounts(_)) {
+        let g = view.require_view::<ClusterGrant>(id)?;
+        if !gives_administration(&g.as_ref(), |id| {
+            Ok(view
+                .require_view::<ClusterGrantTemplate>(id)?
+                .spec()
+                .to_owned_record()?)
+        })? {
             continue;
         }
-        let admin = match grant.grant {
-            AuthzGrantGrant::AuthzRules(ref r) => r.rules.iter().any(gives_admin),
-            AuthzGrantGrant::AuthzTemplateGrant(ref b) => expand(&view.require(b.template_id)?, b)?
-                .iter()
-                .any(gives_admin),
-        };
-        if !admin {
-            continue;
-        }
-        let selects = match grant.users {
-            AuthzGrantUsers::AuthzExactUsers(v) => {
-                v.users.into_iter().any(|user| access.approved(user))
+        let selects = match g.subjects() {
+            ClusterGrantSubjectsView::AuthzExactClusterServiceAccounts(_) => false,
+            ClusterGrantSubjectsView::AuthzExactUsers(v) => {
+                v.users().any(|user| access.approved(user))
             }
-            AuthzGrantUsers::AuthzAllUsers(v) => access
+            ClusterGrantSubjectsView::AuthzAllUsers(v) => access
                 .approved_ids()
-                .any(|user| !v.excluding.contains(&user)),
-            AuthzGrantUsers::AuthzExactServiceAccounts(_) => unreachable!(),
+                .any(|user| !v.excluding().contains(&user)),
         };
         if selects {
             return Ok(true);

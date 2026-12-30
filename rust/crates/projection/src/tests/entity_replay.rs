@@ -4,24 +4,38 @@ use super::*;
 use datamodel::{
     block::{
         Block, BlockSeal, EventHeader, Mutation, MutationBody, MutationHeader, MutationKind,
-        StreamBlock, StreamHead, WriteEvent,
+        StreamHead, WriteEvent,
     },
     protocols::{EntityFrame, EntityUpdate},
     wire::{CoreStreamFrame, ProjectionFrame, ProjectionNode},
 };
 use sha2::Digest;
 
-#[derive(Default)]
 struct Subscriber {
     scope: EntityScope,
+    update: Option<EntityFrame>,
     replay: EntityReplay,
     view: BTreeMap<Path, ProjectionNode>,
+}
+
+impl Subscriber {
+    fn new(node: u64) -> Self {
+        Self {
+            scope: EntityScope::default(),
+            update: None,
+            replay: EntityReplay::new(node),
+            view: BTreeMap::new(),
+        }
+    }
 }
 
 pub(super) struct Paired {
     file: Fixture,
     seq: u64,
     subscribers: BTreeMap<u64, Subscriber>,
+    distributor: EntityReplay,
+    scope: EntityScope,
+    cursors: BTreeMap<u64, ProjectionCursor>,
 }
 
 impl Paired {
@@ -30,7 +44,36 @@ impl Paired {
             file,
             seq: 0,
             subscribers: Default::default(),
+            distributor: EntityReplay::distributor(engine::hosting::principal_route(10)),
+            scope: {
+                let mut scope = EntityScope::default();
+                scope.distributor = true;
+                scope
+            },
+            cursors: Default::default(),
         }
+    }
+    pub(super) fn assert_deployment_delta(
+        &self,
+        node: u64,
+        deployment: u64,
+        version: u32,
+        present: bool,
+    ) {
+        let frame = self.subscribers[&node].update.as_ref().unwrap();
+        assert_eq!(frame.block_seq, self.seq);
+        let [item] = frame.entries.as_slice() else {
+            panic!("expected one changed version")
+        };
+        assert_eq!(
+            (
+                item.entity_type,
+                item.entity_id,
+                item.version,
+                item.payload.is_some()
+            ),
+            (DEPLOYMENT, deployment, version, present)
+        );
     }
     pub(super) fn publish(&mut self, f: &mut Forest, records: Vec<(u32, Entity)>) -> Result<Delta> {
         self.commit(f, records, false)
@@ -43,12 +86,14 @@ impl Paired {
     ) -> Result<Delta> {
         self.seq += 1;
         let seq = self.seq;
+        let records = with_source(f, records);
         let event = WriteEvent {
             header: EventHeader {
                 author_kind: AuthorKind::Node,
                 author: 1,
                 session: None,
                 author_time: 1,
+                nonce: None,
                 operation_id: 0,
             },
             mutations: records
@@ -75,7 +120,6 @@ impl Paired {
             signature: None,
         };
         let head = StreamHead {
-            write_seq: seq,
             hash: [0; 32],
             state_root: [0; 32],
         };
@@ -83,11 +127,9 @@ impl Paired {
             block_seq: PositiveU64(seq),
             time: 1,
             epoch: 1,
-            core: Some(StreamBlock {
-                events: vec![event],
-            }),
-            reported: None,
+            writes: vec![event],
             seal: BlockSeal {
+                write_seq: seq,
                 core: head.clone(),
                 reported: head,
                 signature: vec![1],
@@ -96,15 +138,48 @@ impl Paired {
         let roundtrip = Block::decode(&block.encoded()).unwrap();
         assert_eq!(block, roundtrip);
         let wire = CoreStreamFrame::from_block(&roundtrip).encoded();
-        assert!(!wire.windows(5).any(|w| w == b"nginx"));
+        // The source origin is public. The workload input remains redacted.
+        assert!(!wire.windows(8).any(|w| w == b"private!"));
         let core = CoreStreamFrame::decode(&wire).unwrap();
         let delta = self.file.commit(f, records, deleted)?;
         let nodes = NodeForest::build(f);
+        for m in roundtrip.writes.iter().flat_map(|w| &w.mutations) {
+            if m.header.entity_type == NODE
+                && let Some(body) = &m.body.payload
+            {
+                self.scope
+                    .record(m.header.entity_id, m.header.version, body.clone());
+            }
+        }
+        let route = engine::hosting::principal_route(10);
+        if seq == 1 {
+            let full = self.scope.snapshot(f, route, seq);
+            self.distributor.core(&core).unwrap();
+            self.distributor.snapshot(&full).unwrap();
+        } else {
+            let entities = self.scope.update(f, route, seq);
+            self.distributor
+                .update(&EntityUpdate {
+                    entities,
+                    core: core.clone(),
+                })
+                .unwrap();
+        }
         for n in 1..=3 {
             let Some(snapshot) = nodes.snapshot(n, seq) else {
                 continue;
             };
-            let client = self.subscribers.entry(n).or_default();
+            let client = self
+                .subscribers
+                .entry(n)
+                .or_insert_with(|| Subscriber::new(n));
+            for m in roundtrip.writes.iter().flat_map(|w| &w.mutations) {
+                if (m.header.entity_type, m.header.entity_id) == (NODE, n)
+                    && let Some(body) = &m.body.payload
+                {
+                    client.scope.record(n, m.header.version, body.clone());
+                }
+            }
             let change = if seq == 1 {
                 let full = client.scope.snapshot(f, n, seq);
                 assert_eq!(full.entries.len(), 2);
@@ -139,10 +214,10 @@ impl Paired {
                             }),
                         );
                     entry.payload = Some(config.encoded());
-                    let mut invalid = EntityReplay::default();
+                    let mut invalid = EntityReplay::new(n);
                     invalid.core(&core).unwrap();
                     assert_eq!(
-                        invalid.snapshot(n, &altered).unwrap_err(),
+                        invalid.snapshot(&altered).unwrap_err(),
                         "full entity differs from core commitment"
                     );
                     // Even an authentic deployment with a bad index must fail.
@@ -157,48 +232,41 @@ impl Paired {
                         })
                         .unwrap();
                     m.commitments[0] = sha2::Sha256::digest(config.redacted.encoded()).into();
-                    let mut invalid = EntityReplay::default();
+                    let mut invalid = EntityReplay::new(n);
                     invalid.core(&matches).unwrap();
                     assert_eq!(
-                        invalid.snapshot(n, &altered).unwrap_err(),
+                        invalid.snapshot(&altered).unwrap_err(),
                         "invalid deployment dependency declaration"
                     );
                 }
-                let mut incomplete = EntityReplay::default();
+                let mut incomplete = EntityReplay::new(n);
                 incomplete.core(&core).unwrap();
                 assert!(
                     incomplete
-                        .snapshot(
-                            n,
-                            &EntityFrame {
-                                block_seq: seq,
-                                entries: vec![]
-                            }
-                        )
+                        .snapshot(&EntityFrame {
+                            block_seq: seq,
+                            entries: vec![]
+                        })
                         .is_err()
                 );
                 client.replay.core(&core).unwrap();
-                client.replay.snapshot(n, &full).unwrap()
+                client.replay.snapshot(&full).unwrap()
             } else {
                 let entities = client.scope.update(f, n, seq);
-                if n == 1 && seq == 5 {
-                    assert_eq!(entities.entries.len(), 1);
-                    assert_eq!(entities.entries[0].version, 2);
-                    assert!(entities.entries[0].payload.is_some());
-                }
-                if n == 1 && seq == 6 {
-                    assert_eq!(entities.entries.len(), 1);
-                    assert_eq!(entities.entries[0].version, 1);
-                    assert!(entities.entries[0].payload.is_none());
-                }
                 let pair = EntityUpdate {
                     entities,
                     core: core.clone(),
                 };
-                let change = client.replay.update(n, &pair).unwrap();
-                assert!(client.replay.update(n, &pair).is_err());
+                let change = client.replay.update(&pair).unwrap();
+                assert!(client.replay.update(&pair).is_err());
+                client.update = Some(pair.entities);
                 change
             };
+            let delegated = self
+                .distributor
+                .projection(n, self.cursors.entry(n).or_default(), seq == 1)
+                .unwrap();
+            assert_eq!(delegated, change, "delegated view of node {n} at {seq}");
             assert_eq!(change.block_seq, seq);
             assert_eq!(change.snapshot, seq == 1);
             for entry in change.entries {
@@ -221,4 +289,117 @@ impl Paired {
         }
         Ok(delta)
     }
+}
+
+fn node_frame(seq: u64, operation_id: u32, version: u32, node: &Node) -> CoreStreamFrame {
+    let head = StreamHead {
+        hash: [0; 32],
+        state_root: [0; 32],
+    };
+    CoreStreamFrame::from_block(&Block {
+        block_seq: PositiveU64(seq),
+        time: 1,
+        epoch: 1,
+        writes: vec![WriteEvent {
+            header: EventHeader {
+                author_kind: AuthorKind::Node,
+                author: 1,
+                session: None,
+                author_time: 1,
+                nonce: None,
+                operation_id,
+            },
+            mutations: vec![Mutation {
+                header: MutationHeader {
+                    entity_type: NODE,
+                    entity_id: 1,
+                    version,
+                    source_id: 0,
+                    kind: if version == 1 {
+                        MutationKind::Create
+                    } else {
+                        MutationKind::Update
+                    },
+                },
+                body: MutationBody {
+                    payload: Some(node.encoded()),
+                },
+            }],
+            signature: None,
+        }],
+        seal: BlockSeal {
+            write_seq: seq,
+            core: head.clone(),
+            reported: head,
+            signature: vec![1],
+        },
+    })
+}
+
+#[test]
+fn replay_validates_the_entire_profile_when_reading_only_its_id() {
+    let mut frame = node_frame(
+        1,
+        datamodel::operation_id::client::ENTITY_WRITES,
+        1,
+        &node(),
+    );
+    let mutation = &mut frame.events[0].mutations[0];
+    mutation.header.entity_type = NODE_PROFILE;
+    // The unredacted profile has only id@1. A valid id cannot hide an extra field.
+    mutation.unredacted = Some(vec![8, 1, 16, 1]);
+    assert_eq!(
+        EntityReplay::new(1).core(&frame),
+        Err("invalid replay payload")
+    );
+}
+
+#[test]
+fn a_member_takes_a_changed_profile_only_from_a_write_of_entities() {
+    use datamodel::operation_id::{client::ENTITY_WRITES, system::PREPARE_CUSTODY};
+    let profile = |sudo: bool| {
+        NodeProfileChoice::InlineNodeProfile(InlineNodeProfile {
+            ssh: None,
+            sudo: sudo.then(|| Sudo {
+                passwordless_users: vec![],
+            }),
+        })
+    };
+    let mut first = super::node();
+    first.set_profile(Some(profile(false)));
+    let mut second = first.clone();
+    second.set_profile(Some(profile(true)));
+    let entry = |version, node: &Node| datamodel::protocols::EntityEntry {
+        entity_type: NODE,
+        entity_id: 1,
+        version,
+        payload: Some(node.encoded()),
+    };
+    let snapshot = |operation_id, entries| {
+        let mut replay = EntityReplay::new(1);
+        replay
+            .core(&node_frame(1, ENTITY_WRITES, 1, &first))
+            .unwrap();
+        replay
+            .core(&node_frame(2, operation_id, 2, &second))
+            .unwrap();
+        replay.snapshot(&EntityFrame {
+            block_seq: 2,
+            entries,
+        })
+    };
+    let both = || vec![entry(1, &first), entry(2, &second)];
+    assert_eq!(
+        snapshot(PREPARE_CUSTODY, both()).unwrap_err(),
+        "member profile changed outside a user write"
+    );
+    assert_eq!(
+        snapshot(PREPARE_CUSTODY, vec![entry(2, &second)]).unwrap_err(),
+        "member version differs from core commitment"
+    );
+    assert_eq!(
+        snapshot(PREPARE_CUSTODY, vec![entry(1, &first)]).unwrap_err(),
+        "missing version of member"
+    );
+    snapshot(ENTITY_WRITES, both()).unwrap();
 }

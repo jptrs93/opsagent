@@ -336,7 +336,7 @@ func (m *Manager) teardownContainerNet(containerID string, deploymentID int32, h
 	_, tracked := m.containerNets[containerID]
 	delete(m.containerNets, containerID)
 	deleteNamedNetns(m.ctx, containerID)
-	if tracked {
+	if tracked || m.adoptedVeth(hostVeth) {
 		if err := m.syncFilterNets(); err != nil {
 			slog.WarnContext(m.ctx, fmt.Sprintf("rebuilding nftables ruleset after teardown of container %s", containerID), "err", err)
 		}

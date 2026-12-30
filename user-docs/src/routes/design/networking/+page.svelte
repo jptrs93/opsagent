@@ -297,9 +297,11 @@
 
 <p>A <a href="{base}/reference/network-policy/">network policy</a> allows new connections in one direction. It can name whole spaces or individual deployments and restrict the protocol and port. Removing an allow affects new connections. Established flows can continue.</p>
 
-<h3>Two enforcement layers</h3>
+<h3>Three enforcement layers</h3>
 
 <p><strong>Source anti-spoofing at the attachment boundary.</strong> A packet entering the host from a workload's veth may carry only that run's inbound or outbound address as its source. Anything else is dropped and counted. This is the root of trust for every other rule: policy matches on source address, so source address must be enforced, not assumed. Relying on replies to spoofed packets going astray is not enough: UDP needs no reply, audit records must attribute correctly, and an allow list keyed on source address must not be forgeable.</p>
+
+<p><strong>A closed edge towards the node's other interfaces.</strong> A packet reaches a workload address from a workload's veth, from the WireGuard device or through a port the node publishes. The node drops every other packet addressed to a workload, and every packet from another interface whose source is a workload address. A machine on the same link as the node can therefore use a published port and nothing else. It cannot route to a workload address through the node, and it cannot pass as a workload by choosing its source. The rule covers the cluster prefix and the machine-local IPv4 range.</p>
 
 <p><strong>Destination policy before delivery.</strong> The host checks a new connection against the defaults above and the explicit allows for the destination workload. System traffic such as internal DNS has its own rules.</p>
 
@@ -360,7 +362,7 @@
 </table>
 
 <p>One node publishing the hostname opens the ACME order with its own account. The primary records the attempt and distributes the challenge answer to the publishers. The issuer waits for each publisher to report that it serves the answer before requesting validation.</p>
-<p>The issuer encrypts the private key under <a href="{base}/design/values-and-assets/#custody">system ingress custody</a>. The issued attempt pins the exact internal secret version. Only current publishers can request it for ingress. Users and deployments cannot reveal it. Each publisher supplies its proxy with a restricted key bundle and can continue serving the installed certificate while disconnected.</p>
+<p>The issuer encrypts the private key under the <a href="{base}/design/values-and-assets/#custody">custody of the ingress scope</a>. The issued attempt pins the exact internal secret version. Only current publishers can request it for ingress. Users and deployments cannot reveal it. Each publisher supplies its proxy with a restricted key bundle and can continue serving the installed certificate while disconnected.</p>
 
 <h3>Listen selectors</h3>
 

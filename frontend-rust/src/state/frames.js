@@ -3,9 +3,9 @@
 // stand in for the server. The app never builds a frame.
 import {
     coreCounts, reportedCounts, emptyRows, maps, sidecars, wrote, countFields as countKeys, descriptorKey, entityKey, readLeaf, presentationLeaf, reducers, fillDeleted,
-    ACME_ISSUANCE_ATTEMPT, AGENT_SESSION, AGENT_SESSION_INVITE, ASSET, ASSET_DIRECTORY, AUTHZ_GRANT, AUTHZ_GRANT_TEMPLATE, DEPLOYMENT, INGRESS, INSTANCE,
-    INSTANCE_STATUS, NETWORK_POLICY, NIX_STORE_GENERATION, NODE, NODE_ACCESS_POLICY, NODE_INVITE, NODE_OBSERVED_STATUS, NODE_PROFILE, NODE_REPORTED_STATUS, PLAIN_VALUE, SECRET, SERVICE_ACCOUNT, SPACE,
-    SPACE_DOMAIN_POLICY, SYSTEM_CONFIG, USER, USER_INVITE, USER_RECOVERY, USER_SESSION, VAULT_DIRECTORY,
+    ACME_ISSUANCE_ATTEMPT, AGENT_SESSION, AGENT_SESSION_INVITE, ASSET, ASSET_DIRECTORY, CLUSTER_GRANT, CLUSTER_GRANT_TEMPLATE, SPACE_GRANT, SPACE_GRANT_TEMPLATE, SOURCE, DEPLOYMENT, INGRESS, INSTANCE,
+    INSTANCE_STATUS, NETWORK_POLICY, NIX_STORE_GENERATION, NODE, NODE_ACCESS_POLICY, NODE_INVITE, NODE_OBSERVED_STATUS, NODE_PROFILE, NODE_REPORTED_STATUS, PLAIN_VALUE, SECRET, SPACE_SERVICE_ACCOUNT, CLUSTER_SERVICE_ACCOUNT, SPACE,
+    SECRET_PLACEMENT, PLAIN_VALUE_PLACEMENT, ASSET_PLACEMENT, DOMAIN_ALLOCATION, SYSTEM_CONFIG, USER, USER_PROFILE, USER_INVITE, USER_RECOVERY, USER_SESSION, VAULT_DIRECTORY,
 } from './tree.js';
 
 export const CORE = 1, REPORTED = 2;
@@ -14,21 +14,26 @@ export const CORE = 1, REPORTED = 2;
 // entity beside its metadata. A status is the leaf itself.
 const kinds = {
     [SYSTEM_CONFIG]: ['systemConfig', 'systemConfig'], [NODE]: ['node', 'node'], [NETWORK_POLICY]: ['networkPolicy', 'networkPolicy'],
-    [SPACE_DOMAIN_POLICY]: ['spaceDomainPolicy', 'spaceDomainPolicy'], [NODE_ACCESS_POLICY]: ['nodeAccessPolicy', 'nodeAccessPolicy'],
-    [AUTHZ_GRANT_TEMPLATE]: ['grantTemplate', 'grantTemplate'], [AUTHZ_GRANT]: ['grant', 'grant'],
+    [DOMAIN_ALLOCATION]: ['domainAllocation', 'domainAllocation'], [NODE_ACCESS_POLICY]: ['nodeAccessPolicy', 'nodeAccessPolicy'],
+    [CLUSTER_GRANT_TEMPLATE]: ['clusterGrantTemplate', 'clusterGrantTemplate'], [CLUSTER_GRANT]: ['clusterGrant', 'clusterGrant'],
+    [SPACE_GRANT_TEMPLATE]: ['spaceGrantTemplate','spaceGrantTemplate'], [SPACE_GRANT]: ['spaceGrant','spaceGrant'], [SOURCE]: ['source','source'],
     [ACME_ISSUANCE_ATTEMPT]: ['acmeAttempt', 'attempt'], [SPACE]: ['space', 'space'], [DEPLOYMENT]: ['deployment', 'deployment'],
     [INGRESS]: ['ingress', 'ingress'], [INSTANCE]: ['instance', 'instance'], [SECRET]: ['secret', 'secret'], [PLAIN_VALUE]: ['plainValue', 'plainValue'],
+    [SECRET_PLACEMENT]: ['secretPlacement', 'secretPlacement'], [PLAIN_VALUE_PLACEMENT]: ['plainValuePlacement', 'plainValuePlacement'],
+    [ASSET_PLACEMENT]: ['assetPlacement', 'assetPlacement'],
     [VAULT_DIRECTORY]: ['vaultDirectory', 'vaultDirectory'], [ASSET]: ['asset', 'asset'], [ASSET_DIRECTORY]: ['assetDirectory', 'assetDirectory'],
-    [USER]: ['user', 'user'], [AGENT_SESSION]: ['agentSession', 'session'], [USER_SESSION]: ['userSession', 'session'],
+    [USER]: ['user', 'user'], [USER_PROFILE]: ['userProfile', 'userProfile'], [AGENT_SESSION]: ['agentSession', 'session'], [USER_SESSION]: ['userSession', 'session'],
     [USER_INVITE]: ['userInvite', 'invite'], [USER_RECOVERY]: ['userRecovery', 'recovery'], [NODE_INVITE]: ['nodeInvite', 'invite'],
-    [NODE_PROFILE]: ['nodeProfile', 'nodeProfile'], [SERVICE_ACCOUNT]: ['serviceAccount', 'serviceAccount'],
+    [NODE_PROFILE]: ['nodeProfile', 'nodeProfile'], [SPACE_SERVICE_ACCOUNT]: ['spaceServiceAccount', 'spaceServiceAccount'],
+    [CLUSTER_SERVICE_ACCOUNT]: ['clusterServiceAccount', 'clusterServiceAccount'],
     [AGENT_SESSION_INVITE]: ['agentSessionInvite', 'invite'],
     [INSTANCE_STATUS]: ['instanceStatus'], [NODE_OBSERVED_STATUS]: ['nodeObservedStatus'], [NODE_REPORTED_STATUS]: ['nodeReportedStatus'],
 };
 
-const clusterLists = {[NODE]: 2, [NETWORK_POLICY]: 3, [SPACE_DOMAIN_POLICY]: 4, [NODE_ACCESS_POLICY]: 5, [AUTHZ_GRANT_TEMPLATE]: 6, [AUTHZ_GRANT]: 7,
-    [USER_INVITE]: 10, [USER_RECOVERY]: 11, [NODE_INVITE]: 12, [NODE_PROFILE]: 13, [SERVICE_ACCOUNT]: 14};
+const clusterLists = {[NODE]: 2, [DOMAIN_ALLOCATION]: 4, [NODE_ACCESS_POLICY]: 5, [CLUSTER_GRANT_TEMPLATE]: 6, [CLUSTER_GRANT]: 7,
+    [USER_INVITE]: 10, [USER_RECOVERY]: 11, [NODE_INVITE]: 12, [NODE_PROFILE]: 13, [CLUSTER_SERVICE_ACCOUNT]: 18};
 const valueLists = {[SECRET]: 3, [PLAIN_VALUE]: 4, [ASSET]: 6};
+const placementLists = {[SECRET_PLACEMENT]: 3, [PLAIN_VALUE_PLACEMENT]: 4, [ASSET_PLACEMENT]: 6};
 const directoryLists = {[VAULT_DIRECTORY]: 5, [ASSET_DIRECTORY]: 7};
 
 // elementOf is the path of everything a deployment or a value holds.
@@ -44,12 +49,21 @@ export function pathOf(type, id, where = {}) {
     if (type === SYSTEM_CONFIG) return {tree: CORE, path: [1, 1]};
     if (clusterLists[type]) return {tree: CORE, path: [1, clusterLists[type], id]};
     if (type === ACME_ISSUANCE_ATTEMPT) return {tree: CORE, path: [1, 9, group, 2, id]};
+    if (type === NETWORK_POLICY) return {tree: CORE, path: [2, space, 10, id]};
+    if (type === SPACE_SERVICE_ACCOUNT) return {tree: CORE, path: [2, space, 11, id]};
+    if (type === SPACE_GRANT_TEMPLATE) return {tree: CORE, path: where.space ? [2, space, 12, id] : [1, 16, id]};
+    if (type === SPACE_GRANT) return {tree: CORE, path: [2, space, 13, id]};
+    if (type === SOURCE) return {tree: CORE, path: where.space ? [2, space, 14, id, 1, version] : [1, 17, id, 1, version]};
     if (type === INGRESS) return {tree: CORE, path: [2, space, 9, id]};
     if (type === SPACE) return {tree: CORE, path: [2, id, 1]};
     if (type === DEPLOYMENT) return {tree: CORE, path: [2, space, 2, id, 2, version]};
     if (type === INSTANCE) return {tree: CORE, path: [2, space, 2, deployment, 3, id]};
+    if (type === SECRET && !space) return {tree: CORE, path: [1, 15, id, 2, version]};
+    if (type === SECRET_PLACEMENT && !space) return {tree: CORE, path: [1, 15, id, 3]};
+    if (placementLists[type]) return {tree: CORE, path: [2, space, placementLists[type], id, 3]};
     if (valueLists[type]) return {tree: CORE, path: [2, space, valueLists[type], id, 2, version]};
     if (directoryLists[type]) return {tree: CORE, path: [2, space, directoryLists[type], id]};
+    if (type === USER_PROFILE) return {tree: CORE, path: [6, id]};
     if (type === USER) return {tree: CORE, path: [3, id]};
     if (type === INSTANCE_STATUS) return {tree: REPORTED, path: [1, space, 2, deployment, 2, id, 2, version]};
     if (type === NODE_OBSERVED_STATUS) return {tree: REPORTED, path: [2, id, 2, version]};
@@ -61,13 +75,13 @@ export function pathOf(type, id, where = {}) {
 }
 
 // metadataOf states the write of an entity. author is the id of a user, and
-// 0 for a write of the primary; agentSession is the agent session of that
-// user the write came through. version is the place of a deployment or a
+// 0 for a write of the primary. An agent names the user it acts for.
+// version is the place of a deployment or a
 // value in its path and is left out for everything else.
-export const metadataOf = ({blockSeq = 0, time = blockSeq * 1000, author = 0, agentSession = 0, createdTime = 0, version = 0} = {}) => ({
+export const metadataOf = ({blockSeq = 0, time = blockSeq * 1000, author = 0, agent = false, createdTime = 0, version = 0} = {}) => ({
     acceptance: {blockSeq, writeSeq: blockSeq, time},
     authorship: author
-        ? {authorKind: 1, author, version, time, session: {value: agentSession ? {agentSession} : {userSession: 1}}}
+        ? {authorKind: agent ? 9 : 1, author, version, time}
         : {authorKind: 2, author: 1, version, time},
     createdTime,
 });
@@ -88,7 +102,7 @@ export const descriptor = (tree, path, count) => ({tree, path, removed: false, l
 
 // The field of a leaf that is the count leaf of an entity type. A type that
 // is not listed states `counts`: a total and what was pruned.
-const reconcilingCounts = [SYSTEM_CONFIG, NETWORK_POLICY, SPACE_DOMAIN_POLICY, NODE_ACCESS_POLICY, SPACE, NIX_STORE_GENERATION, AUTHZ_GRANT, AUTHZ_GRANT_TEMPLATE];
+const reconcilingCounts = [SPACE_GRANT, SPACE_GRANT_TEMPLATE, SOURCE, SYSTEM_CONFIG, NETWORK_POLICY, DOMAIN_ALLOCATION, NODE_ACCESS_POLICY, SPACE, NIX_STORE_GENERATION, CLUSTER_GRANT, CLUSTER_GRANT_TEMPLATE];
 const countFields = {
     [DEPLOYMENT]: 'deploymentCounts', [INSTANCE]: 'instanceCounts', [NODE]: 'nodeCounts',
     [SECRET]: 'valueCounts', [PLAIN_VALUE]: 'valueCounts', [ASSET]: 'valueCounts',
@@ -123,12 +137,10 @@ export const gone = (type, id, where = {}) => ({...pathOf(type, id, where), remo
 export const goneElement = (type, id, where = {}) => ({...elementOf(type, id, where), removed: true, leaf: new Uint8Array()});
 export const gonePath = (tree, path) => ({tree, path, removed: true, leaf: new Uint8Array()});
 
-// blockMeta is a block as a block frame states it: its number, its epoch,
-// its time and its seal. The event number of each stream stands at the block
-// number unless it is given.
-export const blockMeta = (blockSeq, {time = blockSeq * 1000, core = blockSeq, reported = blockSeq} = {}) => ({
+// Fixtures assume one write per block unless given the final write sequence.
+export const blockMeta = (blockSeq, {time = blockSeq * 1000, writeSeq = blockSeq} = {}) => ({
     blockSeq, epoch: 1, time,
-    seal: {core: {writeSeq: core, hash: new Uint8Array(32)}, reported: {writeSeq: reported, hash: new Uint8Array(32)}},
+    seal: {writeSeq, core: {hash: new Uint8Array(32)}, reported: {hash: new Uint8Array(32)}},
 });
 
 // blockFrame is the changes as a block frame states them: a frame for each
@@ -251,7 +263,7 @@ export function applyMessage(tree, message, opening = false) {
         fillDeleted(tree, deployments);
         tree.head = {
             blockSeq: Number(meta.blockSeq || 0), time: Number(meta.time || 0),
-            core: Number(meta.seal?.core?.writeSeq || 0), reported: Number(meta.seal?.reported?.writeSeq || 0),
+            writeSeq: Number(meta.seal?.writeSeq || 0),
             logBytes: Number(block.logSizeBytes || 0),
         };
     }

@@ -2,21 +2,15 @@
 // them. Kept free of VanJS and browser client imports so they can be unit tested outside
 // a browser.
 
-import {linkToken, linkUses} from "./userLinks.js";
+import {LINK_ACTIVE, linkUses} from "./userLinks.js";
 
 export const NODE_ENROLLMENT_REQUESTED = 1;
 
 export const MAX_NODE_INVITE_DAYS = 365;
 
-// The signed create and private seed stay in the fragment. The CA pin
-// is also covered by the signed create.
-export function nodeInviteLink(origin, token, caFingerprint) {
-    const base = String(origin || "").replace(/\/+$/, "") + "/node-invite/";
-    if (token.startsWith("signed.")) {
-        const [, fragment, genesis] = token.split(".");
-        return `${base}signed?ca=${caFingerprint}&genesis=${genesis}#${fragment}`;
-    }
-    return `${base}${token}?ca=${caFingerprint}`;
+// The fragment binds the cluster, invite, registered key and private seed.
+export function nodeInviteLink(origin, fragment) {
+    return new URL("/node-invite/#" + fragment, origin).href;
 }
 
 const listenPort = (listen) => listen.slice(listen.lastIndexOf(":") + 1);
@@ -35,27 +29,24 @@ export function dialAddress(listen, hostname) {
 
 // The command that installs a worker which requests enrolment with the
 // invite. It is empty until every part is known.
-export function secondaryInstallCommand({clusterAddr, link, version}) {
-    if (!clusterAddr || !link) return "";
+export function secondaryInstallCommand({clusterAddr, link, genesis, verifyHistory, version}) {
+    if (!clusterAddr || !link || !genesis) return "";
     return `node=$(mktemp) && \\
    curl -fsSL "${new URL(link).origin}/download/opendeploy-node-$(uname -m)" -o "$node" && chmod +x "$node" && \\
    sudo "$node" install worker \\
    --cluster-addr "${clusterAddr}" \\
    --invite "${link}" \\
+   --trusted-genesis "${genesis}"${verifyHistory ? " --verify-history" : ""} \\
    --underlay-address "$(hostname -I | awk '{print $1}')"` + (version ? ` \\
    --version "${version}"` : "");
 }
 
-// The token of a node invite, from the invite as the state holds it.
-export const nodeInviteToken = (invite) => linkToken("n_", invite);
-
-// The node invite a create states, from what the form gave and the key of
-// its link.
-export function nodeInviteEntity({label, maxUses, expiresInDays}, linkKey, now = Date.now()) {
+// The parent holds the enrolment limit and optional expiry shared by all copies.
+export function nodeInviteEntity({label, maxUses, expiresInDays}, now = Date.now()) {
     return {
-        id: 0, label, linkKey, maxUses, uses: 0,
+        id: 0, label, maxUses, uses: 0,
         expiresAt: expiresInDays ? new Date(Math.floor(now / 1000) * 1000 + expiresInDays * 86400000) : undefined,
-        revokedAt: undefined,
+        status: LINK_ACTIVE,
     };
 }
 

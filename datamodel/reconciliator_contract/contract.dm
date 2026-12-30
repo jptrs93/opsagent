@@ -74,7 +74,7 @@ type NodeNet {
     peers@4: []type NodeNetPeer@C1 {
         node_id@1: core.Node.id
         underlay_address@2: oneof { core.IPv4Address@1 | core.IPv6Address@2 }
-        wg_public_key@3: string
+        wg_public_key@3: [32]u8
         wg_listen_port@4: core.Port
     }
     /// a whole instance or a whole placement, to the node that hosts it, in
@@ -121,7 +121,7 @@ type NetApplied {
 type NodeFacts {
     /// absent while the route to the primary has never resolved
     underlay_address@1: ?oneof { core.IPv4Address@1 | core.IPv6Address@2 }
-    wg_public_key@2: string
+    wg_public_key@2: [32]u8
     host_addresses@3: []oneof { core.IPv4Address@1 | core.IPv6Address@2 }
     host_addresses_unknown@4: bool
     architecture@5: ?core.Node.NodeReported.CpuArchitecture

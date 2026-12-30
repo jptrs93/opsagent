@@ -47,12 +47,14 @@ fn case(name: &str) -> String {
         "AuthzTemplateGrant" => "template",
         "AuthzSpaceValues" => "spaces",
         "AuthzAllSpaces" => "allSpaces",
+        "AuthzClusterScope" => "clusterScope",
         "AuthzDeploymentValues" => "deployments",
         "AuthzServiceAccountValues" => "serviceAccounts",
         "AuthzAllServiceAccounts" => "allServiceAccounts",
         "AuthzExactUsers" => "exactUsers",
         "AuthzAllUsers" => "allUsers",
         "AuthzExactServiceAccounts" => "exactServiceAccounts",
+        "AuthzExactClusterServiceAccounts" => "exactClusterServiceAccounts",
         "ExactNodePermissions" => "exactPermissions",
         "AllNodePermissions" => "allPermissions",
         "AuthzArgument" => "argument",
@@ -60,7 +62,6 @@ fn case(name: &str) -> String {
         "AuthzDeny" => "deny",
         "SpacePeer" => "space",
         "DeploymentPeer" | "DeploymentId" => "deployment",
-        "ServiceAccountId" => "serviceAccount",
         "UserSessionId" => "userSession",
         "InstanceSessionId" => "instanceSession",
         "AgentSessionId" => "agentSession",
@@ -107,7 +108,13 @@ fn generate(path: &Path, namespace: &str, code: &mut String) {
                     for f in s.fields {
                         let field = f.ident.unwrap();
                         let key = camel(&field.to_string());
-                        fields.push(quote! { #field: read(&get(v,#key))? });
+                        // Derive the digest from the final canonical input on every edit.
+                        // The editor never has to duplicate the protocol's record codec.
+                        if name == "ContainerSpec" && field == "input_digest" {
+                            fields.push(quote! { #field: datamodel::signing::input_digest(&read::<datamodel::entities::core::Container>(&get(v,"container"))?.source) });
+                        } else {
+                            fields.push(quote! { #field: read(&get(v,#key))? });
+                        }
                         let val = if key.ends_with("At") || key == "enrolledTime" {
                             quote! { as_date(self.#field.js()) }
                         } else {
@@ -212,6 +219,7 @@ fn main() {
         "block",
         "wire",
         "projections",
+        "control",
     ] {
         for entry in fs::read_dir(src.join("generated").join(ns)).unwrap() {
             let path = entry.unwrap().path();

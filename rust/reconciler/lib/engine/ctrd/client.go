@@ -124,6 +124,9 @@ func (c *Client) Pull(ctx context.Context, ref string, credentials githubcredent
 	if err != nil {
 		return "", err
 	}
+	if _, digest, pinned := strings.Cut(ref, "@"); pinned && img.Target().Digest.String() != digest {
+		return "", fmt.Errorf("registry returned %q for pinned image %q", img.Target().Digest, ref)
+	}
 	return img.Name(), nil
 }
 

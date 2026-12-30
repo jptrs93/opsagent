@@ -5,6 +5,9 @@ a private service from a laptop without publishing a host port or running
 a worker on the laptop. The current [workload network](../../user-docs/src/routes/design/networking/+page.svelte)
 has no device enrolment, device addresses or device grants.
 
+For the wider design review, see [personal spaces, device access and
+the role of a bridge](spaces-and-scoped-subscriptions.md#5-personal-spaces-and-devices).
+
 The Tailscale-like direction here is private access from enrolled devices.
 Start with the access decision. Service balancing and multi-node ingress
 already have a [workload implementation plan](../engineering/networking.md#planned-workload-networking).

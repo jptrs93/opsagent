@@ -1,5 +1,6 @@
 //! Disposable indexes for distribution. Only a published engine is a source.
 //! The unit of replacement is a source entity, the unit of delivery a path.
+pub mod authorisation;
 mod counts;
 mod entities;
 mod node;
@@ -7,13 +8,14 @@ mod render;
 mod viewer;
 
 pub use entities::EntityScope;
-pub use node::EntityReplay;
+pub use node::{EntityReplay, ProjectionCursor};
 pub use node::{NodeForest, NodeFrame, NodeLeaf, NodePublication, StoreReset};
 pub use viewer::Scope;
 
 use datamodel::{
     entities::core::*,
     projections::Wrapper,
+    views::ViewRecord,
     wire::{CoreStateLeafValue as C, ReportedStateLeafValue as R},
 };
 use engine::{Engine, EntityChanges, EntityRecord, Result, series::*};
@@ -97,6 +99,11 @@ fn current<T: EntityRecord>(e: &Engine, id: u64) -> Result<Wrapper<T>> {
     })
 }
 
+// For a live entity consulted only to compute another leaf or count.
+fn current_view<T: EntityRecord + ViewRecord>(e: &Engine, id: u64) -> Result<T::View> {
+    Ok(e.latest_view::<T>(id)?.unwrap().value.unwrap())
+}
+
 impl Forest {
     pub fn build(engine: &Engine) -> Result<Self> {
         let mut forest = Self::default();
@@ -125,11 +132,17 @@ impl Forest {
             }
             delta.rescope |= matches!(
                 s,
-                GRANT
-                    | GRANT_TEMPLATE
+                CLUSTER_GRANT
+                    | SPACE_GRANT
+                    | CLUSTER_GRANT_TEMPLATE
+                    | SPACE_GRANT_TEMPLATE
+                    | SOURCE
+                    | DOMAIN_ALLOCATION
+                    | SPACE_SERVICE_ACCOUNT
+                    | CLUSTER_SERVICE_ACCOUNT
                     | SPACE
                     | NODE
-                    | CONTROL_RECORD
+                    | CONTROL_WRITE
                     | NODE_ACCESS_POLICY
                     | DEPLOYMENT
                     | INGRESS
@@ -137,13 +150,17 @@ impl Forest {
             );
             count_keys.insert((s, id));
             match s {
-                SECRET | PLAIN_VALUE | ASSET => {
+                USER_PROFILE => {
+                    subjects.insert((USER, id));
+                }
+                SECRET | PLAIN_VALUE | ASSET | SOURCE => {
                     values.insert((s, id));
                 }
                 INSTANCE => {
                     if index.live(INSTANCE, id) {
-                        let i = current::<Instance>(e, id)?.value;
-                        let dep = i.deployment.deployment_id;
+                        let dep = current_view::<Instance>(e, id)?
+                            .deployment()
+                            .deployment_id();
                         subjects.insert((DEPLOYMENT, dep));
                         if index.live(INSTANCE_STATUS, id) {
                             subjects.insert((INSTANCE_STATUS, id));

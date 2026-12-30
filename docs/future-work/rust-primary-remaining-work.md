@@ -13,8 +13,10 @@ The [edge](../../rust/crates/edge/src/) exposes the tunnel, transfers,
 health and downloads. Agents and workloads can use the [Rust client](../../rust/crates/client/README.md)
 or implement the wire protocol. There is no JSON API and no command-line
 client. The primary serves [pages and a Python module](../../rust/crates/agent-pages/README.md)
-to an agent. The module does not sign a write, upload an asset or write
-a secret.
+to an agent. The module signs agent requests and ordinary writes.
+Asset uploads and writing secrets require additional client support.
+Both trust modes require [signed agent access](../engineering/signed-core.md#agent-request-and-pickup)
+and [node-endorsed workload keys](../engineering/auth.md#the-session-of-an-instance).
 
 ### Web UI TLS
 
@@ -28,7 +30,8 @@ provisioning, renewal and local trust instructions remain open. See
 The [extended VM suite](../../testing-vms-rust/README.md#extended-multi-vm-suite)
 passed in full on 2026-12-17: 206 cases, the machine checks after the flows
 and the replacement of the primary from its bucket. It covers two upgrades
-of a worker and a release download. Verify authentication limits, reinstall
+of a worker and a release download. The suite has not run on the
+[control model](control-and-custody.md). Verify authentication limits, reinstall
 behaviour and rollback on disposable machines before cutover.
 
 ## Feature gaps
@@ -70,21 +73,43 @@ Only `https://github.com/` remotes are accepted
   hash its release states, and the primary reads the hash of a published
   binary from the publisher.
 - Review release selection, a dry run, removal of installed data, TLS
-  provisioning, passkey policy and additional origins during installation.
-- The offline command that makes a new root key is missing.
+  provisioning and the single public origin used for WebAuthn during installation.
+
+### Control and custody
+
+[Control, authority and key custody](control-and-custody.md) is the
+design. Not built:
+
+- **Unplanned failover.** The installed node supports
+  [planned handover](../../rust/crates/node/README.md#planned-handover).
+  For loss of the writer before retirement see [failover](areas-of-work.md#primary-replication-and-failover).
+- **The control sequence for a grantee.** The leader gives the sequence
+  to a signer of the root. The holder of a grant verifies it from a file
+  that a signer saves with `root status --control-out`.
+- **Root signers on hardware.** The commands and the browser make and
+  use Ed25519 keys. A P-256 key of a principal verifies and has no
+  tooling. See [key design](key-design.md#what-is-not-built).
+- **Existing clusters.** The [history rewrite](../../rust/crates/history-rewrite/README.md),
+  the [import of a Go primary](../../rust/crates/primary-migration/README.md)
+  and the [conversion of a Go worker](../engineering/go-worker-migration.md)
+  stop where they would write the control model. Complete them for this
+  format and test them on copies of released histories, including a
+  cluster migrated from Go. Verify trust pins, authority, access to old
+  ciphertext, certificate delivery, recovery and rollback. Record the
+  supported source versions and the cases the tools refuse in the
+  [upgrade log](../../upgrade_log.md).
 
 ### Refusal detail
 
-A refused write names the law or the operation rule it breaks, and the
-primary prints a line for each refused write. The
-[engine](../../rust/crates/engine/README.md#refusals) describes the classes.
-Still open:
+The [engine](../../rust/crates/engine/README.md#refusals) describes the
+refusal classes. A refusal can identify a law or operation rule.
 
-- **Checks with no law.** 45 checks return the generic refusal because the
-  data model has no law or rule for them. Each needs a decision: a new law,
-  a new operation rule, or the removal of the check.
+- **Checks with no law.** Review the checks that return a generic refusal.
+  Each check that affects protocol validity needs a law or operation rule.
+  Distinguish local admission limits and remove unjustified checks. Several
+  checks can share an error code.
   - Keys: a public key that is zero or not a point (`UserKey`,
-    `UserSigningKey`, `AgentSigningKey`, `RootKey` and the three link
+    `UserSigningKey`, `AgentSigningKey` and the three link
     keys), a new key that is created revoked, a signing key that names no
     session, a public key or a credential id held twice.
   - Secrets: a stored secret that states a plain value, a sealed secret
@@ -102,11 +127,11 @@ Still open:
   - Names: a user name with white space around it.
   - Operations with no shape rule: the create of a link, instance
     statuses, and the account and session operations the verifier replays.
-- **One law for each refusal.** The engine stops at the first law. A
-  refusal states no mutation position and no field path, and is marked
-  truncated.
-- **What a client is shown.** Every client receives the law or the rule.
-  How much a client without a session is shown is not decided.
+- **What a client is shown.** Check that refusal details respect the
+  caller's access, including before authentication. The engine can stop
+  at the first failed law and return a truncated report without mutation
+  positions or paths. [§5.4](../../spec/index.html#refusals) allows other
+  implementations to report a different applicable failure.
 
 ### Browser build
 
@@ -120,8 +145,7 @@ Beyond the items above:
 
 - [Rate limits, quotas and resource budgets](areas-of-work.md#rate-limits-quotas-and-resource-budgets)
   have a dedicated sprint. The first [admission limits](../engineering/primary-networking.md#admission-limits)
-  use fixed defaults. Members have no request rate and storage quotas
-  remain open.
+  use fixed defaults. Storage quotas remain open.
 - **Sessions.** The requesting address and the user agent of a user session
   are left empty. Extra passkey origins are not supported.
 - **Process logging.** The Rust primary and worker print a few lines and
@@ -129,7 +153,7 @@ Beyond the items above:
 
 ## Related work
 
-- [Control records, full replication and primary material](areas-of-work.md#primary-replication-and-failover)
+- [Promotion, full replication and control material](areas-of-work.md#primary-replication-and-failover)
 - [Host and storage integration](areas-of-work.md#settings-the-host-and-the-stores)
-- [Independent custody and signed releases](secret-keys-shares-and-keeper.md)
+- [Independent custody and signed releases](secret-keys-shares-and-guard.md)
 - [Verification](signed-writes-and-verification.md) and [subscription bootstrap after compaction](areas-of-work.md#block-log-compaction-and-subscription-bootstrap)

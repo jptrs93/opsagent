@@ -5,7 +5,7 @@ use crate::generated::entities::core;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PeerNode {
     pub underlay_address: Option<PeerNodeUnderlayAddress>,
-    pub wg_public_key: String,
+    pub wg_public_key: [u8; 32],
     pub wg_listen_port: core::Port,
 }
 
@@ -87,6 +87,25 @@ pub struct Placement {
     pub instance_id: u64,
     pub hosting_node_id: u64,
     pub ordinal: u32,
+    pub deployment_version: core::PositiveU32,
+    pub state: core::InstanceTarget,
+    pub destinations: Vec<PermittedDestination>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PermittedDestination {
+    pub space_id: core::SpaceNumber,
+    pub deployment_id: u64,
+    pub ports: Vec<core::NetPortMatch>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AssignedSource {
+    pub instance_id: u64,
+    pub definition: core::Source,
+    pub version: core::PositiveU32,
+    pub available: bool,
+    pub current_credential: Option<core::SecretRef>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

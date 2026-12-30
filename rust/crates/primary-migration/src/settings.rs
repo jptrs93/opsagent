@@ -12,6 +12,7 @@ use crate::{
     convert::{Converter, create},
     deployment::{PLAIN_VALUE, SECRET},
     history::DEPLOYMENT,
+    legacy::NOT_WRITTEN,
     schema::{self as old, core_entity::Value},
     source,
 };
@@ -61,8 +62,6 @@ pub(crate) struct SettingSecrets {
     pub(crate) system: HashSet<u64>,
     /// The secrets of a space the settings and a deployment name.
     pub(crate) shared: HashSet<u64>,
-    /// The seal the Go primary gave each version of a shared secret.
-    pub(crate) seals: HashMap<(u64, u32), old::SealedSecret>,
     copies: BTreeMap<(u64, u32), (u64, u32)>,
     /// Whether the last block states a version of the settings.
     closing: bool,
@@ -129,7 +128,8 @@ impl SettingSecrets {
 
 fn secret_pins(config: LogicalSystemConfig) -> BTreeSet<(u64, u32)> {
     let mut pins = BTreeSet::new();
-    engine::settings_pins(&SystemConfig::from(config), |series, id, version| {
+    let config = datamodel::views::of(&SystemConfig::from(config));
+    engine::settings_pins(&config, |series, id, version| {
         if series == EntityType::Secret as u32 {
             pins.insert((id, version.0));
         }
@@ -305,6 +305,7 @@ impl Converter<'_> {
                     author: primary,
                     session: None,
                     author_time: at,
+                    nonce: None,
                     operation_id,
                 }
             }
@@ -329,15 +330,6 @@ impl Converter<'_> {
                     next += 1;
                     (next - 1, 1)
                 });
-            let seal = &self.setting_secrets.seals[&(source, source_version)];
-            let sealed = match self.keys {
-                Some(keys) => keys.seal(copy, None, &keys.value(source, seal)?)?,
-                None => SecretSealed::PrimarySealed(PrimarySealed {
-                    master_key_version: PositiveU32(seal.smk_version),
-                    ciphertext: NonEmptyBytes(seal.ciphertext.clone()),
-                    nonce: NonEmptyBytes(seal.nonce.clone()),
-                }),
-            };
             let name = self.setting_secrets.secrets[&source]
                 .1
                 .last()
@@ -346,11 +338,10 @@ impl Converter<'_> {
             let mut change = create(
                 Secret::from(LogicalSecret {
                     id: copy,
-                    key: FileName(name),
+                    purpose: Some(SystemSecretPurpose::Administrator),
                     space_id: None,
-                    sealed: Some(sealed),
-                    value: None,
-                    directory_id: None,
+                    ingress_hostname: None,
+                    sealed: Some(Err(NOT_WRITTEN)?),
                 })
                 .into(),
             );
@@ -358,13 +349,25 @@ impl Converter<'_> {
                 change.header.kind = MutationKind::Update;
                 change.header.version = version;
             }
+            let mut mutations = vec![change];
+            if version == 1 {
+                mutations.push(create(
+                    SecretPlacement::from(LogicalSecretPlacement {
+                        secret_id: copy,
+                        space_id: None,
+                        key: FileName(name),
+                        directory_id: None,
+                    })
+                    .into(),
+                ));
+            }
             events.push(WriteEvent {
                 header: header(if user {
                     client::SECRET_VALUE
                 } else {
                     system::BOOTSTRAP_CLUSTER
                 }),
-                mutations: vec![change],
+                mutations,
                 signature: None,
             });
             self.setting_secrets
@@ -442,6 +445,15 @@ impl Converter<'_> {
         stage: Stage,
     ) -> Result<LogicalSystemConfig> {
         let s = x.settings.ok_or("a system config of no settings")?;
+        if self
+            .setting_secret(s.repo.unwrap_or_default().github_token, stage)?
+            .is_some()
+        {
+            return Err(
+                "assign the legacy repository credential to an explicit source before importing"
+                    .into(),
+            );
+        }
         let (http, https) = (
             s.http_web.unwrap_or_default(),
             s.https_web.unwrap_or_default(),
@@ -493,13 +505,9 @@ impl Converter<'_> {
         Ok(LogicalSystemConfig {
             id: SingletonId(x.id.try_into()?),
             settings: ClusterSettings {
-                repo: RepoSettings {
-                    github_token: self
-                        .setting_secret(s.repo.unwrap_or_default().github_token, stage)?,
-                },
+                discovery: None,
                 auth: AuthSettings {
-                    require_passkey: self
-                        .bool_setting(s.auth.unwrap_or_default().require_passkey)?,
+                    public_origin: None,
                 },
                 archive: if self.enabled(&archive.enabled)? {
                     ClusterSettingsArchive::ArchiveOn(ArchiveOn {

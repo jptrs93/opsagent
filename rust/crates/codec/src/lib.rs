@@ -1,3 +1,4 @@
+pub mod patch;
 const VARINT: u64 = 0;
 const LEN: u64 = 2;
 
@@ -131,6 +132,10 @@ impl<'a> Reader<'a> {
 
     pub fn len(&self) -> usize {
         self.bytes.len()
+    }
+
+    pub fn rest(&self) -> &'a [u8] {
+        self.bytes
     }
 
     pub fn finish(self) -> Result<(), Malformed> {

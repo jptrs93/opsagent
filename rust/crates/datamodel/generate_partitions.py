@@ -1,4 +1,4 @@
-"""e2e inspect datamodel | python3 rust/crates/datamodel/generate_partitions.py
+"""bunait inspect datamodel | python3 rust/crates/datamodel/generate_partitions.py
 
 Generate the two record shapes and their concrete split/merge code from the
 same inspect output as generate_entities.py. --manifest FILE also writes a
@@ -13,6 +13,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 SIDES = ("redacted", "unredacted")
+MODULES = ("entities/core", "entities/reported", "control")
 
 
 @dataclass(frozen=True)
@@ -52,21 +53,30 @@ class Schema:
         self.keys = {}
         self.mixed = {}
         self.roots = []
-        self.declared = set()
+        self.control_roots = []
+        self.singletons = set()
+        entities = set()
+        self.declared = {"core": entities, "reported": entities, "control": set()}
         for doc in docs:
-            if doc["module"] not in ("entities/core", "entities/reported"):
+            if doc["module"] not in MODULES:
                 continue
+            module = doc["module"].split("/")[-1]
             for decl in doc["definitions"]:
-                self.defs[decl["id"]] = (doc["module"].split("/")[-1], decl)
-                self.declared.add(decl["name"].split(".")[-1])
+                self.defs[decl["id"]] = (module, decl)
+                self.declared[module].add(decl["name"].split(".")[-1])
                 if decl["root"]:
                     for f in decl["body"]["members"]:
                         if f["metadata"].get("key"):
                             self.keys[f["id"]] = f["ty"]
-        for target, (_, decl) in self.defs.items():
+        for target, (module, decl) in self.defs.items():
             if decl["root"]:
-                self.roots.append((decl["tag"], self.named(target, "unredacted")))
+                roots = self.control_roots if module == "control" else self.roots
+                shape = self.named(target, "unredacted")
+                roots.append((decl["tag"], shape))
+                if decl.get("singleton"):
+                    self.singletons.add(shape.rust)
         self.roots.sort()
+        self.control_roots.sort()
 
     def named(self, target, side):
         module, decl = self.defs[target]
@@ -89,7 +99,7 @@ class Schema:
             label = field["name"]
             union = rust + "".join(word.capitalize() for word in label.split("_"))
             # Node.profile would otherwise take the name of the NodeProfile root.
-            if union.split("::")[-1] in self.declared:
+            if union.split("::")[-1] in self.declared[module]:
                 union += "Choice"
             child = self.shape(field["ty"], local, union)
             children.append((label, field["tag"], child))
@@ -130,7 +140,8 @@ class Schema:
     def group(self, rust, side, kind, children, root=False):
         sides = {child.side for _, _, child in children} or {side}
         if len(sides) == 1 and "both" not in sides and not (root and "redacted" in sides):
-            return Shape(rust, sides.pop())
+            # Single-partition records still have mergeable children in a patch.
+            return Shape(rust, sides.pop(), kind, tuple(children))
         name = rust.split("::")[-1]
         shape = Shape(rust, "both", kind, tuple(children), name)
         # A reusable type can inherit different defaults at different occurrences.
@@ -249,15 +260,16 @@ def union_body(shape):
     return "match v {" + "".join(split) + "}", "match (r,u) {" + "".join(merge) + "}"
 
 
-def structural_check(item, r, u):
+def structural_check(item, r, u, views=False):
     """Check only shared structure. Do not allocate a logical copy on decode."""
     if item.side != "both":
         return ""
     if item.kind == "record":
-        return "".join(structural_check(child, f"{r}.{field}", f"{u}.{field}")
+        suffix = "()" if views else ""
+        return "".join(structural_check(child, f"{r}.{field}{suffix}", f"{u}.{field}{suffix}", views)
                        for field, _, child in item.children)
     if item.kind == "optional":
-        nested = structural_check(item.inner, "a", "b")
+        nested = structural_check(item.inner, "a", "b", views)
         if not nested:
             return f"if {r}.is_some() != {u}.is_some() {{return Err(Malformed);}}"
         return f"""match (&{r},&{u}) {{
@@ -265,10 +277,11 @@ def structural_check(item, r, u):
         }}"""
     arms = []
     for name, _, child in item.children:
-        nested = structural_check(child, "a", "b")
+        nested = structural_check(child, "a", "b", views)
         a, b = ("a", "b") if nested else ("_", "_")
-        arms.append(f"""(redacted::{item.name}::{name}({a}),
-                    unredacted::{item.name}::{name}({b}))=>{{{nested}}},""")
+        choice = item.name + ("View" if views else "")
+        arms.append(f"""(redacted::{choice}::{name}({a}),
+                    unredacted::{choice}::{name}({b}))=>{{{nested}}},""")
     if len(arms) > 1:
         arms.append("_=>return Err(Malformed),")
     return f"match (&{r},&{u}) {{ {''.join(arms)} }}"
@@ -355,7 +368,7 @@ record!(Empty,);
     /// Validate before returning slices. This also rejects an opaque body in
     /// a simulator block, which must never be published as `unredacted`.
     pub fn split(ty:u32,bytes:&[u8])->Result<(&[u8],&[u8]),Malformed>{
-        crate::operations::Entity::decode(ty, bytes)?;
+        crate::views::validate_entity(ty, bytes)?;
         if !is_split(ty) { return Ok((&[],bytes)); }
         let mut reader=Reader::new(bytes);
         let hidden=Present(2).bytes(&mut reader)?;
@@ -373,7 +386,7 @@ record!(Empty,);
             Empty::decode(hidden)?;
             out.extend_from_slice(visible);
         }
-        crate::operations::Entity::decode(ty,&out)?;
+        crate::views::validate_entity(ty,&out)?;
         Ok(out)
     }"""
 

@@ -91,6 +91,7 @@ One tag per component boundary; PascalCase. Current tags:
 | `Node` | `app/secondary/secondary.go` (`RunLocal`, root of the primary's node) |
 | `Core` | `app/secondary/core/core.go` (`Open`, the core of a node) |
 | `Reconciler` | `app/secondary/reconciler/reconciler.go` (`Start`, the reconciler of a node) |
+| `Host` | `app/secondary/reconciler/host.go` (`StartHost`, what a node holds on its machine whatever it runs: its profile, the container runtime and its facts) |
 | `Instances` | `app/secondary/reconciler/instances.go` (the reconciler's instances and their statuses) |
 | `ClusterSession` | `app/secondary/core/session.go` (worker→primary session) |
 | `Retention` | `app/secondary/reconciler/retention.go` |

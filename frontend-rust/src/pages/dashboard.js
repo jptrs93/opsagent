@@ -15,9 +15,9 @@ import {sessionsPage} from "./sessions.js";
 import {logsPage} from "./logs.js";
 import {metricsPage} from "./metrics.js";
 import {statePage} from "./state.js";
+import {controlPage} from "./control.js";
 import {stateStatsS} from "../state/derive.js";
 import {preloadDeploymentCodeWidget} from "../components/deploymentEditorWidget.js";
-import {rootKeyRotatePrompt} from "../components/rootKeyRotate.js";
 import {accountActions, accountS, accountSelf, loadAccount} from "../state/account.js";
 import {rememberDeletedDeployment} from "../state/deletedDeployments.js";
 
@@ -99,11 +99,11 @@ export function dashboard() {
                 }
                 if (activePage.val === 'sessions') return sessionsPage();
                 if (activePage.val === 'cluster') return clusterPage();
+                if (activePage.val === 'control') return controlPage();
                 if (activePage.val === 'state') return statePage({isAdmin, statsS: stateStatsS});
                 if (activePage.val === 'settings') return '';
                 return div({class: "p-3"}, "Unknown page");
             }
         ),
-        rootKeyRotatePrompt({isAdmin}),
     );
 }

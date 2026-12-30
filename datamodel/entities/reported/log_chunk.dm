@@ -29,5 +29,9 @@ type LogChunk@R23 {
         log_chunk_file@4 {
             unique (node_id, deployment_id, day, seq)
         }
+        /// a node cannot fill the state with files it only states
+        unarchived_per_node@5 {
+            prose "One node has at most 100,000 LogChunk without an archive copy."
+        }
     }
 }

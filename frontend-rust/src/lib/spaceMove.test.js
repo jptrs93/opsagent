@@ -4,6 +4,7 @@ import {
     deploymentLabel, entityLabel, grantLabel, hiddenGrantsLine, moveBlocked, moveGroup, moveMutations, planMove,
     movedId, movedSelectionKey, networkPolicyLabel, referrersChangedError, referrersDiffer, refusalView,
 } from "./spaceMove.js";
+import {SECRET_PLACEMENT, PLAIN_VALUE_PLACEMENT, ASSET_PLACEMENT} from "../state/tree.js";
 import {goneElement, idLeaf, put, receipt} from "../state/frames.js";
 
 const DEPLOYMENT = 1, SECRET = 4, PLAIN_VALUE = 5, ASSET = 6, NETWORK_POLICY = 7;
@@ -28,23 +29,28 @@ const preview = {
     hiddenGrants: 2,
 };
 
-test("a local admin plan collects policy and grant references without a network request", () => {
+test("a move preview collects policy and grant references without a network request", () => {
     const source = {id: 10, kind: "deployment"};
     const deployments = {values: [10]};
-    const rule = {kind: {value: {deployment: {scope: {value: {deployments}}}}}};
-    const state = {...stores, clusterAdmin: true, templates: [], grants: [
-        {id: 4, grant: {value: {rules: {rules: [rule]}}}},
-        {id: 5, grant: {value: {template: {args: [{values: {value: {deployments}}}]}}}},
+    const rule = {kind: {value: {deployment: {targets: deployments}}}};
+    const state = {...stores, templates: [], grants: [
+        {id: 4, terms: {grant: {value: {spaceRules: {rules: [rule]}}}}},
+        {id: 5, terms: {grant: {value: {spaceTemplateBinding: {deployments}}}}},
     ]};
     const write = writesOver({"1/10": {entity: {id: 10}}});
     const plan = planMove(source, {spaceId: 2}, state, write);
-    assert.deepEqual(plan.referencingNetworkPolicies.map(p => p.networkPolicyId), [4]);
+    assert.deepEqual(plan.referencingNetworkPolicies, []);
+    assert.match(plan.refusals[0].message, /destination policy/);
     assert.deepEqual(plan.grantIds, [4, 5]);
     const templates = [{name: "ops", spec: {rules: [rule]}}];
     assert.ok(moveBlocked(planMove(source, {spaceId: 2}, {...state, grants: [], templates}, write)));
     assert.ok(moveBlocked(plan));
-    assert.ok(!moveBlocked(planMove(source, {spaceId: 2}, {...state, grants: []}, write)));
-    assert.ok(moveBlocked(planMove(source, {spaceId: 2}, {...state, grants: [], clusterAdmin: false}, write)));
+    assert.ok(!moveBlocked(planMove(source, {spaceId: 2}, {...state, grants: [], networkPolicies: []}, write)));
+    const withAccount = writesOver({"1/10": {entity: {id: 10, spec: {serviceAccount: {account: {value: {spaceServiceAccountId: 8}}}}}}});
+    const blocked = planMove(source, {spaceId: 2}, {...state, grants: [], networkPolicies: []}, withAccount);
+    assert.match(blocked.refusals[0].message, /service account/);
+    const cluster = writesOver({"1/10": {entity: {id: 10, spec: {serviceAccount: {account: {value: {clusterServiceAccountId: 8}}}}}}});
+    assert.ok(!moveBlocked(planMove(source, {spaceId: 2}, {...state, grants: [], networkPolicies: []}, cluster)));
 });
 
 const PLACEHOLDER = 2 ** 52;
@@ -54,6 +60,7 @@ const PLACEHOLDER = 2 ** 52;
 const writesOver = (entities) => ({
     PLACEHOLDER,
     held: (type, id) => entities[`${type}/${id}`],
+    create: (type, entity) => ({kind: "create", type, entity}),
     clone: (type, sourceId, entity) => ({kind: "clone", type, sourceId, entity}),
     update: (type, id, change, {blockSeq}) => {
         const entity = structuredClone(entities[`${type}/${id}`].entity);
@@ -98,8 +105,10 @@ test("the clone of a deployment keeps a volume the deployment states", () => {
 test("a value move states the clone in its folder and pins version 1 of it in the referrers", () => {
     const refs = {referencingDeployments: [{deploymentId: 10, expectedBlockSeq: 41}]};
     const w = writesOver({
-        [`${PLAIN_VALUE}/2`]: {entity: {id: 2, fs: {key: "url", directoryId: 4}, spaceId: 2, value: "x"}},
-        [`${ASSET}/2`]: {entity: {id: 2, fs: {key: "ca.pem", directoryId: undefined}, spaceId: 2, sizeBytes: 3, storageKey: "k"}},
+        [`${PLAIN_VALUE}/2`]: {entity: {id: 2, spaceId: 2, value: "x"}},
+        [`${PLAIN_VALUE_PLACEMENT}/2`]: {entity: {plainValueId: 2, key: "url", directoryId: 4, spaceId: 2}},
+        [`${ASSET}/2`]: {entity: {id: 2, spaceId: 2, contentId: 34}},
+        [`${ASSET_PLACEMENT}/2`]: {entity: {assetId: 2, key: "ca.pem", spaceId: 2}},
         [`${DEPLOYMENT}/10`]: {entity: {id: 10, spaceId: 2, spec: runtimeOf({
             envVars: {
                 URL: {value: {plainValue: {plainValue: {plainValueId: 2, version: 6}}}},
@@ -108,15 +117,19 @@ test("a value move states the clone in its folder and pins version 1 of it in th
             assetMounts: [{asset: {assetId: 2, version: 3}, containerPath: "/ca.pem"}, {asset: {assetId: 7, version: 1}, containerPath: "/b"}],
         })}},
     });
-    const [valueClone, valueRef, valueRemove] = moveMutations({kind: "plainValue", id: 2}, {spaceId: 1}, refs, w);
-    assert.deepEqual(valueClone.entity, {id: 0, fs: {key: "url", directoryId: undefined}, spaceId: 1, value: "x"});
+    const [valueClone, valuePlacement, valueRef, oldPlacement, valueRemove] = moveMutations({kind: "plainValue", id: 2}, {spaceId: 1}, refs, w);
+    assert.deepEqual(valueClone.entity, {id: 0, spaceId: 1, value: "x"});
+    assert.deepEqual(valuePlacement, {kind: "create", type: PLAIN_VALUE_PLACEMENT, entity: {plainValueId: 0, spaceId: 1, key: "url", directoryId: undefined}});
+    assert.deepEqual(oldPlacement, {kind: "delete", type: PLAIN_VALUE_PLACEMENT, id: 2, blockSeq: 0});
     const env = valueRef.entity.spec.workload.value.container.runtime.envVars;
     assert.deepEqual(env.URL.value.plainValue.plainValue, {plainValueId: PLACEHOLDER, version: 1});
     assert.deepEqual(env.CA.value.asset.asset, {assetId: 2, version: 3});
     assert.deepEqual(valueRemove, {kind: "delete", type: PLAIN_VALUE, id: 2, blockSeq: 0});
 
-    const [assetClone, assetRef] = moveMutations({kind: "asset", id: 2}, {spaceId: 1, directoryId: 3}, {...refs, referencingNetworkPolicies: [{networkPolicyId: 4}]}, w);
-    assert.deepEqual(assetClone.entity.fs, {key: "ca.pem", directoryId: 3});
+    const [assetClone, assetPlacement, assetRef, oldAssetPlacement] = moveMutations({kind: "asset", id: 2}, {spaceId: 1, directoryId: 3}, {...refs, referencingNetworkPolicies: [{networkPolicyId: 4}]}, w);
+    assert.deepEqual(assetClone.entity, {id: 0, contentId: 34, spaceId: 1});
+    assert.deepEqual(assetPlacement, {kind: "create", type: ASSET_PLACEMENT, entity: {assetId: 0, spaceId: 1, key: "ca.pem", directoryId: 3}});
+    assert.equal(oldAssetPlacement.type, ASSET_PLACEMENT);
     const runtime = assetRef.entity.spec.workload.value.container.runtime;
     assert.deepEqual(runtime.envVars.CA.value.asset.asset, {assetId: PLACEHOLDER, version: 1});
     assert.deepEqual(runtime.assetMounts.map((mount) => mount.asset), [{assetId: PLACEHOLDER, version: 1}, {assetId: 7, version: 1}]);
@@ -132,14 +145,18 @@ test("a secret move states a clone with no value and pins version 1 of it in the
     refs.referencingIngresses = [{ingressId: 6, expectedBlockSeq: 42}];
     const cert = (secretId, version) => ({config: {value: {https: {certSource: {value: {secret: {secret: {secretId, version}}}}}}}});
     const w = writesOver({
-        [`${SECRET}/2`]: {entity: {id: 2, fs: {key: "token", directoryId: 4}, spaceId: 2}},
+        [`${SECRET}/2`]: {entity: {id: 2, spaceId: 2}},
+        [`${SECRET_PLACEMENT}/2`]: {entity: {secretId: 2, spaceId: 2, key: "token", directoryId: 4}},
         [`${DEPLOYMENT}/10`]: {entity: {id: 10, spaceId: 2, spec: {
             ...runtimeOf({envVars: {TOKEN: {value: {secret: {secret: {secretId: 2, version: 5}}}}, OTHER: {value: {secret: {secret: {secretId: 3, version: 1}}}}}}),
         }}},
         "43/6": {entity: cert(2, 5)},
     });
-    const [clone, referrer, ingress, remove] = moveMutations({kind: "secret", id: 2, expectedBlockSeq: 9}, {spaceId: 1, directoryId: 7}, refs, w);
-    assert.deepEqual(clone, {kind: "clone", type: SECRET, sourceId: 2, entity: {id: 0, fs: {key: "token", directoryId: 7}, spaceId: 1}});
+    refs.placementBlockSeq = 16;
+    const [clone, placement, referrer, ingress, oldPlacement, remove] = moveMutations({kind: "secret", id: 2, expectedBlockSeq: 9}, {spaceId: 1, directoryId: 7}, refs, w);
+    assert.deepEqual(clone, {kind: "clone", type: SECRET, sourceId: 2, entity: {id: 0, spaceId: 1}});
+    assert.deepEqual(placement, {kind: "create", type: SECRET_PLACEMENT, entity: {secretId: 0, spaceId: 1, key: "token", directoryId: 7}});
+    assert.deepEqual(oldPlacement, {kind: "delete", type: SECRET_PLACEMENT, id: 2, blockSeq: 16});
     const env = referrer.entity.spec.workload.value.container.runtime.envVars;
     assert.deepEqual(env.TOKEN.value.secret.secret, {secretId: PLACEHOLDER, version: 1});
     assert.deepEqual(env.OTHER.value.secret.secret, {secretId: 3, version: 1});
@@ -152,8 +169,11 @@ test("a value that an instance runs with does not move", () => {
     const version = (plainValueId) => ({deployment: {id: 10, spaceId: 2, spec: runtimeOf({
         envVars: {MESSAGE: {value: {plainValue: {plainValue: {plainValueId, version: 1}}}}},
     })}, meta: {blockSeq: 3}});
-    const state = (config, instances) => ({...stores, clusterAdmin: true, grants: [], templates: [], deployments: [{config, instances}]});
-    const w = writesOver({[`${PLAIN_VALUE}/7`]: {version: 1, entity: {id: 7, spaceId: 2}}});
+    const state = (config, instances) => ({...stores, grants: [], templates: [], deployments: [{config, instances}]});
+    const w = writesOver({
+        [`${PLAIN_VALUE}/7`]: {version: 1, blockSeq: 4, entity: {id: 7, spaceId: 2}},
+        [`${PLAIN_VALUE_PLACEMENT}/7`]: {blockSeq: 8, entity: {plainValueId: 7, spaceId: 2, key: "url"}},
+    });
     const source = {id: 7, kind: "plainValue"};
     const refused = [{code: "move_pinned_by_instance", entities: [{entityType: DEPLOYMENT, entityId: 10}]}];
 
@@ -209,8 +229,8 @@ test("entities are named from the stores and shown as ids when unknown", () => {
 
 test("grants are named with the users they apply to", () => {
     const grants = [
-        {id: 6, users: {value: {exactUsers: {users: [5]}}}},
-        {id: 7, name: "release_team", users: {value: {allUsers: {excluding: []}}}},
+        {id: 6, subjects: {value: {exactUsers: {users: [5]}}}},
+        {id: 7, name: "release_team", subjects: {value: {allUsers: {excluding: []}}}},
     ];
     const userName = (id) => ({5: "deploy-bot"})[id] || `user ${id}`;
     assert.match(grantLabel(6, {grants, userName}), /^grant 6, for .*deploy-bot/);
@@ -231,12 +251,12 @@ test("a refusal reads as a sentence with the entities it names", () => {
     });
     assert.deepEqual(refusalView({code: "move_references_outside_space", entities: [{entityType: DEPLOYMENT, entityId: 10}, {entityType: DEPLOYMENT, entityId: 77}]}, {...context, destination: "staging"}), {
         code: "move_references_outside_space",
-        text: "Deployments outside staging reference this secret. A deployment can only reference a secret of its own space or of the global space. Change these deployments first, or move to the global space:",
+        text: "Deployments outside staging reference this secret. A deployment can only reference a secret of its own space or of the default space. Change these deployments first, or move to the default space:",
         entities: ["api (prod)", "deployment 77"],
     });
     assert.equal(refusalView({code: "move_pins_old_version", entities: []}, context).text.endsWith("first."), true);
     assert.equal(refusalView({code: "secrets_locked", message: "Secrets store is locked"}, context).text,
-        "The secrets store is locked. Unlock it with the root key first: the new secret has to be sealed again.");
+        "The secrets store is locked. The leader does not hold the guard key, and the new secret cannot be sealed without it.");
     assert.equal(refusalView({code: "secret_name_exists"}, context).text,
         "The destination folder already holds a secret, plain value or folder named postgres_password.");
 });
@@ -259,8 +279,8 @@ test("a refusal without a sentence of its own shows the server's message", () =>
         entities: ["api (prod)"],
     });
     assert.equal(refusalView({code: "", message: ""}, context).text, "The move is refused (unknown reason).");
-    assert.equal(refusalView({code: "move_referenced_by_settings", message: "A value named by a cluster setting cannot leave the global space: Backup S3 bucket"}, {...context, kind: "plainValue"}).text,
-        "A value named by a cluster setting cannot leave the global space: Backup S3 bucket.");
+    assert.equal(refusalView({code: "move_referenced_by_settings", message: "A value named by a cluster setting cannot leave the default space: Backup S3 bucket"}, {...context, kind: "plainValue"}).text,
+        "A value named by a cluster setting cannot leave the default space: Backup S3 bucket.");
 });
 
 test("any refusal blocks the move", () => {
@@ -273,12 +293,16 @@ test("a value pinned from another space moves to the default space alone", () =>
     const pinned = (id, spaceId) => ({config: {meta: {blockSeq: 3}, deployment: {id, spaceId, spec: runtimeOf({
         envVars: {MESSAGE: {value: {plainValue: {plainValue: {plainValueId: 7, version: 2}}}}},
     })}}});
-    const state = {...stores, clusterAdmin: true, grants: [], templates: [], deployments: [pinned(10, 2), pinned(11, 3)]};
-    const w = writesOver({[`${PLAIN_VALUE}/7`]: {version: 2, entity: {id: 7, spaceId: 2}}});
+    const state = {...stores, grants: [], templates: [], deployments: [pinned(10, 2), pinned(11, 3)]};
+    const w = writesOver({
+        [`${PLAIN_VALUE}/7`]: {version: 2, blockSeq: 3, entity: {id: 7, spaceId: 2}},
+        [`${PLAIN_VALUE_PLACEMENT}/7`]: {blockSeq: 9, entity: {plainValueId: 7, spaceId: 2, key: "url"}},
+    });
     const source = {id: 7, kind: "plainValue"};
     assert.deepEqual(planMove(source, {spaceId: 3}, state, w).refusals,
         [{code: "move_references_outside_space", entities: [{entityType: DEPLOYMENT, entityId: 10}]}]);
     const plan = planMove(source, {spaceId: 1}, state, w);
     assert.deepEqual(plan.refusals, []);
     assert.deepEqual(plan.referencingDeployments.map(d => d.deploymentId), [10, 11]);
+    assert.deepEqual([plan.contentBlockSeq, plan.placementBlockSeq], [3, 9]);
 });

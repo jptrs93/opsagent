@@ -15,6 +15,12 @@ pub struct LogicalNodeInvite {
     pub max_uses: Option<PositiveU32>,
     pub uses: u32,
     pub expires_at: Option<i64>,
-    pub revoked_at: Option<i64>,
-    pub link_key: String,
+    pub status: NodeInviteStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u32)]
+pub enum NodeInviteStatus {
+    Active = 1,
+    Revoked = 2,
 }

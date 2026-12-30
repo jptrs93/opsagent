@@ -11,58 +11,75 @@ enumeration!(
 );
 record!(core::AcmeChallengeAnswer, token: 1, key_authorization: 2);
 record!(core::AcmeIssuedCertificate, secret: 1, not_after: 2, not_before: 3, certificate_chain: 4);
+enumeration!(
+    core::AcmeFailureReason,
+    Unknown,
+    HostnameUnclaimed,
+    PublisherChanged,
+    DeadlineExceeded,
+    InitiatorDisconnected,
+    OrderLost,
+    CaUnreachable,
+    RateLimited,
+    OrderRefused,
+    ChallengeNotOffered,
+    ValidationFailed
+);
 record!(core::AcmeIssuanceFailure, reason: 1, retry_after: 2);
 record!(core::AcmeChallengeReadyReport, node: 1, time: 2);
-record!(core::AgentSigningKey, id: 1, agent_session_id: 2, user_key_id: 3, public_key: 4, expires_at: 5, user_id: 6, activated_at: 7, revoked_at: 8);
+enumeration!(core::AgentSessionInviteStatus, Active, Revoked);
+record!(core::AgentSessionInviteKey, id: 1, invite_id: 2, issuer_signing_key_id: 3, public_key: 4);
+record!(core::AgentSigningKey, id: 1, user_key_id: 3, public_key: 4, lifetime: 5, user_id: 6, status: 7);
+enumeration!(
+    core::AgentSigningKeyStatus,
+    AwaitingCollection,
+    Active,
+    Revoked
+);
+record!(core::Asset, id: 1, space_id: 3, content_id: 4);
 union!(core::AssetContentState, Unclaimed: 1, Attached: 2, Deleting: 3);
 record!(core::AssetArchive, settings_version: 1);
 enumeration!(core::UploadSessionKind, User, Agent, Instance);
 record!(core::Unclaimed, session_kind: 1, session_id: 2, expires_at: 3);
 record!(core::Attached,);
 record!(core::Deleting,);
-union!(core::AuthzRuleEffect, AuthzAllow: 1, AuthzDeny: 2);
-union!(core::AuthzRuleKind, AuthzDeploymentRule: 1, AuthzSecretRule: 2, AuthzPlainValueRule: 3, AuthzAssetRule: 4, AuthzNetworkPolicyRule: 5, AuthzServiceAccountRule: 6, AuthzNodeRule: 7, AuthzSpaceRule: 8, AuthzNodeAccessPolicyRule: 9, AuthzSpaceDomainPolicyRule: 10, AuthzClusterRule: 11, AuthzUserRule: 12, AuthzAccessRule: 13);
-record!(core::AuthzRule, effect: 1, kind: 2);
-union!(core::AuthzTemplateRuleEffect, AuthzAllow: 1, AuthzDeny: 2);
-union!(core::AuthzTemplateRuleKind, AuthzDeploymentTemplateRule: 1, AuthzSecretTemplateRule: 2, AuthzPlainValueTemplateRule: 3, AuthzAssetTemplateRule: 4, AuthzNetworkPolicyRule: 5, AuthzServiceAccountTemplateRule: 6, AuthzNodeRule: 7, AuthzSpaceRule: 8, AuthzNodeAccessPolicyRule: 9, AuthzSpaceDomainPolicyRule: 10, AuthzClusterRule: 11, AuthzUserRule: 12, AuthzAccessRule: 13);
-record!(core::AuthzTemplateRule, effect: 1, kind: 2);
 record!(core::AuthzAllow, delegation_allowed: 1);
 record!(core::AuthzDeny, delegated_only: 1);
-record!(core::AuthzRules, rules: 1);
-union!(core::AuthzDeploymentRuleScope, AuthzSpaceValues: 1, AuthzAllSpaces: 2, AuthzDeploymentValues: 3);
-record!(core::AuthzDeploymentRule, permissions: 1, scope: 2);
-union!(core::AuthzSecretRuleSpaces, AuthzSpaceValues: 1, AuthzAllSpaces: 2);
-record!(core::AuthzSecretRule, permissions: 1, spaces: 2);
-union!(core::AuthzPlainValueRuleSpaces, AuthzSpaceValues: 1, AuthzAllSpaces: 2);
-record!(core::AuthzPlainValueRule, permissions: 1, spaces: 2);
-union!(core::AuthzAssetRuleSpaces, AuthzSpaceValues: 1, AuthzAllSpaces: 2);
-record!(core::AuthzAssetRule, permissions: 1, spaces: 2);
+union!(core::ClusterRuleEffect, AuthzAllow: 1, AuthzDeny: 2);
+union!(core::ClusterRuleKind, AuthzNodeRule: 7, AuthzSpaceRule: 8, AuthzNodeAccessPolicyRule: 9, AuthzDomainAllocationRule: 10, AuthzClusterRule: 11, AuthzUserRule: 12, AuthzClusterAccessRule: 13, AuthzClusterCustodyRule: 16, AuthzClusterSourceRule: 17, AuthzSpaceAdministrationRule: 20, AuthzClusterServiceAccountRule: 21);
+record!(core::ClusterRule, effect: 1, kind: 2);
+record!(core::ClusterRules, rules: 1);
+union!(core::SpaceRuleEffect, AuthzAllow: 1, AuthzDeny: 2);
+union!(core::SpaceRuleKind, AuthzDeploymentRule: 1, AuthzSecretRule: 2, AuthzPlainValueRule: 3, AuthzAssetRule: 4, AuthzNetworkPolicyRule: 5, AuthzServiceAccountRule: 6, AuthzCustodyRule: 14, AuthzSpaceAccessRule: 15, AuthzSpaceSourceRule: 18, AuthzSourceRule: 19);
+record!(core::SpaceRule, effect: 1, kind: 2);
+record!(core::SpaceRules, rules: 1);
+record!(core::AuthzDeploymentRule, permissions: 1, targets: 2);
+record!(core::AuthzSecretRule, permissions: 1);
+record!(core::AuthzPlainValueRule, permissions: 1);
+record!(core::AuthzAssetRule, permissions: 1);
 record!(core::AuthzNetworkPolicyRule, permissions: 1);
-union!(core::AuthzServiceAccountRuleServiceAccounts, AuthzServiceAccountValues: 1, AuthzAllServiceAccounts: 2);
-record!(core::AuthzServiceAccountRule, permissions: 1, service_accounts: 2);
+record!(core::AuthzClusterServiceAccountRule, permissions: 1, targets: 2);
+record!(core::AuthzServiceAccountRule, permissions: 1, targets: 2);
 record!(core::AuthzNodeRule, permissions: 1);
 record!(core::AuthzSpaceRule, permissions: 1);
 record!(core::AuthzNodeAccessPolicyRule, permissions: 1);
-record!(core::AuthzSpaceDomainPolicyRule, permissions: 1);
+record!(core::AuthzDomainAllocationRule, permissions: 1);
 record!(core::AuthzClusterRule, permissions: 1);
 record!(core::AuthzUserRule, permissions: 1);
-record!(core::AuthzAccessRule, permissions: 1);
-union!(core::AuthzDeploymentTemplateRuleScope, AuthzArgument: 1, AuthzSpaceValues: 2, AuthzAllSpaces: 3, AuthzDeploymentValues: 4);
-record!(core::AuthzDeploymentTemplateRule, permissions: 1, scope: 2);
-union!(core::AuthzSecretTemplateRuleSpaces, AuthzArgument: 1, AuthzSpaceValues: 2, AuthzAllSpaces: 3);
-record!(core::AuthzSecretTemplateRule, permissions: 1, spaces: 2);
-union!(core::AuthzPlainValueTemplateRuleSpaces, AuthzArgument: 1, AuthzSpaceValues: 2, AuthzAllSpaces: 3);
-record!(core::AuthzPlainValueTemplateRule, permissions: 1, spaces: 2);
-union!(core::AuthzAssetTemplateRuleSpaces, AuthzArgument: 1, AuthzSpaceValues: 2, AuthzAllSpaces: 3);
-record!(core::AuthzAssetTemplateRule, permissions: 1, spaces: 2);
-union!(core::AuthzServiceAccountTemplateRuleServiceAccounts, AuthzArgument: 1, AuthzServiceAccountValues: 2, AuthzAllServiceAccounts: 3);
-record!(core::AuthzServiceAccountTemplateRule, permissions: 1, service_accounts: 2);
-record!(core::AuthzArgument, argument_id: 1);
+record!(core::AuthzClusterAccessRule, permissions: 1);
+record!(core::AuthzCustodyRule, permissions: 1);
+record!(core::AuthzSpaceAccessRule, permissions: 1);
+record!(core::AuthzClusterCustodyRule, permissions: 1);
+record!(core::AuthzClusterSourceRule, permissions: 1);
+record!(core::AuthzSpaceSourceRule, permissions: 1);
+record!(core::AuthzSourceRule, permissions: 1, targets: 2);
+record!(core::AuthzSpaceAdministrationRule, permissions: 1);
 record!(core::AuthzAllSpaces,);
-record!(core::AuthzAllServiceAccounts,);
 record!(core::AuthzSpaceValues, values: 1);
 record!(core::AuthzDeploymentValues, values: 1);
+record!(core::AuthzClusterServiceAccountValues, values: 1);
 record!(core::AuthzServiceAccountValues, values: 1);
+record!(core::AuthzSourceValues, values: 1);
 enumeration!(
     core::AuthzDeploymentPermission,
     View,
@@ -75,9 +92,16 @@ enumeration!(
     ManageIngress
 );
 enumeration!(core::AuthzSecretPermission, View, Reveal, Write, Delete);
+enumeration!(core::AuthzCustodyPermission, Rotate);
 enumeration!(core::AuthzPlainValuePermission, View, Write, Delete);
 enumeration!(core::AuthzAssetPermission, View, Write, Delete);
 enumeration!(core::AuthzNetworkPolicyPermission, View, Manage);
+enumeration!(
+    core::AuthzClusterServiceAccountPermission,
+    View,
+    Manage,
+    RunAs
+);
 enumeration!(core::AuthzServiceAccountPermission, View, Manage, RunAs);
 enumeration!(
     core::AuthzNodePermission,
@@ -90,57 +114,53 @@ enumeration!(
 );
 enumeration!(core::AuthzSpacePermission, Manage);
 enumeration!(core::AuthzNodeAccessPolicyPermission, View, Manage);
-enumeration!(core::AuthzSpaceDomainPolicyPermission, View, Manage);
+enumeration!(core::AuthzDomainAllocationPermission, View, Manage);
 enumeration!(core::AuthzClusterPermission, View, Configure);
 enumeration!(core::AuthzUserPermission, View);
-enumeration!(core::AuthzAccessPermission, View, Write);
-union!(core::AuthzGrantUsers, AuthzExactUsers: 1, AuthzAllUsers: 2, AuthzExactServiceAccounts: 3);
-union!(core::AuthzGrantGrant, AuthzRules: 1, AuthzTemplateGrant: 2);
-record!(core::AuthzGrant, id: 1, name: 2, disabled: 3, builtin: 4, users: 5, grant: 6);
-enumeration!(core::AuthzGrantBuiltin, None, UserVisibility);
+enumeration!(core::AuthzClusterAccessPermission, View, Manage);
+enumeration!(core::AuthzSpaceAccessPermission, View, Manage);
+enumeration!(core::AuthzClusterCustodyPermission, Rotate);
+enumeration!(core::AuthzClusterSourcePermission, View, Manage);
+enumeration!(core::AuthzSpaceSourcePermission, View, Manage);
+enumeration!(core::AuthzSourcePermission, Use);
+enumeration!(core::AuthzSpaceAdministrationPermission, Recover);
 record!(core::AuthzExactUsers, users: 1);
 record!(core::AuthzAllUsers, excluding: 1);
 record!(core::AuthzExactServiceAccounts, service_accounts: 1);
-union!(core::AuthzArgumentBindingValues, AuthzSpaceValues: 1, AuthzDeploymentValues: 2, AuthzServiceAccountValues: 3);
-record!(core::AuthzArgumentBinding, argument_id: 1, values: 2);
-record!(core::AuthzTemplateGrant, template_id: 1, args: 2);
-record!(core::AuthzGrantTemplate, id: 1, name: 2, builtin: 3, spec: 4);
-enumeration!(core::AuthzArgumentKind, Space, Deployment, ServiceAccount);
-record!(core::AuthzTemplateArgument, id: 1, name: 2, kind: 3);
-record!(core::AuthzGrantTemplateSpec, arguments: 1, rules: 2);
-record!(core::ControlRecord, id: 1, statement: 2, signatures: 3);
-union!(core::ControlStatementParent, ControlGenesis: 1, ControlSuccessor: 2);
-record!(core::ControlStatement, sequence: 1, parent: 2, leader: 3, standbys: 4, policy: 5);
-record!(core::BlockReference, epoch: 1, block_seq: 2, core_head_hash: 3, reported_head_hash: 4);
-record!(core::ControlMember, node_id: 1, signing_public_key: 2);
-record!(core::ControlPolicy, root_signing_public_key: 1, authorities: 2, promotion_quorum: 3, write_trust: 4);
-union!(core::ControlSignatureSigner, ControlRootSigner: 1, ControlAuthoritySigner: 2, NodeId: 3);
-record!(core::ControlSignature, signer: 1, signature: 2);
-record!(core::ControlGenesis, nonce: 1, root_commitment: 2);
-record!(core::ControlSuccessor, previous_hash: 1, resume_from: 2);
-record!(core::ControlAuthority, id: 1, signing_public_key: 2, promote: 3, manage_standbys: 4);
-record!(core::WeightedVoter, member: 1, weight: 2);
-record!(core::PromotionQuorum, voters: 1, required_weight: 2);
-enumeration!(core::WriteTrust, TrustedPrimary, VerifiedWrites);
-record!(core::ControlRootSigner,);
-record!(core::ControlAuthoritySigner, authority_id: 1);
+record!(core::AuthzExactClusterServiceAccounts, service_accounts: 1);
+union!(core::ClusterGrantTermsGrant, ClusterRules: 1, ClusterGrantTemplateId: 2);
+record!(core::ClusterGrantTerms, grant: 1);
+union!(core::SpaceGrantTermsGrant, SpaceRules: 1, SpaceTemplateBinding: 2);
+record!(core::SpaceGrantTerms, grant: 1);
+record!(core::SpaceTemplateBinding, template_id: 1, deployments: 2, service_accounts: 3, sources: 4);
+union!(core::SuggestedGrantSuggestion, ClusterGrantTerms: 1, SuggestedSpaceGrant: 2);
+record!(core::SuggestedGrant, suggestion: 1);
+union!(core::ClusterGrantSubjects, AuthzExactUsers: 1, AuthzAllUsers: 2, AuthzExactClusterServiceAccounts: 4);
+record!(core::ClusterGrant, id: 1, name: 2, disabled: 3, builtin: 4, subjects: 5, terms: 6);
+union!(core::SpaceGrantSubjects, AuthzExactUsers: 1, AuthzAllUsers: 2, AuthzExactServiceAccounts: 3, AuthzExactClusterServiceAccounts: 4);
+record!(core::SpaceGrant, id: 1, space_id: 2, name: 3, disabled: 4, subjects: 5, terms: 6);
+record!(core::SuggestedSpaceGrant, space_id: 1, terms: 2);
+enumeration!(core::ClusterGrantBuiltin, None, UserVisibility);
+record!(core::ClusterGrantTemplate, id: 1, name: 2, builtin: 3, spec: 4);
+record!(core::SpaceGrantTemplate, id: 1, space_id: 2, name: 3, builtin: 4, spec: 5);
+enumeration!(core::ClusterTemplateBuiltin, None, ClusterAdmin);
+enumeration!(core::SpaceTemplateBuiltin, None, SpaceAdmin);
+record!(core::ControlWrite, changes: 1, signatures: 2);
 union!(core::CustodialKeyState, Pending: 1, Established: 2);
-record!(core::CustodialKey, id: 1, space_id: 2, epoch: 3, state: 4);
+record!(core::CustodialKey, id: 1, scope: 2, epoch: 3, state: 4);
 record!(core::Pending,);
 record!(core::Established, public_key: 1);
 union!(core::CustodialKeyRecoveryMaterial, Standard: 1, Threshold: 2);
 record!(core::Standard, wrapped_private_key: 1);
-record!(core::Threshold, custodian_point: 1, primary_point: 2, wrapped_custodian_share: 3, wrapped_primary_share: 4);
+record!(core::Threshold, custodian_point: 1, leader_point: 2, wrapped_custodian_share: 3, wrapped_leader_share: 4);
 record!(core::CustodianContribution, id: 1, offer: 2, custodian_point: 3, proof: 4, recovery_hash: 5);
 record!(core::MintOffer, terms: 1, signature: 2);
-record!(core::MintTerms, cluster: 1, leader: 2, leadership_epoch: 3, assignment_id: 4, suite: 5, key_id: 6, space_id: 7, key_epoch: 8, root_id: 9, recovery_key_hash: 10, primary_point: 11, attempt: 12);
-record!(core::CustodianPair, id: 1, key_id: 2, assignment_id: 3, custodian_point: 4, primary_point: 5, custodian_proof: 6, primary_proof: 7);
+union!(core::MintTermsHolder, CustodyEntitlementId: 1, LeaderAndStandbys: 2);
+record!(core::MintTerms, cluster: 1, leader: 2, leadership_epoch: 3, holder: 4, suite: 5, key_id: 6, scope: 7, key_epoch: 8, recovery_recipient: 9, recovery_key_hash: 10, leader_point: 11, attempt: 12);
+union!(core::CustodianPairHolder, CustodyEntitlementId: 1, LeaderAndStandbys: 2);
+record!(core::CustodianPair, id: 1, key_id: 2, holder: 3, custodian_point: 4, leader_point: 5, custodian_proof: 6, leader_proof: 7);
+record!(core::LeaderAndStandbys,);
 record!(core::ShareProof, challenge: 1, response: 2, second_response: 3);
-union!(core::CustodyAssignmentHolder, NodeId: 1, UserId: 2);
-union!(core::CustodyAssignmentSpaces, AllSpaces: 1, ExactSpaces: 2);
-record!(core::CustodyAssignment, id: 1, holder: 2, spaces: 3, system: 4);
-record!(core::AllSpaces,);
-record!(core::ExactSpaces, ids: 1);
 union!(core::DeploymentSpec, ContainerSpec: 1);
 record!(core::NixImageBuild, repo: 1, flake: 2, target: 3, version: 4);
 record!(core::RemoteImage, image: 1, version: 2);
@@ -172,15 +192,21 @@ enumeration!(core::IpFilterMode, Allow, Deny);
 union!(core::IpFilterPrefix, IPv4Prefix: 1, IPv6Prefix: 2);
 record!(core::IpFilter, mode: 1, prefix: 2);
 record!(core::PortForward, protocol: 1, host_port: 2, container_port: 3, ip_filter: 4);
-record!(core::NetworkingConfig, mode: 1, port_forwarding: 2);
+record!(core::DeploymentTarget, deployment_id: 1);
+record!(core::OwnSpace,);
+union!(core::NetworkingConfigConnectsTo, DeploymentTarget: 1, OwnSpace: 2);
+record!(core::NetworkingConfig, mode: 1, port_forwarding: 2, connects_to: 3);
 union!(core::ContainerSpecUpgradeStrategy, Recreate: 1, Rollover: 2);
-record!(core::ContainerSpec, container: 1, upgrade_strategy: 2, networking: 3, service_account: 4, uses_host_mounts: 5);
+record!(core::ContainerSpec, container: 1, upgrade_strategy: 2, networking: 3, service_account: 4, uses_host_mounts: 5, source_ref: 6, artifact_sha256: 7, input_signature: 8, input_digest: 9);
 record!(core::DedicatedNodesScheduling, nodes: 1);
-union!(core::SchedulingPlacement, DedicatedNodesScheduling: 1);
+record!(core::DynamicScheduling,);
+union!(core::SchedulingPlacement, DedicatedNodesScheduling: 1, DynamicScheduling: 2);
 record!(core::Scheduling, running: 1, placement: 2, restart_generation: 3);
 record!(core::DeploymentAddress, deployment_id: 1, space_id: 2);
 record!(core::DeploymentVolume, deployment_id: 1);
 record!(core::DeploymentDependencies, secrets: 1, plain_values: 2, assets: 3, addresses: 4, volumes: 5);
+record!(core::DomainAllocation, id: 1, space_id: 2, domains: 3);
+record!(core::GuardKey, id: 1, version: 2, commitment: 3);
 union!(core::IngressConfig, TlsPassthroughConfig: 1, HttpsConfig: 2);
 record!(core::Ingress, id: 1, hostname: 2, listen: 3, config: 4);
 record!(core::IngressTarget, deployment_id: 1, container_port: 2);
@@ -210,7 +236,7 @@ enumeration!(
 record!(core::DeploymentRef, deployment_id: 1, version: 2);
 enumeration!(core::PendingResource, Memory, Cpu, NvidiaGpu);
 enumeration!(core::InstanceEnding, Confirmed, NeverPlaced, NodeEvicted);
-record!(core::NetworkPolicy, id: 1, action: 2, source: 3, destination: 4, ports: 5);
+record!(core::NetworkPolicy, id: 1, action: 2, source: 3, destination: 4, ports: 5, space_id: 6);
 enumeration!(core::NetworkPolicyAction, Allow);
 record!(core::SpacePeer, space_id: 1);
 record!(core::DeploymentPeer, deployment_id: 1);
@@ -221,6 +247,7 @@ record!(core::PortRange, start: 1, end: 2);
 record!(core::NetPortMatch, protocol: 1, range: 2);
 record!(core::NixStoreGeneration, id: 1, repo: 2);
 union!(core::NodeProfileChoice, NodeProfileReference: 1, InlineNodeProfile: 2);
+record!(core::NodeSigningKey, scheme: 1, public_key: 2);
 enumeration!(
     core::NodeLifecycleStatus,
     EnrollmentRequested,
@@ -234,41 +261,50 @@ enumeration!(core::CpuArchitecture, Amd64, Arm64);
 record!(core::NodeDevice, kind: 1, id: 2, model: 3, memory_bytes: 4);
 record!(core::NodeCapacity, cpu_count: 1, memory_bytes: 2, disk_bytes: 3, devices: 4);
 record!(core::RunningRelease, version: 1, sha256: 2, external_time: 3);
-record!(core::KeyMaterialStatus, machine_slots: 1, private_keys: 2, primary_shares: 3, custodian_shares: 4);
 union!(core::NodeReportedUnderlayAddress, IPv4Address: 1, IPv6Address: 2);
 union!(core::NodeReportedHostAddresses, IPv4Address: 1, IPv6Address: 2);
-record!(core::NodeReported, identifier: 1, underlay_address: 2, wg_public_key: 3, host_addresses: 4, architecture: 5, capacity: 6, release: 7, key_material: 8);
+record!(core::NodeReported, tls_key_fingerprint: 1, underlay_address: 2, wg_public_key: 3, host_addresses: 4, architecture: 5, capacity: 6, release: 7);
 record!(core::NodeRelease, version: 1, agent_sha256: 2, reconciler_sha256: 3, time: 4);
 record!(core::NodeProfileReference, profile_id: 1, version: 2);
 record!(core::InlineNodeProfile, ssh: 3, sudo: 4);
 record!(core::ProxyRelease, version: 1, sha256: 2);
 record!(core::ContainerCapability, proxy: 1);
 record!(core::NodeCapabilities, containers: 1);
+enumeration!(core::NodeSignatureScheme, Ed25519);
 union!(core::NodeAccessPolicyNodes, ExactNodes: 1, AllNodes: 2);
 record!(core::NodeAccessPolicy, id: 1, name: 2, disabled: 3, builtin: 4, nodes: 5, rule: 6);
 enumeration!(core::NodeAccessBuiltin, Default, None);
 record!(core::ExactNodes, nodes: 1);
 record!(core::AllNodes, excluding: 1);
 enumeration!(core::NodeAccessEffect, Allow, Deny);
-enumeration!(core::NodePermission, RunDeployments);
+enumeration!(
+    core::NodePermission,
+    RunDeployments,
+    UseHostMounts,
+    UseHostNetwork,
+    UsePrivilegedPorts
+);
 record!(core::ExactNodePermissions, permissions: 1);
 record!(core::AllNodePermissions, excluding: 1);
 union!(core::NodeAccessSelectorPermissions, ExactNodePermissions: 1, AllNodePermissions: 2);
 union!(core::NodeAccessSelectorSpaces, AuthzSpaceValues: 1, AuthzAllSpaces: 2);
 record!(core::NodeAccessSelector, permissions: 1, spaces: 2);
 record!(core::NodeAccessRule, effect: 1, selector: 2);
-record!(core::NodeInviteKey, id: 1, invite_id: 2, issuer_signing_key_id: 3, public_key: 4, ca_fingerprint: 5);
+enumeration!(core::NodeInviteStatus, Active, Revoked);
+record!(core::NodeInviteKey, id: 1, invite_id: 2, issuer_signing_key_id: 3, public_key: 4);
 enumeration!(core::SshKeysMode, Added, Exact);
 record!(core::AuthorizedKey, key: 1, comment: 2);
 record!(core::SshAccess, users: 1, authorized_keys: 2);
 record!(core::SshServer, password_authentication: 1, mode: 2, access: 3);
 record!(core::Sudo, passwordless_users: 1);
-record!(core::RootKey, id: 1, kdf_salt: 2, recovery_public_key: 3, smk_recovery: 4, revoked_at: 5, signing_public_key: 6);
-record!(core::WrapKey, scheme: 1, public_key: 2);
-record!(core::SymmetricWrap, nonce: 1, ciphertext: 2);
-record!(core::AsymmetricWrap, encapsulation: 1, nonce: 2, ciphertext: 3);
-enumeration!(core::SmkRecovery, Symmetric, Asymmetric);
-enumeration!(core::RecoveryScheme, MlKem768, HpkeX25519);
+record!(core::ParticipantConnectivity, id: 1, principal_id: 2, public: 3, member: 4);
+record!(core::KeyMaterialStatus, guard_keys: 1, private_keys: 2, leader_shares: 3, custodian_shares: 4);
+record!(core::RootBundle, signers: 1, threshold: 2, custody: 3, guard: 4);
+record!(core::RootBundleFile, bundle: 1, signatures: 2);
+record!(core::RootWriteProof, signatures: 1);
+record!(core::SealedCopy, encapsulation: 1, nonce: 2, ciphertext: 3);
+record!(core::WrappingKeyRef, recipient_id: 1, version: 2);
+record!(core::RootSignature, signer_id: 1, signature: 2);
 scalar!(core::Port);
 scalar!(core::PositiveU32);
 scalar!(core::PositiveU64);
@@ -288,25 +324,36 @@ scalar!(core::DomainPattern);
 scalar!(core::NixTarget);
 scalar!(core::NixCommit);
 scalar!(core::DeploymentName);
-union!(core::SecretSealed, PrimarySealed: 1, CustodialSealed: 2);
-record!(core::PrimarySealed, master_key_version: 1, ciphertext: 2, nonce: 3);
-record!(core::KeeperSeal, keeper_key_version: 1, ciphertext: 2, nonce: 3);
+scalar!(core::AccountName);
+scalar!(core::SoftwareVersion);
+scalar!(core::ImageReference);
+scalar!(core::DeviceId);
+scalar!(core::DeviceModel);
+scalar!(core::AcmeToken);
+scalar!(core::AcmeKeyAuthorization);
+enumeration!(
+    core::SystemSecretPurpose,
+    Administrator,
+    SourceCredential,
+    WorkloadCaCertificate,
+    WorkloadCaKey,
+    IngressCertificate
+);
+record!(core::GuardSeal, guard_key_version: 1, ciphertext: 2, nonce: 3);
 record!(core::CustodialSealed, key_id: 1, encrypted_value: 2, wrap_hash: 3, sealed_dek_wrap: 4);
-union!(core::SecretKeyslotRecipient, Machine: 1, Recovery: 2);
-enumeration!(core::KeyPurpose, PrimaryMaster, Keeper);
-record!(core::Machine, node_id: 1, wrap: 2);
-union!(core::RecoveryWrap, SymmetricWrap: 1, AsymmetricWrap: 2);
-record!(core::Recovery, root_key_id: 1, wrap: 2);
-record!(core::ServiceAccount, id: 1, name: 2);
+record!(core::SpaceServiceAccount, id: 1, name: 2, space_id: 3);
+union!(core::ServiceAccountRefAccount, SpaceServiceAccountId: 1, ClusterServiceAccountId: 2);
+record!(core::ServiceAccountRef, account: 1);
+record!(core::ClusterServiceAccount, id: 1, name: 2);
+union!(core::SourceOrigin, SourceRepository: 1, SourceImage: 2);
+union!(core::SourceVerification, PinnedInput: 1, SignedInput: 2);
+record!(core::Source, id: 1, name: 2, space_id: 3, available_to: 4, origin: 5, verification: 6, credential: 7);
+record!(core::SourceRef, source_id: 1, version: 2);
+record!(core::SourceRepository, repo: 1);
+record!(core::SourceImage, image: 1);
+record!(core::PinnedInput,);
+record!(core::SignedInput, signing_keys: 1);
 record!(core::Space, id: 1, name: 2);
-record!(core::SpaceDomainPolicy, id: 1, name: 2, disabled: 3, rule: 4);
-enumeration!(core::SpaceDomainEffect, Allow, Deny);
-record!(core::ExactDomains, domains: 1);
-record!(core::AllDomains, excluding: 1);
-union!(core::SpaceDomainSelectorSpaces, AuthzSpaceValues: 1, AuthzAllSpaces: 2);
-union!(core::SpaceDomainSelectorDomains, ExactDomains: 1, AllDomains: 2);
-record!(core::SpaceDomainSelector, spaces: 1, domains: 2);
-record!(core::SpaceDomainRule, effect: 1, selector: 2);
 record!(core::IPv4Address, octets: 1);
 record!(core::IPv6Address, octets: 1);
 record!(core::IPv4Prefix, address: 1, prefix_length: 2);
@@ -328,8 +375,10 @@ union!(core::StringSettingValue, String: 1, PlainValueRef: 2);
 record!(core::StringSetting, value: 1);
 union!(core::BoolSettingValue, Bool: 1, PlainValueRef: 2);
 record!(core::BoolSetting, value: 1);
-record!(core::RepoSettings, github_token: 1);
-record!(core::AuthSettings, require_passkey: 1);
+record!(core::Discovery, routing: 1);
+record!(core::PublicEndpoint, address: 1);
+record!(core::Routing, public: 1, member: 2);
+record!(core::AuthSettings, public_origin: 2);
 record!(core::ArchiveOff,);
 union!(core::ArchiveOnStore, HostStore: 1, S3Target: 2);
 record!(core::ArchiveOn, store: 1);
@@ -348,10 +397,12 @@ record!(core::SelfHosted, public: 1, cluster: 2, backup: 3, keep_local_copy: 4);
 union!(core::ClusterSettingsAssets, HostStore: 1, S3Target: 2);
 union!(core::ClusterSettingsArchive, ArchiveOff: 1, ArchiveOn: 2);
 union!(core::ClusterSettingsHost, ManagedHost: 1, SelfHosted: 2);
-record!(core::ClusterSettings, repo: 1, assets: 2, auth: 3, archive: 4, host: 5, retention: 6);
+record!(core::ClusterSettings, assets: 2, auth: 3, archive: 4, host: 5, retention: 6, discovery: 7);
 record!(core::Forever,);
 record!(core::Days, days: 1);
 record!(core::AnyAddress,);
+record!(core::ExternalPublic, endpoints: 1);
+record!(core::ExternalMember, endpoints: 1);
 enumeration!(
     core::UserStatus,
     Active,
@@ -359,22 +410,28 @@ enumeration!(
     RecoveringLocked,
     Rejected
 );
-union!(core::UserInviteGrants, AuthzRules: 1, AuthzTemplateGrant: 2);
+enumeration!(core::UserInviteStatus, Active, Revoked);
 record!(core::UserInviteKey, id: 1, invite_id: 2, issuer_signing_key_id: 3, public_key: 4);
-union!(core::UserKeyMaterial, WebAuthnKey: 1, ExternalSigningKey: 2);
-record!(core::UserKey, id: 1, user_id: 2, material: 3, revoked_at: 4, label: 5);
+union!(core::UserKeyMaterial, WebAuthnKey: 1, ExternalSigningKey: 2, P256SigningKey: 3);
+record!(core::UserKey, id: 1, user_id: 2, material: 3, status: 4, label: 5);
 record!(core::WebAuthnKey, credential_id: 1, public_key: 2);
 record!(core::ExternalSigningKey, public_key: 1);
+record!(core::P256SigningKey, public_key: 1);
+enumeration!(core::UserKeyStatus, Active, Revoked);
+record!(core::UserRecovery, id: 1, user_id: 2, expires_at: 3, status: 4);
+enumeration!(core::UserRecoveryStatus, Active, Revoked, Redeemed);
 record!(core::UserRecoveryKey, id: 1, recovery_id: 2, issuer_signing_key_id: 3, public_key: 4, target_user_id: 5);
-record!(core::UserSigningKey, id: 1, user_id: 2, user_key_id: 3, session_id: 4, public_key: 5, expires_at: 6, revoked_at: 7);
+record!(core::UserSigningKey, id: 1, user_id: 2, user_key_id: 3, public_key: 5, lifetime: 6, status: 7);
+enumeration!(core::UserSigningKeyStatus, Active, Revoked);
 enumeration!(
     reported::AgentSessionStatus,
     Pending,
     Approved,
     Rejected,
-    Revoked
+    Revoked,
+    Active
 );
-record!(reported::AgentToken, hash: 1, prefix: 2, expires_at: 3);
+record!(reported::AgentToken, hash: 1, prefix: 2, lifetime: 3);
 record!(reported::ChunkLocation, local: 1, archive: 2);
 record!(reported::ChunkArchive, settings_version: 1);
 enumeration!(reported::InputsStatus, Resolving, Ready, Failed);
@@ -406,16 +463,127 @@ enumeration!(
     NodeOutOfMemory,
     DeviceUnavailable
 );
-record!(reported::RunnerStatus, running_pid: 1, running_artifact: 2, status: 3, number_of_restarts: 4, last_restart_at: 5, network_diagnostics: 6, exit_code: 7, crash_reason: 8, devices: 9);
+record!(reported::RunnerStatus, running_pid: 1, running_artifact: 2, status: 3, number_of_restarts: 4, last_restart_at: 5, exit_code: 7, crash_reason: 8, devices: 9);
 enumeration!(
-    reported::ReconcilePart,
-    Release,
-    Proxy,
-    ProfileSsh,
-    ProfileSudo,
-    Dependencies
+    reported::ReleaseFailure,
+    Unknown,
+    NotFound,
+    DownloadFailed,
+    HashMismatch,
+    VersionMismatch,
+    InstallFailed
 );
-record!(reported::ReconcileFailure, part: 1, reason: 2);
+enumeration!(
+    reported::ProxyFailure,
+    Unknown,
+    NotFound,
+    DownloadFailed,
+    HashMismatch,
+    InstallFailed,
+    ImageFailed,
+    Crashed
+);
+enumeration!(
+    reported::ProfileSshFailure,
+    Unknown,
+    NoMainConfig,
+    NoInclude,
+    WriteFailed,
+    CheckFailed,
+    Overridden,
+    ReloadFailed
+);
+enumeration!(
+    reported::ProfileSudoFailure,
+    Unknown,
+    NoMainConfig,
+    NoInclude,
+    WriteFailed,
+    CheckFailed
+);
+enumeration!(
+    reported::DependenciesFailure,
+    Unknown,
+    DownloadFailed,
+    HashMismatch,
+    InstallFailed,
+    StartFailed
+);
+record!(reported::ReconcileFailures, release: 1, proxy: 2, profile_ssh: 3, profile_sudo: 4, dependencies: 5);
 record!(reported::ProxyStatus, version: 1, preparer: 2, runner: 3);
+record!(reported::RuntimeVersions, containerd: 1, runc: 2);
 scalar!(reported::ChunkBytes);
 scalar!(reported::ChunkRows);
+enumeration!(reported::UserSessionStatus, Active, Revoked);
+scalar!(control::EntityVersion);
+enumeration!(
+    control::ControlEntityType,
+    Principal,
+    Recipient,
+    Grant,
+    Leader,
+    Standby,
+    Distributor,
+    Entitlement,
+    Signing,
+    Recovery,
+    Verification,
+    Identity
+);
+record!(control::ControlMutationHeader, entity_type: 1, kind: 2, entity_id: 3, version: 4);
+union!(control::ControlMutationBody, ControlPrincipal: 1001, WrappingRecipient: 1003, ControlGrant: 1004, LeaderAssignment: 1005, StandbyAssignment: 1006, DistributorAssignment: 1007, CustodyEntitlement: 1008, RootSigning: 1009, RecoveryPolicy: 1010, VerificationPolicy: 1011, ClusterIdentity: 1012);
+record!(control::ControlMutation, header: 1, body: 2);
+enumeration!(control::ControlMutationKind, Create, Update, Delete);
+record!(control::RootSigning, signers: 1, threshold: 2);
+enumeration!(
+    control::ControlPermission,
+    Promote,
+    ManageStandbys,
+    ManageCustodyEntitlements,
+    ManageDistributors
+);
+record!(control::ControlGrant, id: 1, principal_id: 2, permissions: 3);
+record!(control::LeaderAssignment, principal_id: 1, resume_from: 2);
+record!(control::StandbyAssignment, id: 1, principal_id: 2);
+record!(control::DistributorAssignment, id: 1, principal_id: 2);
+union!(control::CustodyEntitlementSelectors, AllSpaces: 1, ExactScope: 2);
+record!(control::CustodyEntitlement, id: 1, principal_id: 2, selectors: 3);
+enumeration!(control::VerificationLevel, Projection, Entities);
+record!(control::VerificationPolicy, write_trust: 1, worker_minimum: 2, leader_projections: 3);
+record!(control::ClusterIdentity, nonce: 2);
+record!(control::AllSpaces,);
+record!(control::ExactScope, scope: 1);
+enumeration!(control::WriteTrust, TrustedLeader, VerifiedWrites);
+record!(control::ControlPrincipal, id: 1, keys: 2);
+record!(control::ParticipantKeys, signing_key: 1, tls_key_fingerprint: 2);
+record!(control::SigningKey, scheme: 1, public_key: 2);
+enumeration!(control::SignatureScheme, Ed25519, EcdsaP256);
+record!(control::WrappingRecipient, id: 1, wrapping_key: 2);
+record!(control::WrappingKey, scheme: 1, public_key: 2);
+record!(control::RecoveryPolicy, custody: 1, guard: 2);
+enumeration!(control::WrappingScheme, HpkeX25519, MlKem768X25519);
+union!(control::CustodyScopeIdKind, SpaceScope: 1, IngressScope: 2, LeaderScope: 3);
+record!(control::CustodyScopeId, kind: 1);
+record!(control::SpaceScope, id: 1);
+record!(control::IngressScope,);
+record!(control::LeaderScope,);
+record!(control::ControlState, principals: 1, root_signing: 2, grants: 3, leader_assignment: 4, wrapping_recipients: 5, recovery_policy: 6, custody_entitlements: 7, distributor_assignments: 8, verification: 9, cluster_identity: 10, standby_assignments: 11, last_allocated: 12);
+record!(control::AllocationCounters, principal: 1, wrapping_recipient: 2, grant: 3, standby_assignment: 4, distributor_assignment: 5, custody_entitlement: 6);
+record!(control::ControlCheckpoint, cluster_id: 1, control_seq: 2, control_head_hash: 3, block: 4, state: 5, history: 6);
+record!(control::ControlHistory, seen_member_keys: 1, retired_member_keys: 2, retired_root_signers: 3, retired_tls_fingerprints: 4);
+record!(control::PrincipalEntry, version: 1, value: 2);
+record!(control::SigningEntry, version: 1, value: 2);
+record!(control::GrantEntry, version: 1, value: 2);
+record!(control::LeaderEntry, version: 1, value: 2);
+record!(control::RecipientEntry, version: 1, value: 2);
+record!(control::RecoveryEntry, version: 1, value: 2);
+record!(control::EntitlementEntry, version: 1, value: 2);
+record!(control::DistributorEntry, version: 1, value: 2);
+record!(control::VerificationEntry, version: 1, value: 2);
+record!(control::IdentityEntry, version: 1, value: 2);
+record!(control::StandbyEntry, version: 1, value: 2);
+enumeration!(control::ControlOperation, EntityWrites);
+record!(control::ControlChanges, mutations: 1, effects: 2, operation_id: 3);
+record!(control::ControlSignature, principal_id: 1, role: 2, signature: 3);
+record!(control::BlockReference, block_seq: 1, core_head_hash: 2, reported_head_hash: 3, write_seq: 4);
+enumeration!(control::SignatureRole, Root, IncomingRoot, Grantee);

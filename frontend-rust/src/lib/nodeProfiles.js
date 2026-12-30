@@ -1,5 +1,6 @@
 // Node profiles as the Nodes page shows them: a profile in a few words, and
 // what a node applied. The code of a profile is in dsl/nodeProfile.js.
+import {reconcileFailureText} from "./reconcileFailure.js";
 
 export const SSH_KEYS_ADDED = 1;
 export const SSH_KEYS_EXACT = 2;
@@ -31,7 +32,8 @@ export const PROFILE_NAME_TAKEN = "NodeProfile.node_profile_name";
 // outcome is read from the status the node stated of that version: the
 // failure of each section and the accounts the machine lacks.
 export function profileState(machine, profiles) {
-    const failure = [machine.sshFailure && `SSH: ${machine.sshFailure}`, machine.sudoFailure && `sudo: ${machine.sudoFailure}`].filter(Boolean).join("; ");
+    const failure = [machine.sshFailure && `SSH: ${reconcileFailureText("profileSsh", machine.sshFailure)}`,
+        machine.sudoFailure && `sudo: ${reconcileFailureText("profileSudo", machine.sudoFailure)}`].filter(Boolean).join(" ");
     if (!machine.profileId && !machine.inlineProfile) {
         return failure ? {state: "failed", text: `removing the profile: ${failure}`} : {state: "none", text: "none"};
     }

@@ -48,6 +48,7 @@ export const NAV_GROUPS = [
         items: [
             {key: "spaces", label: "Spaces"},
             {key: "cluster", label: "Nodes"},
+            {key: "control", label: "Control"},
             {key: "state", label: "State", admin: true},
             {key: "settings", label: "Settings"},
         ],

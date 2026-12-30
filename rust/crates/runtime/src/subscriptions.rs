@@ -2,7 +2,7 @@
 //! The application selects which registrations can coexist.
 use crate::{ConnectionId, Message, Output, RequestId, engine_thread::Batch};
 use datamodel::block::Block;
-use engine::{Caller, Engine, EntityChanges, Identity, Result};
+use engine::{Engine, EntityChanges, Identity, Result};
 use projection::{Delta, Scope};
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
@@ -11,14 +11,9 @@ use std::{
 
 type Registration = (ConnectionId, RequestId);
 
-/// Authorization is identical across sessions of one principal and class.
-/// Expiry and revocation are still checked per connection before publication.
-#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
-enum Viewer {
-    User(u64),
-    Agent(u64),
-    Service(u64),
-}
+/// Group sessions only when their author kind and ID both match. A cluster
+/// and a space account can share a numeric ID but have different visibility.
+type Viewer = (datamodel::block::AuthorKind, u64);
 
 #[derive(Debug)]
 struct Group {
@@ -48,12 +43,7 @@ impl Subscriptions {
         session: Identity,
         scope: Scope,
     ) {
-        let viewer = match session.caller {
-            Caller::UserSession(_) => Viewer::User(session.principal_id),
-            Caller::AgentSession(_) => Viewer::Agent(session.principal_id),
-            Caller::InstanceSession(_) => Viewer::Service(session.principal_id),
-            _ => unreachable!(),
-        };
+        let viewer = (session.kind.author_kind(), session.principal_id);
         let key = (connection, id);
         self.selected.insert(key, Selection::State(viewer));
         self.viewers
@@ -148,7 +138,7 @@ impl crate::engine_thread::Tenant {
         now: i64,
         delta: &Delta,
         secrets: Option<datamodel::wire::SecretsStatus>,
-        root_changed: bool,
+        keys_changed: bool,
         outbox: &mut VecDeque<Output>,
     ) -> Result<()> {
         let forest = &self.forest;
@@ -167,11 +157,11 @@ impl crate::engine_thread::Tenant {
                 &group.scope,
                 self.log_size,
             );
-            // A root rotation can be the only change in the block. No
-            // root record is ever part of the viewer's state tree.
+            // Key rotations can be the only change in the block. No
+            // root or key slot is part of the viewer's state tree.
             let secrets = secrets.as_ref().filter(|_| {
                 group.scope.cluster_view()
-                    && (old.as_ref().is_some_and(|prior| !prior.cluster_view()) || root_changed)
+                    && (old.as_ref().is_some_and(|prior| !prior.cluster_view()) || keys_changed)
             });
             let mut update = match update {
                 Some(message) => message,

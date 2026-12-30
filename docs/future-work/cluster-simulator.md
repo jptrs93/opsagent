@@ -43,7 +43,7 @@ Config ──► Sim ───────────────────�
 | `people` | sign-in, invites and approval, the working day, the actions of a person, agent runs, secrets, values and assets |
 | `rollout` | deployments, builds, the rollout of a version, the life of an instance |
 | `nodes` | enrolment, connection blips, failures, releases, reported statuses, chunks and their retention, growth |
-| `leader` | versions of entities, the blocks, the stream heads and the seal |
+| `leader` | versions of entities, the blocks, the branch heads and the seal |
 | `blocklog` | the encoding of a block, its strict decoding, the hashes, the file writer and reader |
 | `check` | the rules of a log and a summary of it |
 | `main` | the command line: `generate`, `config`, `check` |
@@ -87,11 +87,12 @@ of 400 times a day with a sigma of 0.8.
 
 ### Setup
 
-1. The genesis write by the root key: the system config, the root key, the
-   default node profile and the primary as node 1, accepted. The primary
+1. The genesis write by the root: the system config, the first guard
+   key, the default node profile and the primary as node 1, accepted. The
+   simulator writes no `ControlWrite`. The primary
    connects: its observed status (by the primary) and its reported status
    (by the node, group 16).
-2. The root key creates the first admin, approved, with a cluster admin
+2. The root creates the first admin, approved, with a cluster admin
    grant. The admin creates the spaces.
 3. The admin invites people. A person joins as the author `UserInvite`
    (the user, unapproved), and the admin approves with a grant on the
@@ -107,14 +108,16 @@ of 400 times a day with a sigma of 0.8.
 - A person works in the window of their working day, in their time zone.
   Each day draws a Poisson number of actions and agent runs at uniform
   times in the window. A weekend day scales the rate.
-- A person signs in when their session has expired: a `UserSession`
-  created with no session in the header.
+- When a person's session expires, the leader issues a new `UserSession`.
 - An action is drawn by weight. Admins alone edit nodes, the node profile
-  and grants. Each action is one write in the person's session, group 1.
-- An agent run: the person's agent session invite (made at the first run),
-  a request as the author `AgentSessionInvite` (group 18), approval by the
-  person, steps as writes in the agent session, and an end written by the
-  primary.
+  and grants. The simulator keeps the session for asset ownership.
+  User and agent proposals omit it from the header.
+- An agent run starts with an invitation and a pending session.
+  The owner approves the agent key and the agent activates it. The
+  leader records the corresponding session changes separately. The
+  agent writes under its own author kind and closes the read session
+  if it finishes before expiry. This simulates the sequence and sizes,
+  without verifying the exchange signatures.
 
 ### Deployments and instances
 
@@ -163,9 +166,10 @@ of 400 times a day with a sigma of 0.8.
 
 | Writer | Author | Group |
 |---|---|---|
-| Genesis, the first admin | `RootKey` 0 | 0 |
-| A person, in a user or agent session | `User` | 1 (approval 14) |
-| A sign-in | `User`, no session | 0 |
+| Genesis, the first admin | `Root` 0 | 0 |
+| A person | `User` | 1 (approval 14) |
+| An agent | `Agent` | 1 |
+| A sign-in | `Node` 1 | 0 |
 | A join | `UserInvite` | 0 |
 | A node request | `NodeInvite` | 9 |
 | An agent session request | `AgentSessionInvite` | 18 |
@@ -179,25 +183,23 @@ of 400 times a day with a sigma of 0.8.
 ## The leader and the block log
 
 - A version is 1 at a create and one more at each update and delete. A
-  write after a delete is a bug of the simulator, as is a write over both
-  streams.
+  write after a delete is a bug of the simulator.
 - A block opens at the first write after the last one closed. It closes at
   the open time plus the interval, or when it holds the most events. Its
   time is the time it closes.
 - The author time of a write is the time of the simulation less a random
   skew.
-- A stream written in a block advances its `write_seq` by its events and its
-  hash: `H(before ‖ the field tag of the stream ‖ block_seq ‖ time ‖ the
-  hashes of the events)`, with the event and mutation hashes of
-  `block.dm`. The seal holds both heads.
+- Every write advances the global `write_seq` once. Each affected
+  branch hashes its previous digest, branch tag, block sequence, time
+  and the ordered pairs of global position and complete event hash.
+  The seal holds both heads and the final global position.
 
 ## The checker
 
 `check::Checker` reads blocks one at a time and refuses a log that breaks:
 block numbers from 1 without a gap, time that does not go back, one epoch, a
-stream written with an event, events with a mutation, an author time not
-after its block, a session that fits its author, known entity types in their
-stream, the version rules, a payload exactly for a change, and the heads of
+non-empty write list, events with a mutation, an author time not
+after its block, a session that fits its author, known entity types, the version rules, a payload exactly for a change, and the heads of
 the seal recomputed from the events. It sums blocks, events, mutations,
 writes by author and group, and creates, updates, deletes and payload sizes
 and the longest history by type. `generate` checks as it writes; `check`

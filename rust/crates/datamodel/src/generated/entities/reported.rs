@@ -22,7 +22,9 @@ pub use log_chunk::{LogChunk, LogicalLogChunk};
 pub use node_metrics_chunk::{LogicalNodeMetricsChunk, NodeMetricsChunk};
 pub use node_observed_status::{LogicalNodeObservedStatus, NodeObservedStatus};
 pub use node_reported_status::{
-    LogicalNodeReportedStatus, NodeReportedStatus, ProxyStatus, ReconcileFailure, ReconcilePart,
+    DependenciesFailure, LogicalNodeReportedStatus, NodeReportedStatus, ProfileSshFailure,
+    ProfileSudoFailure, ProxyFailure, ProxyStatus, ReconcileFailures, ReleaseFailure,
+    RuntimeVersions,
 };
 pub use scalars::{ChunkBytes, ChunkRows};
-pub use user_session::{LogicalUserSession, UserSession};
+pub use user_session::{LogicalUserSession, UserSession, UserSessionStatus};

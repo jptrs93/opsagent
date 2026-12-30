@@ -14,8 +14,8 @@ export function deploymentNetworkPolicies(deploymentId, spaceId) {
         const matches = policiesForDeployment(networkPoliciesS.val, deploymentId, spaceId);
         if (!matches.length) {
             return p({class: "text-xs text-gray-500"},
-                "No override policies apply. Same-space and global-space traffic is always allowed; " +
-                "other cross-space traffic is denied. Rules are managed on the Network page.");
+                "No cross-space policies apply. A caller must declare its destinations. " +
+                "Cross-space connections also require a policy in the destination space.");
         }
         return div({class: "flex flex-col gap-1"},
             ...matches.map(({policy, role}) => {

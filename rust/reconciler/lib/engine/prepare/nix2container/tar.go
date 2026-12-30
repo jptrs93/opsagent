@@ -236,11 +236,37 @@ func appendFileToTar(tw *tar.Writer, srcPath, matchPath, dstPath string, info os
 
 func (store Store) LayerBlob(layer Layer) (io.ReadCloser, error) {
 	if layer.LayerPath != "" {
-		hostPath, err := store.HostPath(layer.LayerPath)
-		if err != nil {
-			return nil, err
-		}
-		return os.Open(hostPath)
+		return store.layerFile(layer)
 	}
 	return store.LayerTar(layer.Paths), nil
+}
+
+type layerFile struct {
+	io.Reader
+	io.Closer
+}
+
+func (store Store) layerFile(layer Layer) (io.ReadCloser, error) {
+	rel, err := rootRelative(layer.LayerPath)
+	if err != nil {
+		return nil, err
+	}
+	file, err := openBeneath(store.Root, rel)
+	if err != nil {
+		return nil, fmt.Errorf("opening layer path %s beneath the store: %w", layer.LayerPath, err)
+	}
+	info, err := file.Stat()
+	if err != nil {
+		_ = file.Close()
+		return nil, fmt.Errorf("opening layer path %s beneath the store: %w", layer.LayerPath, err)
+	}
+	if !info.Mode().IsRegular() {
+		_ = file.Close()
+		return nil, fmt.Errorf("layer path %s is not a regular file", layer.LayerPath)
+	}
+	if info.Size() != layer.Size {
+		_ = file.Close()
+		return nil, layerPathMismatch(layer)
+	}
+	return layerFile{Reader: io.LimitReader(file, layer.Size), Closer: file}, nil
 }

@@ -5,7 +5,7 @@ pub mod wire;
 use crate::{
     Charge, ConnectionId, Continuation, Exchange, ExchangeId, Host, Incoming, Input, Message,
     Output, Reply, RequestId, Services, TenantConfig,
-    admission::{Admission, Class},
+    admission::{Admission, Class, TunnelSlot},
     backup,
     engine_thread::EngineThread,
     exchange::{Exchanges, Service},
@@ -16,7 +16,7 @@ use ::application::work::Executor;
 use blocklog::{Appender, TenantId};
 use engine::{Error, Result};
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     io,
     net::IpAddr,
     num::NonZeroUsize,
@@ -26,13 +26,13 @@ use std::{
         mpsc::{self, Receiver, Sender},
     },
     thread::{self, JoinHandle},
+    time::Instant,
 };
 use tokio::sync::oneshot;
 
 #[derive(Debug)]
 pub enum Peer {
     Client,
-    Renewal(Arc<[u8]>),
     Member(u64),
 }
 
@@ -44,6 +44,7 @@ pub(super) enum Event {
         usize,
         Peer,
         Option<IpAddr>,
+        Option<TunnelSlot>,
         oneshot::Sender<wire::Connection>,
     ),
     Bytes(
@@ -56,9 +57,11 @@ pub(super) enum Event {
     Transfer(Box<transfer::Event>),
     Route(Box<reverse::Route>),
     Open(ConnectionId, ExchangeId, Exchange, usize),
-    Continue(ConnectionId, ExchangeId, Continuation),
+    Continue(ConnectionId, ExchangeId, Continuation, usize),
     Disconnect(ConnectionId),
     Engine(Output),
+    Ask(Box<crate::secrets::Ask>),
+    Answer(Box<crate::secrets::Answer>),
     Completed(ConnectionId, RequestId, Box<Result<Step>>),
     Stop,
 }
@@ -82,16 +85,6 @@ impl Application {
 
     pub fn connect(&mut self, tenant: TenantId) -> io::Result<ConnectionId> {
         self.connect_from(tenant, Peer::Client, None)
-    }
-
-    /// Trusted cluster transport only. Supply the peer leaf from the
-    /// authenticated TLS session, never certificate bytes from a request.
-    pub fn connect_node(
-        &mut self,
-        tenant: TenantId,
-        peer_certificate_pem: Vec<u8>,
-    ) -> io::Result<ConnectionId> {
-        self.connect_from(tenant, Peer::Renewal(peer_certificate_pem.into()), None)
     }
 
     /// In-memory adapter for an already authenticated member, including
@@ -130,7 +123,7 @@ impl Application {
         id: ExchangeId,
         message: Continuation,
     ) -> io::Result<()> {
-        self.enqueue(Event::Continue(connection, id, message))
+        self.enqueue(Event::Continue(connection, id, message, 0))
     }
 
     pub fn disconnect(&self, connection: ConnectionId) -> io::Result<()> {
@@ -142,6 +135,7 @@ struct ApplicationThread {
     index: usize,
     next_connection: u64,
     wires: HashMap<ConnectionId, wire::Wire>,
+    guests: BTreeSet<(Instant, ConnectionId)>,
     failed: Vec<ConnectionId>,
     transfers: transfer::Transfers,
     directory: Arc<std::sync::Mutex<reverse::Directory>>,
@@ -258,6 +252,7 @@ impl ApplicationThread {
                 self.exchanges.services.insert(id, Service::Working);
                 return Ok(());
             }
+            Ok(Step::Call(request, _)) if !self.binds(connection, &request) => Err(Error::Busy),
             Ok(Step::Call(request, task)) => {
                 let id = self.exchanges.renew(connection, id);
                 if let Some(task) = task {
@@ -326,6 +321,7 @@ impl ApplicationThread {
                 self.cancel_transfer(old);
                 self.step(connection, old, Err(Error::Denied))?;
             }
+            self.unbound(connection);
             return self.step(connection, *id, Ok(Step::Reply(Reply::LoggedOut)));
         }
         // A cancelled observation may still have an engine resolution in flight.
@@ -333,6 +329,11 @@ impl ApplicationThread {
             && !self.exchanges.pending.contains_key(id)
         {
             return Ok(());
+        }
+        if let Message::Reply { id, result } = &message
+            && self.exchanges.logins.get(&connection) == Some(id)
+        {
+            self.bound(connection, matches!(result, Ok(Reply::Authenticated(_))));
         }
         let message = match message {
             Message::Reply {
@@ -415,9 +416,6 @@ impl ApplicationThread {
             .insert(connection, (tenant, engine, source));
         match peer {
             Peer::Client => {}
-            Peer::Renewal(leaf) => {
-                self.exchanges.peers.insert(connection, leaf);
-            }
             Peer::Member(node) => {
                 self.register_member(connection, node)?;
                 return Ok(connection);
@@ -441,15 +439,18 @@ impl ApplicationThread {
         let (connection, tenant, engine, message) = match event {
             Event::Connect(tenant, engine, peer, source, tx) => {
                 let c = self.register(tenant, engine, peer, source)?;
+                if self.exchanges.members.contains_key(&c) {
+                    self.activate_member(c)?;
+                }
                 if tx.send(c).is_err() {
                     self.failed.push(c);
                 }
                 return Ok(());
             }
-            Event::Attach(tenant, engine, peer, source, tx) => {
+            Event::Attach(tenant, engine, peer, source, slot, tx) => {
                 let member = matches!(peer, Peer::Member(_));
                 let c = self.register(tenant, engine, peer, source)?;
-                self.attach(c, member, tx);
+                self.attach(c, member, slot, tx);
                 return Ok(());
             }
             Event::Bytes(c, bytes, _guard) => {
@@ -496,7 +497,17 @@ impl ApplicationThread {
                             Ok((id, request, charge))
                         });
                     match opened {
+                        Ok((id, request, _)) if !self.binds(connection, &request) => {
+                            return self.step(connection, id, Err(Error::Busy));
+                        }
                         Ok((id, request, charge)) => {
+                            if self
+                                .wires
+                                .get_mut(&connection)
+                                .is_some_and(|w| w.activate(&request))
+                            {
+                                self.activate_member(connection)?;
+                            }
                             let message = Incoming::Request { id, request };
                             return self.send(connection, tenant, engine, message, Some(charge));
                         }
@@ -513,11 +524,8 @@ impl ApplicationThread {
                     }
                 }
             }
-            Event::Continue(connection, exchange, message) => {
-                if !matches!(
-                    message,
-                    Continuation::Stop | Continuation::Acquire(_) | Continuation::InstallSlot(_)
-                ) {
+            Event::Continue(connection, exchange, message, bytes) => {
+                if !matches!(message, Continuation::Stop | Continuation::Acquire(_)) {
                     self.resume(connection, exchange, message)?;
                     return Ok(());
                 }
@@ -528,17 +536,21 @@ impl ApplicationThread {
                     self.step(connection, id, Err(Error::Unavailable))?;
                     return Ok(());
                 }
+                let stop = matches!(message, Continuation::Stop);
                 let Some((id, request)) = self.exchanges.advance(connection, exchange, message)
                 else {
                     return Ok(());
                 };
-                let (tenant, engine, _) = self.connections[&connection];
-                (
-                    connection,
-                    tenant,
-                    engine,
-                    Incoming::Request { id, request },
-                )
+                let (tenant, engine, source) = self.connections[&connection];
+                let message = Incoming::Request { id, request };
+                if !stop {
+                    let reserved = self.admission.reserve(tenant, Class::Member, bytes, source);
+                    let Some(charge) = reserved else {
+                        return self.step(connection, id, Err(Error::Busy));
+                    };
+                    return self.send(connection, tenant, engine, message, Some(charge));
+                }
+                (connection, tenant, engine, message)
             }
             Event::Drained(connection, bytes) => {
                 let Some(&(tenant, engine, _)) = self.connections.get(&connection) else {
@@ -568,6 +580,14 @@ impl ApplicationThread {
                 message,
             }) => {
                 self.receive(connection, message)?;
+                return Ok(());
+            }
+            Event::Ask(ask) => {
+                self.ask(*ask);
+                return Ok(());
+            }
+            Event::Answer(answer) => {
+                self.answer(*answer);
                 return Ok(());
             }
             Event::Completed(connection, id, result) => {
@@ -610,13 +630,17 @@ impl ApplicationThread {
         }
         let class = if self.exchanges.members.contains_key(&connection) {
             Class::Member
-        } else if self.wires.get(&connection).is_some_and(|w| w.session()) {
+        } else if self
+            .wires
+            .get(&connection)
+            .is_some_and(|w| w.authenticated_limit())
+        {
             Class::Session
         } else {
             Class::Guest
         };
         self.admission
-            .reserve(tenant, class, bytes)
+            .reserve(tenant, class, bytes, source)
             .ok_or(Error::Busy)
     }
 }
@@ -774,6 +798,7 @@ impl Runtime {
                 index: id,
                 next_connection: 0,
                 wires: HashMap::new(),
+                guests: BTreeSet::new(),
                 failed: Vec::new(),
                 transfers: Default::default(),
                 directory: directory.clone(),
@@ -817,34 +842,36 @@ impl Runtime {
         Ok(&self.engines[route.ok_or(Error::Unavailable)?.engine].0)
     }
 
-    /// The reply follows durable publication of the new membership or policy.
+    /// The reply follows durable publication of the decision.
     pub async fn apply_control(
         &self,
         tenant: TenantId,
-        decision: datamodel::entities::core::ControlRecord,
-        admit: Vec<datamodel::entities::core::Node>,
+        submission: datamodel::protocols::ControlSubmission,
     ) -> Result<()> {
         let (reply, completion) = oneshot::channel();
         self.owner(&tenant)?.post(EngineMessage::Control {
             tenant,
-            decision: Box::new(decision),
-            admit,
+            submission: Box::new(submission),
             reply,
         })?;
         completion.await.map_err(|_| Error::Unavailable)?
     }
 
-    /// Withdraw external routing first. Busy means a turn is still queued or
-    /// in flight. The decision must cover the final head after it drains.
+    /// Withdraw external routing and run Inventory::check_promotion on the
+    /// incoming standby first. Busy means a turn is still queued or
+    /// in flight. The decision hands leadership over at the final head after
+    /// it drains.
     pub async fn retire(
         &self,
         tenant: TenantId,
-        decision: datamodel::entities::core::ControlRecord,
+        control_seq: u32,
+        write: datamodel::entities::core::ControlWrite,
     ) -> Result<engine::Engine> {
         let (reply, completion) = oneshot::channel();
         self.owner(&tenant)?.post(EngineMessage::Retire {
             tenant,
-            decision: Box::new(decision),
+            control_seq,
+            write: Box::new(write),
             reply,
         })?;
         completion.await.map_err(|_| Error::Unavailable)?

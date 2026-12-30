@@ -2,6 +2,8 @@ import "entities/reported"
 import "entities/core"
 import "protocols"
 
+/// Earlier design retained for the independent custody review. The live
+/// format for both suites is protocols.ReleaseRequest in client/secrets.dm.
 /// Proposed signed TDH2a payloads for client reveal and node runtime inputs. A reveal and
 /// its private calls are transient. They create no event or audit entity.
 /// GenerateSecret has no successor. A client can generate a value locally.
@@ -34,7 +36,7 @@ type SecretRevealRequest@C1 {
 }
 
 /// A private call within the same exchange. The primary may try multiple
-/// pairs. The keeper opens the outer seal only. The receiving custodian
+/// pairs. The secret guard opens the outer seal only. The receiving custodian
 /// checks this wrap and its proof against verified state before applying a share.
 type ContributionRequest {
     request@1: SecretRevealRequest

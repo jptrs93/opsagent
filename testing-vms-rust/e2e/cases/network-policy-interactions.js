@@ -31,7 +31,7 @@ import {
   streamTickCount,
 } from '../helpers/netprobe.js';
 import {ingressCertificateBundle, requestHTTPSIngress} from '../helpers/httpsClient.js';
-import {NETPOL_SPACE, PEER, PROBE, PROBE_B, SERVER, SERVER_PORT} from './network-policy.js';
+import {INGRESS_HOST, NETPOL_SPACE, PEER, PROBE, PROBE_B, SERVER, SERVER_PORT} from './network-policy.js';
 import {REMOTE_PEER_HOST_PORT, REMOTE_PEER_NAME} from './network-policy-cross-node.js';
 
 // How the boundary interacts with the rest of the system: traffic that is not
@@ -40,7 +40,6 @@ import {REMOTE_PEER_HOST_PORT, REMOTE_PEER_NAME} from './network-policy-cross-no
 // meaning of a revoke.
 
 const SOURCE_SPACE = 'e2e-netpol-src';
-const INGRESS_HOST = 'netpol.ingress.opendeploy.test';
 const INGRESS_CERT_SECRET = 'e2e.tls.ingress.netpol';
 const SECONDARY_HOST = process.env.OPD_SECONDARY_HOST || 'opendeploy-rust-secondary';
 const WORKER = 'worker-2';
@@ -58,11 +57,12 @@ export const networkPolicyInteractionCases = [
   {
     id: 'network-policy-ingress-into-isolated-space',
     title: 'verify terminated ingress reaches an isolated-space backend',
-    description: 'The netproxy belongs to no space and dials the backend across a space boundary: an HTTPS route into the dedicated space works with no override rule, which is the only end-to-end exercise of the system-space default.',
+    description: 'An HTTPS route and certificate in the destination space serve traffic through the netproxy without any workload policy.',
     requires: ['network-policy-server-created', 'https-ingress-certificates-created'],
     async run(ctx) {
       await createSecret(ctx.page, {
         name: INGRESS_CERT_SECRET,
+        space: NETPOL_SPACE,
         value: Buffer.from(ingressCertificateBundle('netpol'), 'base64').toString('utf8'),
       });
       await setDeploymentHttpsRoutes(ctx.page, {
@@ -200,7 +200,7 @@ export const networkPolicyInteractionCases = [
   {
     id: 'network-policy-kernel-check-state',
     title: 'record workload ids for the kernel checks',
-    description: 'Writes the policy workloads\' deployment ids for the post-flow kernel checks, which address workloads by id and cannot authenticate to the API, and leaves the cluster with no override rules so the default deny is what those checks measure.',
+    description: 'Writes the policy workloads\' deployment ids for the post-flow kernel checks, which address workloads by id and cannot authenticate to the API, and leaves the cluster with no cross-space rules so the default deny is what those checks measure.',
     requires: ['network-policy-revoked'],
     async run(ctx) {
       await expectNetworkPolicyCount(ctx.page, 0);

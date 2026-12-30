@@ -16,7 +16,7 @@ const status = {
         {nodeId: 1, logs: kind([0, 0], [0, 0], [0, 0]), deploymentMetrics: kind([3, 300], [3, 300], [0, 0], 7_000), nodeMetrics: kind([1, 10], [1, 10], [0, 0], 8_000)},
     ],
 };
-const machines = [{id: 1, name: "primary"}, {id: 3, identifier: "worker-3", evicted: true}];
+const machines = [{id: 1, name: "primary"}, {id: 3, name: "", evicted: true}];
 
 test("a kind's recorded files are the archived ones plus the ones only its node holds", () => {
     const s = kindSummary(status.nodes[0].logs);
@@ -29,13 +29,13 @@ test("a kind's recorded files are the archived ones plus the ones only its node 
 
 test("rows are in node order, named from the node list, with totals across kinds", () => {
     const rows = archiveRows(status, machines);
-    assert.deepEqual(rows.map((r) => [r.id, r.name, r.evicted]), [[1, "primary", false], [3, "worker-3", true]]);
+    assert.deepEqual(rows.map((r) => [r.id, r.name, r.evicted]), [[1, "primary", false], [3, "Node 3", true]]);
     assert.deepEqual(rows[1].pending, {chunks: 2, bytes: 1050});
     assert.deepEqual(rows[1].archived, {chunks: 12, bytes: 9200});
     assert.equal(rows[1].lastArchivedAt, 9_000);
     assert.equal(rows[0].lastArchivedAt, 8_000);
     assert.deepEqual(rows[0].kinds.map((k) => k.label), ["Logs", "Deployment metrics", "Node metrics"]);
-    assert.equal(archiveRows({nodes: [{nodeId: 9}]}, machines)[0].name, "node 9");
+    assert.equal(archiveRows({nodes: [{nodeId: 9}]}, machines)[0].name, "Node 9");
     assert.deepEqual(archiveRows(null), []);
 });
 

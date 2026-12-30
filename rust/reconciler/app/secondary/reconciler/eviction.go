@@ -12,23 +12,34 @@ import (
 	"github.com/jptrs93/opsagent/rust/reconciler/app/netproxy"
 	"github.com/jptrs93/opsagent/rust/reconciler/lib/acmenode"
 	"github.com/jptrs93/opsagent/rust/reconciler/lib/engine/ctrd"
-	"github.com/jptrs93/opsagent/rust/reconciler/lib/wgkey"
+	"github.com/jptrs93/opsagent/rust/reconciler/lib/engine/prepare/runtimeinputs"
+	"github.com/jptrs93/opsagent/rust/reconciler/lib/engine/runner"
 )
 
 const evictionTeardownTimeout = 60 * time.Second
 
+// Rebase stops placements before a new reconciler can adopt them by
+// reused ID. Keep the node's credentials, account keys and volumes.
+func (r *Reconciler) Rebase(ctx context.Context) error {
+	if r.instances.finalizeAll() > 0 {
+		waitForContainersStopped(ctx, evictionTeardownTimeout)
+	}
+	if err := runner.DiscardPlacements(ctx, ctrd.Default); err != nil {
+		return err
+	}
+	_, err := runtimeinputs.RetainAssets(nil)
+	return err
+}
+
 // evict stops every workload of an evicted node, removes its containers and
-// wipes what the reconciler holds on the machine: the WireGuard and ACME
-// account keys and the files of opendeploy-net.
+// wipes what the reconciler holds on the machine: the ACME account key and
+// the files of opendeploy-net.
 func (r *Reconciler) evict(ctx context.Context) {
 	ctx = logu.AddTag(ctx, "Eviction")
 	slog.InfoContext(ctx, fmt.Sprintf("finalized held instances count=%d", r.instances.finalizeAll()))
 	waitForContainersStopped(ctx, evictionTeardownTimeout)
 	removeAllContainers(ctx)
-	files := []string{
-		filepath.Join(r.cfg.DataDir, wgkey.FileName),
-		filepath.Join(r.cfg.DataDir, acmenode.AccountKeyFileName),
-	}
+	files := []string{filepath.Join(r.cfg.DataDir, acmenode.AccountKeyFileName)}
 	if r.cfg.NetproxyStatePath != "" {
 		files = append(files, r.cfg.NetproxyStatePath, filepath.Join(filepath.Dir(r.cfg.NetproxyStatePath), netproxy.CertBundleFileName))
 	}

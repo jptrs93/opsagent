@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"os"
@@ -98,9 +99,23 @@ type profiles struct {
 	kick    chan struct{}
 }
 
+// The values are those of ProfileSshFailure in the specification, and the
+// first five those of ProfileSudoFailure.
+type profileCause uint8
+
+const (
+	profileUnknown profileCause = iota + 1
+	profileNoMainConfig
+	profileNoInclude
+	profileWriteFailed
+	profileCheckFailed
+	profileOverridden
+	profileReloadFailed
+)
+
 type sectionFailure struct {
-	reason string
-	at     time.Time
+	cause profileCause
+	at    time.Time
 }
 
 func newProfiles(files sshFiles, host sshHost, sudoFiles sudoFiles, sudoHost sudoHost, changed func()) *profiles {
@@ -127,10 +142,10 @@ func (p *profiles) release(ctx context.Context) {
 	p.mu.Lock()
 	p.received, p.settled, p.wanted = false, false, apigen.Maybe[apigen.DesiredProfile]{}
 	p.mu.Unlock()
-	if err := p.applySSH(ctx, apigen.Maybe[apigen.SshServer]{}); err != nil {
+	if _, err := p.applySSH(ctx, apigen.Maybe[apigen.SshServer]{}); err != nil {
 		slog.WarnContext(ctx, "removing the SSH section of the node profile failed", "err", err)
 	}
-	if err := p.applySudo(ctx, apigen.Maybe[apigen.Sudo]{}); err != nil {
+	if _, err := p.applySudo(ctx, apigen.Maybe[apigen.Sudo]{}); err != nil {
 		slog.WarnContext(ctx, "removing the sudo section of the node profile failed", "err", err)
 	}
 }
@@ -138,13 +153,13 @@ func (p *profiles) release(ctx context.Context) {
 // outcome is how the profile of the node stands against the wanted one: the
 // profile the last attempt was of, and the failure of each section. ok is
 // false while the wanted profile has no outcome.
-func (p *profiles) outcome() (of apigen.Maybe[apigen.AppliedProfile], sshFailure, sudoFailure string, ok bool) {
+func (p *profiles) outcome() (of apigen.Maybe[apigen.AppliedProfile], sshFailure, sudoFailure profileCause, ok bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if !p.received || !p.settled || !sameTarget(p.of, targetOf(p.wanted)) {
-		return of, "", "", false
+		return of, 0, 0, false
 	}
-	return p.of, p.ssh.reason, p.sudo.reason, true
+	return p.of, p.ssh.cause, p.sudo.cause, true
 }
 
 // run applies the wanted profile when it is taken, and checks every interval
@@ -183,24 +198,24 @@ func (p *profiles) reconcile(ctx context.Context) {
 		ssh, sudo = wanted.Value.Profile.Ssh, wanted.Value.Profile.Sudo
 		next.Value.MissingAccounts = p.missingAccounts(ssh, sudo)
 	}
-	sshOutcome := attempt(ctx, "SSH", next, ssh.Present, p.holds(ssh), lastSSH, func() error { return p.applySSH(ctx, ssh) })
-	sudoOutcome := attempt(ctx, "sudo", next, sudo.Present, p.holdsSudo(sudo), lastSudo, func() error { return p.applySudo(ctx, sudo) })
+	sshOutcome := attempt(ctx, "SSH", next, ssh.Present, p.holds(ssh), lastSSH, func() (profileCause, error) { return p.applySSH(ctx, ssh) })
+	sudoOutcome := attempt(ctx, "sudo", next, sudo.Present, p.holdsSudo(sudo), lastSudo, func() (profileCause, error) { return p.applySudo(ctx, sudo) })
 	p.record(next, sshOutcome, sudoOutcome)
 }
 
 // attempt applies a section the machine does not hold, unless the same
 // profile failed less than profileRetry ago, and returns how the section
 // stands.
-func attempt(ctx context.Context, section string, of apigen.Maybe[apigen.AppliedProfile], present, holds bool, last sectionFailure, apply func() error) sectionFailure {
+func attempt(ctx context.Context, section string, of apigen.Maybe[apigen.AppliedProfile], present, holds bool, last sectionFailure, apply func() (profileCause, error)) sectionFailure {
 	if holds {
 		return sectionFailure{}
 	}
-	if last.reason != "" && time.Since(last.at) < profileRetry {
+	if last.cause != 0 && time.Since(last.at) < profileRetry {
 		return last
 	}
-	if err := apply(); err != nil {
+	if cause, err := apply(); err != nil {
 		slog.ErrorContext(ctx, fmt.Sprintf("applying the %s section of the node profile failed; the machine keeps the configuration it had", section), "err", err)
-		return sectionFailure{reason: err.Error(), at: time.Now()}
+		return sectionFailure{cause: cause, at: time.Now()}
 	}
 	if present {
 		slog.InfoContext(ctx, fmt.Sprintf("applied the %s section of node profile %d version %d", section, of.Value.ProfileID, of.Value.Version))
@@ -210,7 +225,7 @@ func attempt(ctx context.Context, section string, of apigen.Maybe[apigen.Applied
 
 func (p *profiles) record(of apigen.Maybe[apigen.AppliedProfile], ssh, sudo sectionFailure) {
 	p.mu.Lock()
-	same := p.settled && p.ssh.reason == ssh.reason && p.sudo.reason == sudo.reason && sameTarget(p.of, of) && slices.Equal(p.of.Value.MissingAccounts, of.Value.MissingAccounts)
+	same := p.settled && p.ssh.cause == ssh.cause && p.sudo.cause == sudo.cause && sameTarget(p.of, of) && slices.Equal(p.of.Value.MissingAccounts, of.Value.MissingAccounts)
 	p.settled, p.of, p.ssh, p.sudo = true, of, ssh, sudo
 	p.mu.Unlock()
 	if !same && p.changed != nil {
@@ -235,12 +250,12 @@ func sameTarget(a, b apigen.Maybe[apigen.AppliedProfile]) bool {
 }
 
 // missingAccounts is the accounts the profile lists that the machine does
-// not have, sorted.
+// not have, sorted, and the first MaxMissingAccounts of them.
 func (p *profiles) missingAccounts(ssh apigen.Maybe[apigen.SshServer], sudo apigen.Maybe[apigen.Sudo]) []string {
 	var missing []string
 	note := func(users []string) {
 		for _, user := range users {
-			if !p.host.HasAccount(user) {
+			if apigen.IsAccountName(user) && !p.host.HasAccount(user) {
 				missing = append(missing, user)
 			}
 		}
@@ -250,7 +265,7 @@ func (p *profiles) missingAccounts(ssh apigen.Maybe[apigen.SshServer], sudo apig
 	}
 	note(sudo.Value.PasswordlessUsers)
 	slices.Sort(missing)
-	return slices.Compact(missing)
+	return apigen.First(slices.Compact(missing), apigen.MaxMissingAccounts)
 }
 
 // sshState is what the SSH section holds on the machine: the drop-in, nil
@@ -342,15 +357,20 @@ func (p *profiles) putSSH(s sshState) error {
 // section is absent. sshd checks the files before it reads them, and a
 // failure puts the files back as they were, so the running sshd never sees
 // a configuration that failed.
-func (p *profiles) applySSH(ctx context.Context, ssh apigen.Maybe[apigen.SshServer]) error {
+func (p *profiles) applySSH(ctx context.Context, ssh apigen.Maybe[apigen.SshServer]) (profileCause, error) {
 	if ssh.Present {
-		if err := requireInclude(p.files); err != nil {
-			return err
+		if cause, err := requireInclude(p.files); err != nil {
+			return cause, err
+		}
+		for _, group := range ssh.Value.Access {
+			if err := requireAccountNames(group.Users); err != nil {
+				return profileUnknown, err
+			}
 		}
 	}
 	before, want := p.heldSSH(), p.wantedSSH(ssh)
 	if !ssh.Present && before.equal(want) {
-		return nil
+		return 0, nil
 	}
 	restore := func() {
 		if err := p.putSSH(before); err != nil {
@@ -359,21 +379,21 @@ func (p *profiles) applySSH(ctx context.Context, ssh apigen.Maybe[apigen.SshServ
 	}
 	if err := p.putSSH(want); err != nil {
 		restore()
-		return err
+		return profileWriteFailed, err
 	}
 	if err := p.host.Check(ctx); err != nil {
 		restore()
-		return fmt.Errorf("sshd refuses the configuration: %w", err)
+		return profileCheckFailed, fmt.Errorf("sshd refuses the configuration: %w", err)
 	}
 	if ssh.Present {
 		effective, err := p.host.Effective(ctx)
 		if err != nil {
 			restore()
-			return fmt.Errorf("reading the effective configuration of sshd: %w", err)
+			return profileCheckFailed, fmt.Errorf("reading the effective configuration of sshd: %w", err)
 		}
 		if err := takesEffect(effective, ssh.Value, p.files.KeysDir); err != nil {
 			restore()
-			return err
+			return profileOverridden, err
 		}
 	}
 	if err := p.host.Reload(ctx); err != nil {
@@ -381,17 +401,26 @@ func (p *profiles) applySSH(ctx context.Context, ssh apigen.Maybe[apigen.SshServ
 		if again := p.host.Reload(ctx); again != nil {
 			slog.ErrorContext(ctx, "reloading sshd with the configuration it had failed", "err", again)
 		}
-		return fmt.Errorf("reloading sshd: %w", err)
+		return profileReloadFailed, fmt.Errorf("reloading sshd: %w", err)
+	}
+	return 0, nil
+}
+
+func requireAccountNames(users []string) error {
+	for _, user := range users {
+		if !apigen.IsAccountName(user) {
+			return fmt.Errorf("%q is not an account name", user)
+		}
 	}
 	return nil
 }
 
 // requireInclude refuses a main configuration that does not read the
 // directory of the drop-in.
-func requireInclude(files sshFiles) error {
+func requireInclude(files sshFiles) (profileCause, error) {
 	raw, err := os.ReadFile(files.MainConfig)
 	if err != nil {
-		return fmt.Errorf("reading the configuration of sshd: %w", err)
+		return mainConfigCause(err), fmt.Errorf("reading the configuration of sshd: %w", err)
 	}
 	dir := filepath.Dir(files.DropIn)
 	for _, line := range strings.Split(string(raw), "\n") {
@@ -404,11 +433,18 @@ func requireInclude(files sshFiles) error {
 				pattern = filepath.Join(filepath.Dir(files.MainConfig), pattern)
 			}
 			if ok, _ := filepath.Match(pattern, files.DropIn); ok || filepath.Dir(pattern) == dir {
-				return nil
+				return 0, nil
 			}
 		}
 	}
-	return fmt.Errorf("%s has no Include of %s", files.MainConfig, dir)
+	return profileNoInclude, fmt.Errorf("%s has no Include of %s", files.MainConfig, dir)
+}
+
+func mainConfigCause(err error) profileCause {
+	if errors.Is(err, fs.ErrNotExist) {
+		return profileNoMainConfig
+	}
+	return profileUnknown
 }
 
 // authorizedKeysFile is the AuthorizedKeysFile the section states: the file
@@ -510,47 +546,53 @@ func (p *profiles) holdsSudo(sudo apigen.Maybe[apigen.Sudo]) bool {
 
 // applySudo writes the section, or removes the file the node wrote when the
 // section is absent. visudo checks the file before sudo reads it.
-func (p *profiles) applySudo(ctx context.Context, sudo apigen.Maybe[apigen.Sudo]) error {
+func (p *profiles) applySudo(ctx context.Context, sudo apigen.Maybe[apigen.Sudo]) (profileCause, error) {
 	if !sudo.Present {
 		if err := os.Remove(p.sudoFiles.DropIn); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
+			return profileWriteFailed, err
 		}
-		return nil
+		return 0, nil
 	}
-	if err := requireIncludeDir(p.sudoFiles); err != nil {
-		return err
+	if cause, err := requireIncludeDir(p.sudoFiles); err != nil {
+		return cause, err
+	}
+	if err := requireAccountNames(sudo.Value.PasswordlessUsers); err != nil {
+		return profileUnknown, err
 	}
 	// sudo reads no file of the directory whose name holds a dot, so the
 	// candidate is not a rule until it is renamed.
 	candidate := p.sudoFiles.DropIn + ".tmp"
 	if err := os.WriteFile(candidate, p.wantedSudo(sudo), 0o440); err != nil {
-		return err
+		return profileWriteFailed, err
 	}
 	if err := os.Chmod(candidate, 0o440); err != nil {
-		return err
+		return profileWriteFailed, err
 	}
 	if err := p.sudoHost.CheckFile(ctx, candidate); err != nil {
 		os.Remove(candidate)
-		return fmt.Errorf("visudo refuses the file: %w", err)
+		return profileCheckFailed, fmt.Errorf("visudo refuses the file: %w", err)
 	}
-	return os.Rename(candidate, p.sudoFiles.DropIn)
+	if err := os.Rename(candidate, p.sudoFiles.DropIn); err != nil {
+		return profileWriteFailed, err
+	}
+	return 0, nil
 }
 
 // requireIncludeDir refuses a main configuration of sudo that does not read
 // the directory of the drop-in.
-func requireIncludeDir(files sudoFiles) error {
+func requireIncludeDir(files sudoFiles) (profileCause, error) {
 	raw, err := os.ReadFile(files.Main)
 	if err != nil {
-		return fmt.Errorf("reading the configuration of sudo: %w", err)
+		return mainConfigCause(err), fmt.Errorf("reading the configuration of sudo: %w", err)
 	}
 	dir := filepath.Dir(files.DropIn)
 	for _, line := range strings.Split(string(raw), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) == 2 && (fields[0] == "@includedir" || fields[0] == "#includedir") && filepath.Clean(fields[1]) == dir {
-			return nil
+			return 0, nil
 		}
 	}
-	return fmt.Errorf("%s has no includedir of %s", files.Main, dir)
+	return profileNoInclude, fmt.Errorf("%s has no includedir of %s", files.Main, dir)
 }
 
 func yesNo(v bool) string {

@@ -1,17 +1,26 @@
 use datamodel::{
     Record,
+    authority::{MAX_AGENT_LIFETIME, MAX_USER_SESSION_LIFETIME},
     block::{AuthorKind, EventHeaderSession, MutationKind},
     entities::core::{
-        AssetContent, AssetContentState, Attached, FileName, NonEmptyString, SpaceNumber,
-        Unclaimed, UploadSessionKind,
+        AgentSessionInvite, AgentSessionInviteKey, AgentSessionInviteStatus, AgentSigningKey,
+        AgentSigningKeyStatus, AssetContent, AssetContentState, AssetPlacement, Attached,
+        CustodialSealed, FileName, GuardSeal, Label, LogicalAgentSessionInvite,
+        LogicalAssetPlacement, LogicalPlainValue, LogicalPlainValuePlacement, LogicalSecret,
+        LogicalSecretPlacement, NonEmptyBytes, NonEmptyString, PlainValuePlacement, PositiveU32,
+        SecretPlacement, SpaceNumber, Unclaimed, UploadSessionKind, UserInviteKey, UserKey,
+        UserKeyMaterial, UserKeyStatus, UserStatus, WebAuthnKey,
     },
+    entities::reported::{
+        AgentSession, AgentSessionStatus, AgentToken, LogicalAgentSession, LogicalUserSession,
+        UserSession, UserSessionStatus,
+    },
+    operation_id::{client, system},
 };
 
-use crate::bodies::{
-    self, AgentSession, AgentSessionInvite, Asset, AuthzGrant, Passkey, PlainValue, Put, Secret,
-    User, UserInvite, UserSession,
-};
+use crate::bodies::{self, Asset, AuthzGrant, PlainValue, Put, Secret, User, UserInvite};
 use crate::names;
+use crate::rng::Rng;
 use crate::sim::{DAY, Event, HOUR, MINUTE, Seed, Sim};
 use crate::types::{EntityType, Write};
 use crate::world::{AgentRun, Person, Reference};
@@ -85,42 +94,37 @@ impl Sim<'_> {
         })
     }
 
-    pub(crate) fn new_person_state(&mut self, admin: bool, invite: u64) -> usize {
+    pub(crate) fn new_person_state(&mut self, admin: bool, invite: u64) -> (usize, UserKey) {
         let config = self.config;
         let id = self.world.id(EntityType::User);
         let rng = &mut self.rngs.bodies;
         let (username, display_name) = names::person(rng);
         let size = rng.size(3000.0, 1.0, 200, 60_000);
         let preferences = names::preferences(rng, size);
-        let passkeys = if rng.chance(0.5) {
-            vec![Passkey {
-                credential_id: rng.bytes(32),
-                public_key: rng.bytes(77),
-                sign_count: 0,
-                name: "laptop".into(),
-                created_at: self.now,
-            }]
-        } else {
-            Vec::new()
-        };
         let user = User {
             id,
             username: format!("{username}{id}"),
             display_name,
             status: if invite == 0 {
-                bodies::USER_APPROVED
+                UserStatus::Active
             } else {
-                bodies::USER_UNAPPROVED
+                UserStatus::UnapprovedLocked
             },
-            password_hash: format!(
-                "$argon2id$v=19$m=65536,t=3,p=4${}${}",
-                names::base64url(rng, 22),
-                names::base64url(rng, 43)
-            ),
-            passkeys,
             preferences,
             created_at: self.now,
-            approved_at: (invite == 0).then_some(self.now),
+        };
+        // Each synthetic account has one permanent key, with the same ID.
+        let mut public_key = vec![4];
+        public_key.extend(rng.bytes(64));
+        let key = UserKey {
+            id,
+            user_id: id,
+            material: UserKeyMaterial::WebAuthnKey(WebAuthnKey {
+                credential_id: NonEmptyBytes(rng.bytes(32)),
+                public_key: NonEmptyBytes(public_key),
+            }),
+            status: UserKeyStatus::Active,
+            label: "laptop".into(),
         };
         let rng = &mut self.rngs.people;
         let mut spaces: Vec<u64> = self.world.spaces.keys().copied().collect();
@@ -138,14 +142,13 @@ impl Sim<'_> {
         self.world.people.push(Person {
             user,
             admin,
-            approved: invite == 0,
             spaces,
             session: None,
             offset_ms,
             agent_invite: None,
             agent: None,
         });
-        self.world.people.len() - 1
+        (self.world.people.len() - 1, key)
     }
 
     pub(crate) fn ensure_session(&mut self, person: usize) -> u64 {
@@ -156,22 +159,27 @@ impl Sim<'_> {
         }
         let id = self.world.id(EntityType::UserSession);
         let user_id = self.world.people[person].user.id;
-        let expires_at = self.now + (self.config.people.session_days * DAY as f64) as i64;
+        let lifetime = ((self.config.people.session_days * DAY as f64) as i64)
+            .clamp(1, MAX_USER_SESSION_LIFETIME);
         let rng = &mut self.rngs.bodies;
-        let session = UserSession {
+        let session = UserSession::from(LogicalUserSession {
             id,
-            session_id: names::base64url(rng, 22),
+            session_id: NonEmptyString(names::base64url(rng, 22)),
             user_id,
-            expires_at,
-            revoked_at: None,
+            lifetime,
+            status: UserSessionStatus::Active,
             requesting_address: names::public_address(rng),
             user_agent: names::user_agent(rng),
-            token_hash: rng.bytes(32),
-        };
-        let mut write = Write::by(AuthorKind::User, user_id);
-        write.create(&session);
-        self.submit(write);
-        self.world.people[person].session = Some((id, expires_at));
+            token_hash: Some(NonEmptyBytes(rng.bytes(32))),
+            user_key_id: Some(user_id),
+        });
+        self.submit(Self::internal().operation(client::PASSKEY_LOGIN).change(
+            EntityType::UserSession,
+            MutationKind::Create,
+            id,
+            session.encoded(),
+        ));
+        self.world.people[person].session = Some((id, self.now + lifetime));
         id
     }
 
@@ -180,7 +188,6 @@ impl Sim<'_> {
         let id = self.world.id(EntityType::UserInvite);
         let invite = UserInvite {
             id,
-            link_key: names::base64url(&mut self.rngs.bodies, 32),
             created_by: self.world.people[0].user.id,
             created_at: self.now,
             expires_at: self.now + 7 * DAY,
@@ -189,18 +196,38 @@ impl Sim<'_> {
         };
         write.create(&invite);
         self.submit(write);
+        let key = UserInviteKey {
+            id: self.world.id(EntityType::UserInviteKey),
+            invite_id: id,
+            issuer_signing_key_id: invite.created_by,
+            public_key: self.rngs.bodies.bytes(32).try_into().unwrap(),
+        };
+        let copy = self.as_user(0).operation(client::REGISTER_LINK_KEY).change(
+            EntityType::UserInviteKey,
+            MutationKind::Create,
+            key.id,
+            key.encoded(),
+        );
+        self.submit(copy);
         self.world.user_invites.insert(id, invite);
         let delay = Self::seconds(&mut self.rngs.people, 2.0 * 3600.0);
         self.at(delay, Event::Join { invite: id, admin });
     }
 
     pub(crate) fn join(&mut self, invite: u64, admin: bool) {
-        let person = self.new_person_state(admin, invite);
+        let (person, key) = self.new_person_state(admin, invite);
         let user = &self.world.people[person].user;
         let mut write = Write::by(AuthorKind::UserInvite, invite)
             .operation(datamodel::operation_id::client::ACCEPT_INVITE);
         write.create(user);
         let user_id = user.id;
+        self.submit(write.change(
+            EntityType::UserKey,
+            MutationKind::Create,
+            user_id,
+            key.encoded(),
+        ));
+        let mut write = Self::internal().operation(system::CONSUME_USER_INVITE);
         let invite = self.world.user_invites.get_mut(&invite).expect("an invite");
         invite.status = bodies::INVITE_USED;
         invite.user_id = Some(user_id);
@@ -214,11 +241,8 @@ impl Sim<'_> {
         let mut write = self
             .as_user(0)
             .operation(datamodel::operation_id::client::USER_APPROVAL);
-        let now = self.now;
         let candidate = &mut self.world.people[person];
-        candidate.user.status = bodies::USER_APPROVED;
-        candidate.user.approved_at = Some(now);
-        candidate.approved = true;
+        candidate.user.status = UserStatus::Active;
         write.update(&candidate.user);
         let grant = AuthzGrant {
             id: 0,
@@ -318,7 +342,9 @@ impl Sim<'_> {
             .people
             .iter()
             .enumerate()
-            .filter(|(_, person)| person.approved && person.spaces.contains(&space))
+            .filter(|(_, person)| {
+                person.user.status == UserStatus::Active && person.spaces.contains(&space)
+            })
             .map(|(at, _)| at)
             .collect();
         let person = *self.rngs.people.pick(&members);
@@ -339,78 +365,169 @@ impl Sim<'_> {
         let invite_id = match self.world.people[person].agent_invite {
             Some(id) => id,
             None => {
-                let mut write = self.as_user(person);
                 let id = self.world.id(EntityType::AgentSessionInvite);
-                let invite = AgentSessionInvite {
+                let invite = AgentSessionInvite::from(LogicalAgentSessionInvite {
                     id,
                     user_id,
-                    link_key: names::base64url(&mut self.rngs.bodies, 32),
-                    name: "coding agent".into(),
-                    created_at: self.now,
+                    label: Some(Label("coding agent".into())),
+                    max_uses: Some(PositiveU32(1000)),
+                    uses: 0,
                     expires_at: self.now + 365 * DAY,
-                    status: bodies::INVITE_OPEN,
-                };
-                write.create(&invite);
+                    status: AgentSessionInviteStatus::Active,
+                });
+                let write = self.as_user(person).change(
+                    EntityType::AgentSessionInvite,
+                    MutationKind::Create,
+                    id,
+                    invite.encoded(),
+                );
                 self.submit(write);
+                let key = AgentSessionInviteKey {
+                    id: self.world.id(EntityType::AgentSessionInviteKey),
+                    invite_id: id,
+                    issuer_signing_key_id: user_id,
+                    public_key: self.rngs.bodies.bytes(32).try_into().unwrap(),
+                };
+                let copy = self
+                    .as_user(person)
+                    .operation(client::REGISTER_LINK_KEY)
+                    .change(
+                        EntityType::AgentSessionInviteKey,
+                        MutationKind::Create,
+                        key.id,
+                        key.encoded(),
+                    );
+                self.submit(copy);
                 self.world.people[person].agent_invite = Some(id);
                 id
             }
         };
         let id = self.world.id(EntityType::AgentSession);
         let rng = &mut self.rngs.bodies;
-        let body = AgentSession {
+        let body = AgentSession::from(LogicalAgentSession {
             id,
             user_id,
-            invite_id,
-            name: format!("{}-agent", names::word(rng)),
-            status: bodies::AGENT_REQUESTED,
-            created_at: self.now,
-            last_used_at: self.now,
-            expires_at: self.now + DAY,
+            invite: Some(invite_id),
+            session_id: NonEmptyString(names::base64url(rng, 22)),
+            status: AgentSessionStatus::Pending,
             requesting_address: names::public_address(rng),
-            client: "claude-code/2.1".into(),
-        };
-        let mut write = Write::by(AuthorKind::AgentSessionInvite, invite_id)
-            .operation(datamodel::operation_id::client::REQUEST_AGENT_SESSION);
-        write.create(&body);
-        self.submit(write);
+            approval_code: Some(NonEmptyString(names::base64url(rng, 8))),
+            token: Some(AgentToken {
+                hash: Some(NonEmptyBytes(rng.bytes(32))),
+                prefix: NonEmptyString(names::base64url(rng, 8)),
+                lifetime: MAX_AGENT_LIFETIME,
+            }),
+            requested_signing_key: Some(rng.bytes(32).try_into().unwrap()),
+            signing_key_id: None,
+        });
+        self.submit(
+            Write::by(AuthorKind::AgentSessionInvite, invite_id)
+                .operation(client::REQUEST_AGENT_SESSION)
+                .change(
+                    EntityType::AgentSession,
+                    MutationKind::Create,
+                    id,
+                    body.encoded(),
+                ),
+        );
         let rng = &mut self.rngs.people;
         let steps = 1 + rng.poisson((self.config.people.agent_steps_mean - 1.0).max(0.0));
         let delay = Self::seconds(rng, 60.0);
         self.world.people[person].agent = Some(AgentRun {
             body,
+            deadline: self.now + 10 * MINUTE,
             steps_left: steps,
         });
         self.at(delay, Event::AgentApprove(person));
     }
 
     pub(crate) fn agent_approve(&mut self, person: usize) {
-        let mut write = self.as_user(person);
-        let run = self.world.people[person].agent.as_mut().expect("a run");
-        run.body.status = bodies::AGENT_ACTIVE;
-        write.update(&run.body);
-        self.submit(write);
+        let mut run = self.world.people[person].agent.take().expect("a run");
+        if self.now >= run.deadline {
+            return;
+        }
+        let session = run.body.unredacted.id;
+        let mut key = AgentSigningKey {
+            id: self.world.id(EntityType::AgentSigningKey),
+            user_id: run.body.unredacted.user_id,
+            user_key_id: None,
+            public_key: run.body.unredacted.requested_signing_key.unwrap(),
+            status: AgentSigningKeyStatus::AwaitingCollection,
+            lifetime: MAX_AGENT_LIFETIME,
+        };
+        let approval = self
+            .as_user(person)
+            .operation(client::APPROVE_AGENT_KEY)
+            .change(
+                EntityType::AgentSigningKey,
+                MutationKind::Create,
+                key.id,
+                key.encoded(),
+            );
+        self.submit(approval);
+        run.body.unredacted.status = AgentSessionStatus::Approved;
+        run.body.unredacted.signing_key_id = Some(key.id);
+        self.submit(
+            Self::internal()
+                .operation(system::APPROVE_AGENT_SESSION)
+                .change(
+                    EntityType::AgentSession,
+                    MutationKind::Update,
+                    session,
+                    run.body.encoded(),
+                ),
+        );
+        key.status = AgentSigningKeyStatus::Active;
+        self.submit(
+            Write::by(AuthorKind::Agent, key.user_id)
+                .operation(client::COLLECT_AGENT_SESSION)
+                .change(
+                    EntityType::AgentSigningKey,
+                    MutationKind::Update,
+                    key.id,
+                    key.encoded(),
+                ),
+        );
+        run.body.unredacted.status = AgentSessionStatus::Active;
+        self.submit(
+            Self::internal()
+                .operation(system::ACTIVATE_AGENT_SESSION)
+                .change(
+                    EntityType::AgentSession,
+                    MutationKind::Update,
+                    session,
+                    run.body.encoded(),
+                ),
+        );
+        run.deadline = self.now + key.lifetime;
+        self.world.people[person].agent = Some(run);
         self.next_agent_step(person);
     }
 
     fn next_agent_step(&mut self, person: usize) {
         let mean = self.config.people.agent_step_minutes_mean * MINUTE as f64;
         let delay = self.rngs.people.exponential(mean) as i64 + 1;
-        self.at(delay, Event::AgentStep(person));
+        let run = self.world.people[person].agent.as_ref().unwrap();
+        self.at(delay.min(run.deadline - self.now), Event::AgentStep(person));
     }
 
     pub(crate) fn agent_step(&mut self, person: usize) {
         let run = self.world.people[person].agent.as_mut().expect("a run");
+        if self.now >= run.deadline {
+            self.world.people[person].agent = None;
+            return;
+        }
         if run.steps_left == 0 {
             let delay = self.rngs.people.exponential(20.0 * MINUTE as f64) as i64 + 1;
-            self.at(delay, Event::AgentEnd(person));
+            let remaining = run.deadline - self.now;
+            self.at(delay.min(remaining), Event::AgentEnd(person));
             return;
         }
         run.steps_left -= 1;
-        let session = run.body.id;
+        let session = run.body.unredacted.id;
         let weights = self.weights(self.world.people[person].admin, true);
         let action = ACTIONS[self.rngs.people.weighted(&weights)];
-        let write = Write::by(AuthorKind::User, self.world.people[person].user.id)
+        let write = Write::by(AuthorKind::Agent, self.world.people[person].user.id)
             .session(EventHeaderSession::AgentSessionId(session))
             .operation(datamodel::operation_id::client::ENTITY_WRITES);
         self.perform(person, action, write);
@@ -419,11 +536,19 @@ impl Sim<'_> {
 
     pub(crate) fn agent_end(&mut self, person: usize) {
         let mut run = self.world.people[person].agent.take().expect("a run");
-        run.body.status = bodies::AGENT_ENDED;
-        run.body.last_used_at = self.now;
-        let mut write = Self::internal();
-        write.update(&run.body);
-        self.submit(write);
+        if self.now < run.deadline {
+            run.body.unredacted.status = AgentSessionStatus::Revoked;
+            self.submit(
+                Write::by(AuthorKind::Agent, run.body.unredacted.user_id)
+                    .operation(client::REVOKE_AGENT_SESSION)
+                    .change(
+                        EntityType::AgentSession,
+                        MutationKind::Update,
+                        run.body.unredacted.id,
+                        run.body.encoded(),
+                    ),
+            );
+        }
     }
 
     pub(crate) fn new_person(&mut self) {
@@ -507,24 +632,39 @@ impl Sim<'_> {
         self.submit(write);
     }
 
-    pub(crate) fn create_secret(&mut self, space: u64, mut write: Write) {
+    pub(crate) fn create_secret(&mut self, space: u64, write: Write) {
         let id = self.world.id(EntityType::Secret);
-        let author = write.author;
         let rng = &mut self.rngs.bodies;
-        let size = rng.size(300.0, 1.0, 24, 5000);
-        let secret = Secret {
+        let space_id = Some(SpaceNumber(space));
+        let placement = SecretPlacement::from(LogicalSecretPlacement {
+            secret_id: id,
+            space_id,
+            key: FileName(format!("{}_{id}", names::env_key(rng).to_lowercase())),
+            directory_id: None,
+        });
+        let secret = Secret::from(LogicalSecret {
             id,
-            name: format!("{}_{id}", names::env_key(rng).to_lowercase()),
-            space_id: space,
-            value_version: 1,
-            ciphertext: rng.bytes(size),
-            nonce: rng.bytes(12),
-            keyslot_id: 1,
-            updated_at: self.now,
-            updated_by: author,
-        };
-        write.create(&secret);
-        self.submit(write);
+            space_id,
+            purpose: None,
+            ingress_hostname: None,
+            sealed: Some(sample_seal(rng)),
+        });
+        self.submit(
+            write
+                .operation(client::SECRET_VALUE)
+                .change(
+                    EntityType::Secret,
+                    MutationKind::Create,
+                    id,
+                    secret.encoded(),
+                )
+                .change(
+                    EntityType::SecretPlacement,
+                    MutationKind::Create,
+                    id,
+                    placement.encoded(),
+                ),
+        );
         self.world.secrets.insert(id, secret);
         self.world
             .spaces
@@ -534,25 +674,21 @@ impl Sim<'_> {
             .push(id);
     }
 
-    fn edit_secret(&mut self, person: usize, mut write: Write) {
+    fn edit_secret(&mut self, person: usize, write: Write) {
         let secrets = self.in_spaces(person, |space| &space.secrets);
         if secrets.is_empty() {
             return;
         }
-        let author = write.author;
         let rng = &mut self.rngs.bodies;
-        let secret = self
-            .world
-            .secrets
-            .get_mut(rng.pick(&secrets))
-            .expect("a secret");
-        let size = rng.size(300.0, 1.0, 24, 5000);
-        secret.value_version += 1;
-        secret.ciphertext = rng.bytes(size);
-        secret.nonce = rng.bytes(12);
-        secret.updated_at = self.now;
-        secret.updated_by = author;
-        write.update(secret);
+        let id = *rng.pick(&secrets);
+        let secret = self.world.secrets.get_mut(&id).expect("a secret");
+        secret.redacted.sealed = Some(sample_seal(rng));
+        let write = write.operation(client::SECRET_VALUE).change(
+            EntityType::Secret,
+            MutationKind::Update,
+            id,
+            secret.encoded(),
+        );
         self.submit(write);
     }
 
@@ -562,7 +698,11 @@ impl Sim<'_> {
             return;
         }
         let id = *self.rngs.bodies.pick(&secrets);
-        let space = self.world.secrets[&id].space_id;
+        let space = self.world.secrets[&id]
+            .unredacted
+            .space_id
+            .expect("a space secret")
+            .0;
         if self
             .world
             .references(space)
@@ -570,6 +710,7 @@ impl Sim<'_> {
         {
             return;
         }
+        write.remove(EntityType::SecretPlacement, id);
         write.remove(EntityType::Secret, id);
         self.submit(write);
         self.world.secrets.remove(&id);
@@ -577,18 +718,36 @@ impl Sim<'_> {
         list.retain(|held| *held != id);
     }
 
-    pub(crate) fn create_plain_value(&mut self, space: u64, mut write: Write) {
+    pub(crate) fn create_plain_value(&mut self, space: u64, write: Write) {
         let id = self.world.id(EntityType::PlainValue);
         let rng = &mut self.rngs.bodies;
-        let value = PlainValue {
+        let space_id = SpaceNumber(space);
+        let placement = PlainValuePlacement::from(LogicalPlainValuePlacement {
+            plain_value_id: id,
+            space_id,
+            key: FileName(format!("{}_{id}", names::env_key(rng).to_lowercase())),
+            directory_id: None,
+        });
+        let value = PlainValue::from(LogicalPlainValue {
             id,
-            name: format!("{}_{id}", names::env_key(rng).to_lowercase()),
-            space_id: space,
+            space_id,
             value: names::env_literal(rng),
-            updated_at: self.now,
-        };
-        write.create(&value);
-        self.submit(write);
+        });
+        self.submit(
+            write
+                .change(
+                    EntityType::PlainValue,
+                    MutationKind::Create,
+                    id,
+                    value.encoded(),
+                )
+                .change(
+                    EntityType::PlainValuePlacement,
+                    MutationKind::Create,
+                    id,
+                    placement.encoded(),
+                ),
+        );
         self.world.values.insert(id, value);
         self.world
             .spaces
@@ -598,24 +757,25 @@ impl Sim<'_> {
             .push(id);
     }
 
-    fn edit_plain_value(&mut self, person: usize, mut write: Write) {
+    fn edit_plain_value(&mut self, person: usize, write: Write) {
         let values = self.in_spaces(person, |space| &space.values);
         if values.is_empty() {
             return;
         }
         let rng = &mut self.rngs.bodies;
-        let value = self
-            .world
-            .values
-            .get_mut(rng.pick(&values))
-            .expect("a value");
-        value.value = names::env_literal(rng);
-        value.updated_at = self.now;
-        write.update(value);
+        let id = *rng.pick(&values);
+        let value = self.world.values.get_mut(&id).expect("a value");
+        value.redacted.value = names::env_literal(rng);
+        let write = write.change(
+            EntityType::PlainValue,
+            MutationKind::Update,
+            id,
+            value.encoded(),
+        );
         self.submit(write);
     }
 
-    fn store_asset(&mut self, write: Write, kind: MutationKind, asset: &Asset) {
+    fn store_asset(&mut self, write: Write, asset: &Asset, placement: Option<AssetPlacement>) {
         let (session_kind, session_id) = match write.session {
             Some(EventHeaderSession::UserSessionId(id)) => (UploadSessionKind::User, id),
             Some(EventHeaderSession::AgentSessionId(id)) => (UploadSessionKind::Agent, id),
@@ -623,7 +783,7 @@ impl Sim<'_> {
             None => unreachable!(),
         };
         let rng = &mut self.rngs.bodies;
-        let id = asset.unredacted.content_id;
+        let id = asset.content_id;
         let mut content = AssetContent::from(datamodel::entities::core::LogicalAssetContent {
             id,
             storage_key: NonEmptyString(names::hex(rng, 64)),
@@ -642,12 +802,28 @@ impl Sim<'_> {
                 .change(EntityType::AssetContent, kind, id, bytes)
         };
         self.submit(primary(13, MutationKind::Create, content.encoded()));
-        self.submit(write.change(
-            EntityType::Asset,
-            kind,
-            asset.unredacted.id,
-            asset.encoded(),
-        ));
+        let write = match placement {
+            Some(placement) => write
+                .change(
+                    EntityType::Asset,
+                    MutationKind::Create,
+                    asset.id,
+                    asset.encoded(),
+                )
+                .change(
+                    EntityType::AssetPlacement,
+                    MutationKind::Create,
+                    asset.id,
+                    placement.encoded(),
+                ),
+            None => write.change(
+                EntityType::Asset,
+                MutationKind::Update,
+                asset.id,
+                asset.encoded(),
+            ),
+        };
+        self.submit(write);
         content.unredacted.state = AssetContentState::Attached(Attached {});
         self.submit(primary(14, MutationKind::Update, content.encoded()));
     }
@@ -655,8 +831,8 @@ impl Sim<'_> {
     pub(crate) fn create_asset(&mut self, space: u64, write: Write) {
         let id = self.world.id(EntityType::Asset);
         let rng = &mut self.rngs.bodies;
-        let asset = Asset::from(datamodel::entities::core::LogicalAsset {
-            id,
+        let placement = AssetPlacement::from(LogicalAssetPlacement {
+            asset_id: id,
             key: FileName(format!(
                 "{}.{}",
                 names::word(rng),
@@ -664,9 +840,13 @@ impl Sim<'_> {
             )),
             directory_id: None,
             space_id: SpaceNumber(space),
-            content_id: self.world.id(EntityType::AssetContent),
         });
-        self.store_asset(write, MutationKind::Create, &asset);
+        let asset = Asset {
+            id,
+            space_id: SpaceNumber(space),
+            content_id: self.world.id(EntityType::AssetContent),
+        };
+        self.store_asset(write, &asset, Some(placement));
         self.world.assets.insert(id, asset);
         self.world
             .spaces
@@ -690,8 +870,8 @@ impl Sim<'_> {
         }
         let id = *rng.pick(assets);
         let mut asset = self.world.assets[&id].clone();
-        asset.unredacted.content_id = self.world.id(EntityType::AssetContent);
-        self.store_asset(write, MutationKind::Update, &asset);
+        asset.content_id = self.world.id(EntityType::AssetContent);
+        self.store_asset(write, &asset, None);
         self.world.assets.insert(id, asset);
     }
 
@@ -701,14 +881,29 @@ impl Sim<'_> {
             return;
         }
         let id = *self.rngs.bodies.pick(&assets);
-        let space = self.world.assets[&id].unredacted.space_id.0;
+        let space = self.world.assets[&id].space_id.0;
         if self.world.references(space).contains(&Reference::Asset(id)) {
             return;
         }
+        write.remove(EntityType::AssetPlacement, id);
         write.remove(EntityType::Asset, id);
         self.submit(write);
         self.world.assets.remove(&id);
         let list = &mut self.world.spaces.get_mut(&space).expect("a space").assets;
         list.retain(|held| *held != id);
+    }
+}
+
+fn sample_seal(rng: &mut Rng) -> CustodialSealed {
+    let size = rng.size(300.0, 1.0, 24, 5000);
+    CustodialSealed {
+        key_id: 1,
+        encrypted_value: NonEmptyBytes(rng.bytes(size)),
+        wrap_hash: rng.bytes(32).try_into().unwrap(),
+        sealed_dek_wrap: GuardSeal {
+            guard_key_version: PositiveU32(1),
+            ciphertext: NonEmptyBytes(rng.bytes(48)),
+            nonce: NonEmptyBytes(rng.bytes(12)),
+        },
     }
 }

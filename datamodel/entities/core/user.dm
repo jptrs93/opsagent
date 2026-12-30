@@ -2,16 +2,14 @@
 /// Only Active users can sign in, use sessions or manage their account.
 /// UnapprovedLocked and RecoveringLocked users have no access until a cluster
 /// admin approves them. Recovery preserves grants and ends existing sessions.
-/// A rejected user releases its name and email. No user is deleted.
+/// Every user has a UserProfile keyed by the same ID. Rejecting a user
+/// releases the profile's name and email. Both records remain in history.
 /// See docs/engineering/auth.md.
 /// A passkey of the user is a UserKey record. This record holds the
 /// WebAuthn user handle, which every passkey of the user is registered under.
 type User@R9 {
     id@1: u64 [key]
-    name@2: ?NonEmptyString [redact]
     web_authn_id@3: bytes [redact]
-    email@4: ?NonEmptyString [redact]
-    password_hash@5: ?NonEmptyString [redact]
     status@6: enum UserStatus {
         Active@1
         UnapprovedLocked@2
@@ -42,20 +40,9 @@ type User@R9 {
             forbid true
         }
     }
-    laws entity {
-        user_name@8 where name is present && status != Rejected {
-            unique (name)
-        }
-        user_email@9 where email is present && status != Rejected {
-            unique (email)
-        }
-    }
     laws access {
-        rename@1 on update {
-            prose "Only the user (themselves and not their agent) renames a User, and not while the user is Rejected. Every other change of a User is made by the UserApproval operation or an account operation, which state their own access."
-        }
         view@2 {
-            prose "A User views itself. Viewing another User requires user.view. Viewing another User that is not Active requires a cluster admin as well."
+            prose "A User views itself. Viewing another User requires user.view. Viewing another User that is not Active requires a cluster admin as well. Only the owner in person and cluster administrators in person see the WebAuthn handle in the viewer. A validated recovery link separately grants access to the target User, including the handle."
         }
     }
 }

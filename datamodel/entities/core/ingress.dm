@@ -6,7 +6,7 @@
 type Ingress@R43 {
     id@1: u64 [key]
     hostname@2: Hostname
-    /// The placement node is the only eligible listener. With no
+    /// Only placement nodes may listen. With no
     /// selectors NetProxy listens on all its addresses. A selector with
     /// no address prefixes also matches all addresses. Otherwise take
     /// the union of matching reported host addresses. With no match the
@@ -92,7 +92,7 @@ type Ingress@R43 {
     }
     laws global {
         local_listener@4 {
-            prose "A listener may omit its node selector or name the placement node of the target deployment."
+            prose "For dedicated placement a listener may omit its node selector or name the placement node. Dynamic placement omits the selector and uses the serving assignments. Recheck listener conflicts on promotion."
         }
         certificate_in_reach@5 {
             prose "The exact version of a pinned certificate secret exists in the target space or the default space."

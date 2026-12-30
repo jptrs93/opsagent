@@ -49,8 +49,7 @@ pub struct IngressDiagnostic {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SecretsStatus {
     pub unlocked: bool,
-    pub root_key_configured: bool,
-    pub root_key_rotation_due: bool,
+    pub guard_version: Option<core::PositiveU32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -64,6 +63,7 @@ pub struct NodeAccess {
     pub run_deployment_spaces: Vec<core::SpaceNumber>,
     pub leader: bool,
     pub standby: bool,
+    pub principal_id: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -103,45 +103,7 @@ pub struct CoreStateLeaf {
     pub value: CoreStateLeafValue,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum CoreStateLeafValue {
-    SystemConfigWrapper(projections::Wrapper<core::SystemConfig>),
-    NodeWrapper(projections::Wrapper<core::Node>),
-    NetworkPolicyWrapper(projections::Wrapper<core::NetworkPolicy>),
-    SpaceDomainPolicyWrapper(projections::Wrapper<core::SpaceDomainPolicy>),
-    NodeAccessPolicyWrapper(projections::Wrapper<core::NodeAccessPolicy>),
-    AuthzGrantTemplateWrapper(projections::Wrapper<core::AuthzGrantTemplate>),
-    AuthzGrantWrapper(projections::Wrapper<core::AuthzGrant>),
-    NixStoreGenerationWrapper(projections::Wrapper<core::NixStoreGeneration>),
-    AcmeIssuanceAttemptWrapper(projections::Wrapper<core::AcmeIssuanceAttempt>),
-    SpaceWrapper(projections::Wrapper<core::Space>),
-    OptionalDeploymentWrapper(projections::Wrapper<Option<core::Deployment>>),
-    InstanceWrapper(projections::Wrapper<core::Instance>),
-    SecretWrapper(projections::Wrapper<core::Secret>),
-    PlainValueWrapper(projections::Wrapper<core::PlainValue>),
-    VaultDirectoryWrapper(projections::Wrapper<core::VaultDirectory>),
-    AssetViewWrapper(projections::Wrapper<projections::AssetView>),
-    AssetDirectoryWrapper(projections::Wrapper<core::AssetDirectory>),
-    UserWrapper(projections::Wrapper<core::User>),
-    AgentSessionWrapper(projections::Wrapper<reported::AgentSession>),
-    UserSessionWrapper(projections::Wrapper<reported::UserSession>),
-    U64(u64),
-    String(String),
-    UserInviteWrapper(projections::Wrapper<core::UserInvite>),
-    UserRecoveryWrapper(projections::Wrapper<core::UserRecovery>),
-    ListDescriptor(ListDescriptor),
-    CoreEntityCounts(projections::CoreEntityCounts),
-    DeploymentCounts(projections::DeploymentCounts),
-    InstanceCounts(projections::InstanceCounts),
-    NodeCounts(projections::NodeCounts),
-    ValueCounts(projections::ValueCounts),
-    ReconcilingEntityCounts(projections::ReconcilingEntityCounts),
-    NodeInviteWrapper(projections::Wrapper<core::NodeInvite>),
-    NodeProfileWrapper(projections::Wrapper<core::NodeProfile>),
-    ServiceAccountWrapper(projections::Wrapper<core::ServiceAccount>),
-    AgentSessionInviteWrapper(projections::Wrapper<core::AgentSessionInvite>),
-    IngressWrapper(projections::Wrapper<core::Ingress>),
-}
+pub use super::choices::CoreStateLeafValue;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ReportedStateLeaf {

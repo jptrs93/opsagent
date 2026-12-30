@@ -67,8 +67,8 @@ export function networkPoliciesPage() {
     const toolbar = () => div(
         {class: "page-toolbar cluster-toolbar gap-3 classic:py-2"},
         p({class: "min-w-0 flex-1 text-xs text-gray-500"},
-            "Traffic within a space, to the global space, and to DNS is always allowed. ",
-            "A policy allows more traffic between spaces; writing one needs update access on the space of its destination."),
+            "A destination space can accept traffic from other spaces. ",
+            "The source deployment must also declare the destination in its networking settings."),
         button({
             type: "button",
             class: "toolbar-button flex-none",
@@ -158,7 +158,16 @@ export function networkPoliciesPage() {
 
     const editorOverlay = ({policy, fields, error, saving}) => {
         const draft = () => Object.fromEntries(Object.entries(fields).map(([key, state]) => [key, state.val]));
-        const problems = () => draftProblems(draft());
+        const resolve = peer => resolvePolicyPeer(peer, spacesS.val, deploymentsS.val).spaceId;
+        const problems = () => {
+            const errors = draftProblems(draft());
+            const body = draftPolicy(draft());
+            const owner = resolve(body.destination);
+            if (!owner) errors.push("Choose a destination in an existing space.");
+            else if (policy && owner !== policy.spaceId) errors.push("An existing policy stays in its destination space.");
+            else if (owner === resolve(body.source)) errors.push("Choose a source in another space.");
+            return errors;
+        };
         const close = () => { if (!saving.val) editor.val = null; };
 
         const save = async () => {
@@ -167,6 +176,7 @@ export function networkPoliciesPage() {
             error.val = null;
             try {
                 const body = draftPolicy(draft());
+                body.spaceId = resolve(body.destination);
                 if (policy) await write(update(NETWORK_POLICY, policy.id, () => ({...body, id: Number(policy.id)}), {blockSeq: Number(policy.blockSeq || 0)}));
                 else await write(create(NETWORK_POLICY, {...body, id: 0}));
                 editor.val = null;

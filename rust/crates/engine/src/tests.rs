@@ -3,32 +3,63 @@ use crate::series::*;
 use datamodel::entities::core::*;
 use matstate::{Changes, Database, PageSize};
 
-pub(super) fn content(space: Option<SpaceNumber>) -> SecretSealed {
-    SecretSealed::CustodialSealed(CustodialSealed {
-        key_id: space.map_or(1, |s| s.0 + 1),
+// The fixtures found first: key 1 is ingress, key 2 the leader scope and
+// key s + 2 belongs to space s.
+pub(super) fn ingress_content() -> CustodialSealed {
+    CustodialSealed {
+        key_id: 1,
+        ..content(None)
+    }
+}
+
+pub(super) fn content(space: Option<SpaceNumber>) -> CustodialSealed {
+    CustodialSealed {
+        key_id: space.map_or(2, |s| s.0 + 2),
         encrypted_value: NonEmptyBytes(vec![3; 64]),
         wrap_hash: [4; 32],
-        sealed_dek_wrap: KeeperSeal {
-            keeper_key_version: PositiveU32(1),
+        sealed_dek_wrap: GuardSeal {
+            guard_key_version: PositiveU32(1),
             nonce: NonEmptyBytes(vec![2]),
             ciphertext: NonEmptyBytes(vec![8]),
         },
-    })
+    }
+}
+
+fn view(v: &Entity) -> EntityView {
+    EntityView::trusted(v.series(), v.encoded().into()).unwrap()
 }
 
 fn release(laws: &mut LawIndexes, old: Entity) {
-    laws.stage_mutation(&old, false);
+    laws.stage_mutation(&view(&old), false);
     laws.apply_committed();
 }
 
 impl LawIndexes {
     fn insert(&mut self, v: &Entity) {
-        self.stage_mutation(v, true);
+        self.stage_mutation(&view(v), true);
         self.apply_committed();
     }
 }
 
+pub(super) fn source(spaces: &[u64]) -> Source {
+    Source {
+        id: 1,
+        space_id: None,
+        name: Label("web image".into()),
+        available_to: spaces.iter().copied().map(SpaceNumber).collect(),
+        origin: SourceOrigin::SourceImage(SourceImage {
+            image: NonEmptyString("nginx".into()),
+        }),
+        verification: SourceVerification::PinnedInput(PinnedInput {}),
+        credential: None,
+    }
+}
+
 pub(super) fn deployment(id: u64, space: u64, node: u64) -> Deployment {
+    let source = ContainerSource::RemoteImage(RemoteImage {
+        image: NonEmptyString("nginx".into()),
+        version: Some(NonEmptyString("1".into())),
+    });
     Deployment::from(LogicalDeployment {
         id,
         name: DeploymentName("web".into()),
@@ -42,18 +73,23 @@ pub(super) fn deployment(id: u64, space: u64, node: u64) -> Deployment {
             restart_generation: 0,
         },
         spec: DeploymentSpec::ContainerSpec(ContainerSpec {
+            source_ref: SourceRef {
+                source_id: 1,
+                version: PositiveU32(1),
+            },
+            input_digest: datamodel::signing::input_digest(&source),
+            artifact_sha256: Some([0xAB; 32]),
+            input_signature: None,
             uses_host_mounts: false,
             service_account: None,
             networking: NetworkingConfig {
+                connects_to: vec![],
                 mode: NetworkingMode::Virtual,
                 port_forwarding: vec![],
             },
             upgrade_strategy: ContainerSpecUpgradeStrategy::Recreate(Recreate {}),
             container: Container {
-                source: ContainerSource::RemoteImage(RemoteImage {
-                    image: NonEmptyString("nginx".into()),
-                    version: Some(NonEmptyString("1".into())),
-                }),
+                source,
                 runtime: ContainerRuntime {
                     user: None,
                     env_vars: Default::default(),
@@ -78,10 +114,11 @@ fn a_deployment_claims_a_space_wide_name_and_a_cluster_wide_volume() {
     let mut laws = LawIndexes::default();
     let web = deployment(10, 2, 1);
     laws.insert(&web.clone().into());
-    assert!(!laws.deployments.name_taken(&web));
-    assert!(laws.deployments.name_taken(&deployment(11, 2, 1)));
-    assert!(laws.deployments.name_taken(&deployment(11, 2, 2)));
-    assert!(!laws.deployments.name_taken(&deployment(11, 3, 1)));
+    let taken = |d: &Deployment| laws.deployments.name_taken(&datamodel::views::of(d));
+    assert!(!taken(&web));
+    assert!(taken(&deployment(11, 2, 1)));
+    assert!(taken(&deployment(11, 2, 2)));
+    assert!(!taken(&deployment(11, 3, 1)));
     assert_eq!(laws.deployments.volumes[&10], 10);
     assert_eq!(
         laws.referring_to(NODE, 1).collect::<Vec<_>>(),
@@ -111,6 +148,21 @@ pub(super) fn https(target: u64, path: &str) -> Ingress {
             }],
         }),
     }
+}
+
+pub(super) fn certificate_ingress(id: u64, secret_id: u64) -> Ingress {
+    let mut i = https(2, "/");
+    i.id = id;
+    let IngressConfig::HttpsConfig(h) = &mut i.config else {
+        unreachable!()
+    };
+    h.cert_source = Some(HttpsConfigCertSource::SecretCertSource(SecretCertSource {
+        secret: SecretRef {
+            secret_id,
+            version: PositiveU32(1),
+        },
+    }));
+    i
 }
 
 #[test]
@@ -175,14 +227,19 @@ fn rejection_releases_the_user_name_and_email_but_keeps_the_credential_claim() {
     let mut laws = LawIndexes::default();
     let mut user = User::from(LogicalUser {
         id: 7,
-        name: Some(NonEmptyString("Lee".into())),
-        email: Some(NonEmptyString("lee@example.org".into())),
         status: UserStatus::UnapprovedLocked,
         invite: Some(8),
-        password_hash: None,
         web_authn_id: vec![1],
     });
     laws.insert(&user.clone().into());
+    laws.insert(
+        &UserProfile::from(LogicalUserProfile {
+            user_id: 7,
+            name: Some(NonEmptyString("Lee".into())),
+            email: Some(NonEmptyString("lee@example.org".into())),
+        })
+        .into(),
+    );
     laws.insert(
         &UserKey {
             id: 1,
@@ -191,7 +248,7 @@ fn rejection_releases_the_user_name_and_email_but_keeps_the_credential_claim() {
                 credential_id: NonEmptyBytes(vec![2]),
                 public_key: NonEmptyBytes(vec![3]),
             }),
-            revoked_at: None,
+            status: UserKeyStatus::Active,
             label: "key".into(),
         }
         .into(),
@@ -199,7 +256,7 @@ fn rejection_releases_the_user_name_and_email_but_keeps_the_credential_claim() {
     assert_eq!(laws.access.users.len(), 1);
     assert_eq!(laws.access.emails.len(), 1);
     assert!(laws.access.approved_users.is_empty());
-    release(&mut laws, user.clone().into());
+    laws.stage_mutation(&view(&user.clone().into()), false);
     user.unredacted.status = UserStatus::Rejected;
     laws.insert(&user.clone().into());
     assert!(laws.access.users.is_empty());
@@ -215,27 +272,25 @@ fn element(series: u32, name: Option<&str>) -> Vec<u8> {
         let space_id = SpaceNumber(2);
         let key = FileName(name.into());
         let entity = match series {
-            PLAIN_VALUE => Entity::from(PlainValue::from(LogicalPlainValue {
-                id: 7,
+            PLAIN_VALUE_PLACEMENT => {
+                Entity::from(PlainValuePlacement::from(LogicalPlainValuePlacement {
+                    plain_value_id: 7,
+                    space_id,
+                    key,
+                    directory_id: None,
+                }))
+            }
+            ASSET_PLACEMENT => Entity::from(AssetPlacement::from(LogicalAssetPlacement {
+                asset_id: 7,
                 space_id,
                 key,
                 directory_id: None,
-                value: String::new(),
             })),
-            ASSET => Entity::from(Asset::from(LogicalAsset {
-                id: 7,
-                space_id,
-                key,
-                directory_id: None,
-                content_id: 1,
-            })),
-            SECRET => Entity::from(Secret::from(LogicalSecret {
-                id: 9,
+            SECRET_PLACEMENT => Entity::from(SecretPlacement::from(LogicalSecretPlacement {
+                secret_id: 9,
                 space_id: Some(space_id),
                 key,
                 directory_id: None,
-                value: None,
-                sealed: Some(content(Some(space_id))),
             })),
             _ => unreachable!(),
         };
@@ -257,7 +312,7 @@ fn committed_claims_survive_history_pruning_and_rebuild_from_the_latest_version(
     let mut db =
         Database::create_with_indexes(&path, page, &series(), TenantIndexes::default()).unwrap();
     let mut w = db.begin_write();
-    for series in [PLAIN_VALUE, ASSET] {
+    for series in [PLAIN_VALUE_PLACEMENT, ASSET_PLACEMENT] {
         w.apply(
             series,
             Changes {
@@ -277,9 +332,9 @@ fn committed_claims_survive_history_pruning_and_rebuild_from_the_latest_version(
     );
     let mut w = db.begin_write();
     w.apply(
-        PLAIN_VALUE,
+        PLAIN_VALUE_PLACEMENT,
         Changes {
-            adds: &[(&key(7, 2), &element(PLAIN_VALUE, None))],
+            adds: &[(&key(7, 2), &element(PLAIN_VALUE_PLACEMENT, None))],
             ..Default::default()
         },
     )
@@ -292,17 +347,17 @@ fn committed_claims_survive_history_pruning_and_rebuild_from_the_latest_version(
 
     let mut w = db.begin_write();
     w.apply(
-        SECRET,
+        SECRET_PLACEMENT,
         Changes {
-            adds: &[(&key(9, 1), &element(SECRET, Some("config")))],
+            adds: &[(&key(9, 1), &element(SECRET_PLACEMENT, Some("config")))],
             ..Default::default()
         },
     )
     .unwrap();
     w.apply(
-        PLAIN_VALUE,
+        PLAIN_VALUE_PLACEMENT,
         Changes {
-            adds: &[(&key(7, 2), &element(PLAIN_VALUE, None))],
+            adds: &[(&key(7, 2), &element(PLAIN_VALUE_PLACEMENT, None))],
             ..Default::default()
         },
     )
@@ -311,7 +366,7 @@ fn committed_claims_survive_history_pruning_and_rebuild_from_the_latest_version(
     assert_eq!(db.indexes.laws.files.vault[&sibling], VaultEntry::Secret(9));
     assert!(
         db.indexes
-            .version(&db.state, PLAIN_VALUE, 7, 1)
+            .version(&db.state, PLAIN_VALUE_PLACEMENT, 7, 1)
             .unwrap()
             .unwrap()
             .value
@@ -319,7 +374,7 @@ fn committed_claims_survive_history_pruning_and_rebuild_from_the_latest_version(
     );
     assert!(
         db.indexes
-            .version(&db.state, PLAIN_VALUE, 7, 2)
+            .version(&db.state, PLAIN_VALUE_PLACEMENT, 7, 2)
             .unwrap()
             .unwrap()
             .value
@@ -333,7 +388,7 @@ fn committed_claims_survive_history_pruning_and_rebuild_from_the_latest_version(
     assert_eq!(db.indexes.laws, expected);
     let mut w = db.begin_write();
     w.apply(
-        PLAIN_VALUE,
+        PLAIN_VALUE_PLACEMENT,
         Changes {
             prunes: &[&key(7, 1), &key(7, 2)],
             ..Default::default()
@@ -341,11 +396,11 @@ fn committed_claims_survive_history_pruning_and_rebuild_from_the_latest_version(
     )
     .unwrap();
     w.apply(
-        SECRET,
+        SECRET_PLACEMENT,
         Changes {
             adds: &[
-                (&key(9, 2), &element(SECRET, Some("new"))),
-                (&key(9, 3), &element(SECRET, Some("last"))),
+                (&key(9, 2), &element(SECRET_PLACEMENT, Some("new"))),
+                (&key(9, 3), &element(SECRET_PLACEMENT, Some("last"))),
             ],
             ..Default::default()
         },
@@ -354,7 +409,7 @@ fn committed_claims_survive_history_pruning_and_rebuild_from_the_latest_version(
     w.commit(vec![]).unwrap();
     let mut w = db.begin_write();
     w.apply(
-        SECRET,
+        SECRET_PLACEMENT,
         Changes {
             prunes: &[&key(9, 1)],
             ..Default::default()
@@ -369,10 +424,10 @@ fn committed_claims_survive_history_pruning_and_rebuild_from_the_latest_version(
     );
     let mut w = db.begin_write();
     w.apply(
-        SECRET,
+        SECRET_PLACEMENT,
         Changes {
             prunes: &[&key(9, 3)],
-            adds: &[(&key(9, 4), &element(SECRET, Some("moved")))],
+            adds: &[(&key(9, 4), &element(SECRET_PLACEMENT, Some("moved")))],
             ..Default::default()
         },
     )
@@ -391,29 +446,28 @@ fn committed_claims_survive_history_pruning_and_rebuild_from_the_latest_version(
 #[test]
 fn grant_changes_can_find_the_users_template_and_spaces_to_recheck() {
     let mut laws = LawIndexes::default();
-    let grant = AuthzGrant {
+    let grant = SpaceGrant {
         id: 4,
+        space_id: SpaceNumber(3),
         name: None,
         disabled: false,
-        builtin: AuthzGrantBuiltin::None,
-        users: AuthzGrantUsers::AuthzExactUsers(AuthzExactUsers { users: vec![7] }),
-        grant: AuthzGrantGrant::AuthzTemplateGrant(AuthzTemplateGrant {
-            template_id: 2,
-            args: vec![AuthzArgumentBinding {
-                argument_id: PositiveU32(1),
-                values: AuthzArgumentBindingValues::AuthzSpaceValues(AuthzSpaceValues {
-                    values: vec![SpaceNumber(3)],
-                }),
-            }],
-        }),
+        subjects: SpaceGrantSubjects::AuthzExactUsers(AuthzExactUsers { users: vec![7] }),
+        terms: SpaceGrantTerms {
+            grant: SpaceGrantTermsGrant::SpaceTemplateBinding(SpaceTemplateBinding {
+                template_id: 2,
+                deployments: None,
+                service_accounts: None,
+                sources: None,
+            }),
+        },
     };
     laws.insert(&grant.clone().into());
-    assert!(laws.access.grants.is_empty());
-    assert!(laws.access.enabled_grants.contains(&4));
-    for (series, id) in [(USER, 7), (GRANT_TEMPLATE, 2), (SPACE, 3)] {
+    assert!(laws.access.space_grants.is_empty());
+    assert!(!laws.access.enabled_grants.contains(&4));
+    for (series, id) in [(USER, 7), (SPACE_GRANT_TEMPLATE, 2), (SPACE, 3)] {
         assert_eq!(
             laws.referring_to(series, id).collect::<Vec<_>>(),
-            [(GRANT, 4)]
+            [(SPACE_GRANT, 4)]
         );
     }
     release(&mut laws, grant.clone().into());
@@ -441,7 +495,7 @@ fn a_failed_issuance_releases_its_hostname_and_keeps_its_node_references() {
     release(&mut laws, attempt.clone().into());
     attempt.state = AcmeIssuanceState::Failed;
     attempt.failure = Some(AcmeIssuanceFailure {
-        reason: "timed out".into(),
+        reason: AcmeFailureReason::DeadlineExceeded,
         retry_after: 60,
     });
     laws.insert(&attempt.clone().into());
@@ -532,9 +586,9 @@ fn matdb_callback_ignores_accepted_and_unaccepted_staging() {
     let accepted = deployment(6, 2, 1);
     let mut pending = deployment(7, 2, 1);
     pending.unredacted.name = DeploymentName("api".into());
-    laws.stage_mutation(&accepted.clone().into(), true);
+    laws.stage_mutation(&view(&accepted.clone().into()), true);
     laws.accept_operation();
-    laws.stage_mutation(&pending.clone().into(), true);
+    laws.stage_mutation(&view(&pending.clone().into()), true);
     assert_eq!(
         laws.deployments
             .names
@@ -552,9 +606,12 @@ fn matdb_callback_ignores_accepted_and_unaccepted_staging() {
     // entry from either part of the staging buffer may survive.
     let mut w = db.begin_write();
     w.apply(
-        PLAIN_VALUE,
+        PLAIN_VALUE_PLACEMENT,
         Changes {
-            adds: &[(&key(7, 1), &element(PLAIN_VALUE, Some("committed")))],
+            adds: &[(
+                &key(7, 1),
+                &element(PLAIN_VALUE_PLACEMENT, Some("committed")),
+            )],
             ..Default::default()
         },
     )
@@ -585,13 +642,13 @@ fn rejected_hostname_claim_preserves_accepted_retargeting() {
     let mut b = https(3, "/b");
     b.id = 1;
     laws.insert(&a.clone().into());
-    laws.stage_mutation(&a.clone().into(), false);
-    laws.stage_mutation(&b.into(), true);
+    laws.stage_mutation(&view(&a.clone().into()), false);
+    laws.stage_mutation(&view(&b.into()), true);
     laws.names.check_unique().unwrap();
     laws.accept_operation();
     let mut duplicate = https(4, "/c");
     duplicate.id = 2;
-    laws.stage_mutation(&duplicate.into(), true);
+    laws.stage_mutation(&view(&duplicate.into()), true);
     assert!(laws.names.check_unique().is_err());
     laws.discard_operation();
     assert_eq!(laws.names.ingress(&a.hostname), Some(1));
@@ -605,19 +662,15 @@ fn rejected_hostname_claim_preserves_accepted_retargeting() {
 #[test]
 fn a_redacted_move_reconstructs_the_author_digest_and_binds_private_deployment_fields() {
     use datamodel::{
-        Record,
-        block::{EventHeader, WriteEvent},
-        operation_id::client,
-        protocols::*,
-        wire::CoreEvent,
+        Record, block::WriteEvent, operation_id::client, protocols::*, wire::CoreEvent,
     };
-    let parts = CustodialWriteParts {
+    let mut parts = CustodialWriteParts {
         custody: CustodyKeyContext {
             cluster: [1; 32],
             suite: CustodySuite::Standard,
             key: CustodialKey {
                 id: 3,
-                space_id: Some(SpaceNumber(2)),
+                scope: datamodel::custody::Scope::Space(SpaceNumber(2)).into(),
                 epoch: PositiveU64(1),
                 state: CustodialKeyState::Established(Established {
                     public_key: [2; 32],
@@ -634,24 +687,21 @@ fn a_redacted_move_reconstructs_the_author_digest_and_binds_private_deployment_f
             response: [4; 32],
         },
     };
-    let changes = |id, image: &str| {
+    let changes = |parts: &CustodialWriteParts, id, image: &str| {
         let clone = Secret::from(LogicalSecret {
             id,
-            key: FileName("token".into()),
-            directory_id: None,
+            purpose: None,
+            ingress_hostname: None,
             space_id: Some(SpaceNumber(2)),
-            value: None,
-            sealed: (id != 0).then(|| {
-                SecretSealed::CustodialSealed(CustodialSealed {
-                    key_id: parts.custody.key.id,
-                    encrypted_value: parts.encrypted_value.clone(),
-                    wrap_hash: sha2::Sha256::digest(parts.wrap.encoded()).into(),
-                    sealed_dek_wrap: KeeperSeal {
-                        keeper_key_version: PositiveU32(1),
-                        nonce: NonEmptyBytes(vec![8; 24]),
-                        ciphertext: NonEmptyBytes(vec![11; 80]),
-                    },
-                })
+            sealed: (id != 0).then(|| CustodialSealed {
+                key_id: parts.custody.key.id,
+                encrypted_value: parts.encrypted_value.clone(),
+                wrap_hash: sha2::Sha256::digest(parts.wrap.encoded()).into(),
+                sealed_dek_wrap: GuardSeal {
+                    guard_key_version: PositiveU32(1),
+                    nonce: NonEmptyBytes(vec![8; 24]),
+                    ciphertext: NonEmptyBytes(vec![11; 80]),
+                },
             }),
         });
         let mut d = deployment(5, 2, 1);
@@ -684,12 +734,26 @@ fn a_redacted_move_reconstructs_the_author_digest_and_binds_private_deployment_f
                 entity: clone.into(),
                 source_id: 6,
             },
+            Mutation::Create(
+                SecretPlacement::from(LogicalSecretPlacement {
+                    secret_id: id,
+                    space_id: Some(SpaceNumber(2)),
+                    key: FileName("token".into()),
+                    directory_id: None,
+                })
+                .into(),
+            ),
             Mutation::Update {
                 entity: d.into(),
                 version: 3,
             },
             Mutation::Update {
                 entity: ingress.into(),
+                version: 2,
+            },
+            Mutation::Delete {
+                entity_type: EntityType::SecretPlacement,
+                id: 6,
                 version: 2,
             },
             Mutation::Delete {
@@ -701,30 +765,37 @@ fn a_redacted_move_reconstructs_the_author_digest_and_binds_private_deployment_f
     };
     use sha2::Digest;
     let author = SessionInfo {
+        cluster: [0; 32],
+        write_trust: datamodel::control::WriteTrust::TrustedLeader,
+        observed_block: 0,
         kind: SessionKind::User,
         principal_id: 1,
         session_id: 1,
         expires_at: 90,
     };
-    let write = author.write(2, changes(0, "example"));
-    let expected = write.custodial_digest(client::SECRET_MOVE, &parts).unwrap();
+    let write = author.write(client::SECRET_MOVE, 2, changes(&parts, 0, "example"));
+    parts.wrap.origin = write.custody_origin().unwrap();
+    let proof = datamodel::authority::WriteProof {
+        key_id: 9,
+        scheme: datamodel::authority::ProofScheme::Ed25519,
+        signature: vec![],
+    };
+    let digest = |e: &CoreEvent| proof.challenge(&author.cluster, e, None).unwrap();
+    let expected = digest(&write.signing_event(Some(&parts)).unwrap());
     let frame = |id, image| {
         CoreEvent::from_full(&WriteEvent {
-            header: EventHeader {
-                author_kind: write.author_kind,
-                author: write.author,
-                session: write.session.clone(),
-                author_time: 2,
-                operation_id: client::SECRET_MOVE,
-            },
-            mutations: changes(id, image).into_iter().map(Into::into).collect(),
+            header: write.header.clone().into(),
+            mutations: changes(&parts, id, image)
+                .into_iter()
+                .map(Into::into)
+                .collect(),
             signature: None,
         })
     };
     let redacted = frame(12, "example");
-    assert_eq!(redacted.custodial_digest(), Some(expected));
-    let accepted = &redacted.mutations[1];
-    let authored = &frame(0, "example").mutations[1];
+    assert_eq!(digest(&redacted), expected);
+    let accepted = &redacted.mutations[2];
+    let authored = &frame(0, "example").mutations[2];
     assert_eq!(accepted.commitments.len(), 1);
     assert_eq!(accepted.commitments, authored.commitments);
     assert_ne!(accepted.unredacted, authored.unredacted);
@@ -742,12 +813,12 @@ fn a_redacted_move_reconstructs_the_author_digest_and_binds_private_deployment_f
     let mut tampered = redacted.clone();
     let mut wrong = public;
     wrong.dependencies.secrets[0].secret_id = 13;
-    tampered.mutations[1].unredacted = Some(wrong.encoded());
-    assert_ne!(tampered.custodial_digest(), Some(expected));
+    tampered.mutations[2].unredacted = Some(wrong.encoded());
+    assert_ne!(digest(&tampered), expected);
     let changed = frame(12, "other");
     assert_eq!(
-        changed.mutations[1].unredacted,
-        redacted.mutations[1].unredacted
+        changed.mutations[2].unredacted,
+        redacted.mutations[2].unredacted
     );
-    assert_ne!(changed.custodial_digest(), Some(expected));
+    assert_ne!(digest(&changed), expected);
 }

@@ -32,6 +32,7 @@ type nftHandles struct {
 	tbl4, tbl6                             *nftables.Table
 	post4, pre4, out4, fwd4, in4, egress4  *nftables.Chain
 	post6, pre6, out6, fwd6, in6, egress6  *nftables.Chain
+	external4, external6                   *nftables.Chain
 	managed4, srcOK4, build4               *nftables.Set
 	managed6, srcOK6, blockedOut, dispatch *nftables.Set
 	build6                                 *nftables.Set
@@ -92,6 +93,8 @@ func newNftHandles() *nftHandles {
 	}
 	h.egress4 = &nftables.Chain{Name: NftChainBuildEgress, Table: h.tbl4}
 	h.egress6 = &nftables.Chain{Name: NftChainBuildEgress, Table: h.tbl6}
+	h.external4 = &nftables.Chain{Name: NftChainExternal, Table: h.tbl4}
+	h.external6 = &nftables.Chain{Name: NftChainExternal, Table: h.tbl6}
 	h.managed4 = &nftables.Set{Table: h.tbl4, Name: NftSetManaged, KeyType: nftables.TypeIFName}
 	h.build4 = &nftables.Set{Table: h.tbl4, Name: NftSetBuild, KeyType: nftables.TypeIFName}
 	h.build6 = &nftables.Set{Table: h.tbl6, Name: NftSetBuild, KeyType: nftables.TypeIFName}
@@ -131,7 +134,7 @@ func buildSkeleton(c *nftables.Conn, h *nftHandles) error {
 	c.AddTable(h.tbl6)
 	c.DelTable(h.tbl6)
 	c.AddTable(h.tbl6)
-	for _, chain := range []*nftables.Chain{h.post4, h.pre4, h.out4, h.egress4, h.fwd4, h.in4, h.post6, h.pre6, h.out6, h.egress6, h.fwd6, h.in6} {
+	for _, chain := range []*nftables.Chain{h.post4, h.pre4, h.out4, h.egress4, h.external4, h.fwd4, h.in4, h.post6, h.pre6, h.out6, h.egress6, h.external6, h.fwd6, h.in6} {
 		c.AddChain(chain)
 	}
 	for _, set := range h.sets() {
@@ -141,16 +144,16 @@ func buildSkeleton(c *nftables.Conn, h *nftHandles) error {
 	}
 	c.AddRule(&nftables.Rule{Table: h.tbl4, Chain: h.post4, Exprs: masqueradeExprs()})
 	for _, rule := range StaticFilterRules4() {
-		c.AddRule(&nftables.Rule{Table: h.tbl4, Chain: h.fwd4, Exprs: filterExprs(rule, false)})
+		c.AddRule(&nftables.Rule{Table: h.tbl4, Chain: h.fwd4, Exprs: FilterExprs(rule, false)})
 	}
 	for _, rule := range StaticFilterRules6() {
-		c.AddRule(&nftables.Rule{Table: h.tbl6, Chain: h.fwd6, Exprs: filterExprs(rule, true)})
+		c.AddRule(&nftables.Rule{Table: h.tbl6, Chain: h.fwd6, Exprs: FilterExprs(rule, true)})
 	}
 	for _, rule := range StaticInputRules4() {
-		c.AddRule(&nftables.Rule{Table: h.tbl4, Chain: h.in4, Exprs: filterExprs(rule, false)})
+		c.AddRule(&nftables.Rule{Table: h.tbl4, Chain: h.in4, Exprs: FilterExprs(rule, false)})
 	}
 	for _, rule := range StaticInputRules6() {
-		c.AddRule(&nftables.Rule{Table: h.tbl6, Chain: h.in6, Exprs: filterExprs(rule, true)})
+		c.AddRule(&nftables.Rule{Table: h.tbl6, Chain: h.in6, Exprs: FilterExprs(rule, true)})
 	}
 	return nil
 }
@@ -161,6 +164,12 @@ func (m *Manager) reconcileNft() error {
 		return fmt.Errorf("opening nftables connection: %w", err)
 	}
 	h := newNftHandles()
+	if !m.nftAdopted {
+		if err := m.adoptKernelNetsLocked(c); err != nil {
+			return m.reconcileFailedLocked(fmt.Errorf("reading the attachments the kernel holds: %w", err))
+		}
+	}
+	m.pruneAdoptedNetsLocked()
 	fresh := !m.nftSkeletonReady
 	if fresh {
 		if err := buildSkeleton(c, h); err != nil {
@@ -201,28 +210,32 @@ func (m *Manager) reconcileNft() error {
 		}
 		c.AddChain(target)
 		for _, rule := range chain.Rules {
-			c.AddRule(&nftables.Rule{Table: h.tbl6, Chain: target, Exprs: filterExprs(rule, true)})
+			c.AddRule(&nftables.Rule{Table: h.tbl6, Chain: target, Exprs: FilterExprs(rule, true)})
 		}
 	}
 
 	egressHash := [2]uint64{filterChainHash("ip", state.BuildEgress4), filterChainHash("ip6", state.BuildEgress6)}
-	for i, family := range []struct {
-		tbl   *nftables.Table
-		chain *nftables.Chain
-		rules []FilterRule
-		is6   bool
+	externalHash := [2]uint64{filterChainHash("ip", state.External4), filterChainHash("ip6", state.External6)}
+	for _, chain := range []struct {
+		chain    *nftables.Chain
+		rules    []FilterRule
+		is6      bool
+		previous uint64
+		hash     uint64
 	}{
-		{h.tbl4, h.egress4, state.BuildEgress4.Rules, false},
-		{h.tbl6, h.egress6, state.BuildEgress6.Rules, true},
+		{h.egress4, state.BuildEgress4.Rules, false, m.nftEgressHash[0], egressHash[0]},
+		{h.egress6, state.BuildEgress6.Rules, true, m.nftEgressHash[1], egressHash[1]},
+		{h.external4, state.External4.Rules, false, m.nftExternalHash[0], externalHash[0]},
+		{h.external6, state.External6.Rules, true, m.nftExternalHash[1], externalHash[1]},
 	} {
-		if !fresh && egressHash[i] == m.nftEgressHash[i] {
+		if !fresh && chain.hash == chain.previous {
 			continue
 		}
 		if !fresh {
-			c.FlushChain(family.chain)
+			c.FlushChain(chain.chain)
 		}
-		for _, rule := range family.rules {
-			c.AddRule(&nftables.Rule{Table: family.tbl, Chain: family.chain, Exprs: filterExprs(rule, family.is6)})
+		for _, rule := range chain.rules {
+			c.AddRule(&nftables.Rule{Table: chain.chain.Table, Chain: chain.chain, Exprs: FilterExprs(rule, chain.is6)})
 		}
 	}
 
@@ -247,6 +260,7 @@ func (m *Manager) reconcileNft() error {
 	m.nftNatHash = natHash
 	m.nftDstChains = desiredChains
 	m.nftEgressHash = egressHash
+	m.nftExternalHash = externalHash
 	return nil
 }
 
@@ -255,6 +269,7 @@ func (m *Manager) reconcileFailedLocked(err error) error {
 	m.nftNatHash = 0
 	m.nftDstChains = nil
 	m.nftEgressHash = [2]uint64{}
+	m.nftExternalHash = [2]uint64{}
 	return err
 }
 
@@ -369,7 +384,7 @@ func (m *Manager) addNatRulesLocked(c *nftables.Conn, h *nftHandles) {
 	}
 }
 
-func filterExprs(rule FilterRule, is6 bool) []expr.Any {
+func FilterExprs(rule FilterRule, is6 bool) []expr.Any {
 	var exprs []expr.Any
 	if rule.CtEstablished {
 		exprs = append(exprs,
@@ -380,16 +395,29 @@ func filterExprs(rule FilterRule, is6 bool) []expr.Any {
 			&expr.Cmp{Op: expr.CmpOpNeq, Register: 1, Data: binaryutil.NativeEndian.PutUint32(0)},
 		)
 	}
+	if rule.CtDNAT {
+		exprs = append(exprs,
+			&expr.Ct{Register: 1, Key: expr.CtKeySTATUS},
+			&expr.Bitwise{SourceRegister: 1, DestRegister: 1, Len: 4,
+				Mask: binaryutil.NativeEndian.PutUint32(CtStatusDNAT),
+				Xor:  binaryutil.NativeEndian.PutUint32(0)},
+			&expr.Cmp{Op: expr.CmpOpNeq, Register: 1, Data: binaryutil.NativeEndian.PutUint32(0)},
+		)
+	}
 	if rule.IifName != "" {
+		op := expr.CmpOpEq
+		if rule.IifNameInvert {
+			op = expr.CmpOpNeq
+		}
 		exprs = append(exprs,
 			&expr.Meta{Key: expr.MetaKeyIIFNAME, Register: 1},
-			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: ifname(rule.IifName)},
+			&expr.Cmp{Op: op, Register: 1, Data: ifname(rule.IifName)},
 		)
 	}
 	if rule.IifSet != "" {
 		exprs = append(exprs,
 			&expr.Meta{Key: expr.MetaKeyIIFNAME, Register: 1},
-			&expr.Lookup{SourceRegister: 1, SetName: rule.IifSet},
+			&expr.Lookup{SourceRegister: 1, SetName: rule.IifSet, Invert: rule.IifSetInvert},
 		)
 	}
 	if rule.OifName != "" {

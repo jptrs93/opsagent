@@ -174,7 +174,6 @@ func (m *RunnerStatus) encodeUnchecked() []byte {
 			}
 		}
 	}
-	b = AppendRepeated(b, m.NetworkDiagnostics, AppendFieldDecorator(AppendStringElem, 7))
 	{
 		if m.ExitCode.Present {
 			v := m.ExitCode.Value
@@ -195,18 +194,7 @@ func (m DeploymentRecord) IsZero() bool {
 }
 
 func (m Secret) IsZero() bool {
-	return m.ID == 0 &&
-		m.Fs.IsZero() &&
-		m.SpaceID == 0 &&
-		m.Sealed.IsZero() &&
-		len(m.Value) == 0 &&
-		len(m.unknownFields) == 0
-}
-
-func (m SecretFs) IsZero() bool {
-	return m.Key == "" &&
-		m.DirectoryID.IsZero() &&
-		len(m.unknownFields) == 0
+	return m.ID == 0 && len(m.Value) == 0
 }
 
 func (m WriteRequest) IsZero() bool {
@@ -260,9 +248,9 @@ func (m *NodeReportedStatus) encodeUnchecked() []byte {
 			}
 		}
 	}
-	for _, item := range m.Failures {
+	if m.Failures != (ReconcileFailures{}) {
 		b = AppendTag(b, 4, BytesType)
-		b = AppendBytes(b, item.encodeUnchecked())
+		b = AppendBytes(b, m.Failures.encodeUnchecked())
 	}
 	{
 		if m.Proxy.Present {
@@ -274,17 +262,30 @@ func (m *NodeReportedStatus) encodeUnchecked() []byte {
 			}
 		}
 	}
-	b = AppendStringField(b, m.RuntimeVersions, 6)
+	if m.RuntimeVersions != (RuntimeVersions{}) {
+		b = AppendTag(b, 6, BytesType)
+		b = AppendBytes(b, m.RuntimeVersions.encodeUnchecked())
+	}
 	b = AppendStringField(b, m.NvidiaDriverVersion, 7)
 	b = AppendStringField(b, m.NvidiaContainerToolkitVersion, 8)
 	return append(b, m.unknownFields...)
 }
 
-func (m *ReconcileFailure) encodeUnchecked() []byte {
+func (m *ReconcileFailures) encodeUnchecked() []byte {
 	var b []byte
-	b = AppendInt32Field(b, int32(m.Part), 1)
-	b = AppendStringField(b, m.Reason, 2)
-	return append(b, m.unknownFields...)
+	b = AppendUint32Field(b, m.Release, 1)
+	b = AppendUint32Field(b, m.Proxy, 2)
+	b = AppendUint32Field(b, m.ProfileSsh, 3)
+	b = AppendUint32Field(b, m.ProfileSudo, 4)
+	b = AppendUint32Field(b, m.Dependencies, 5)
+	return b
+}
+
+func (m *RuntimeVersions) encodeUnchecked() []byte {
+	var b []byte
+	b = AppendStringField(b, m.Containerd, 1)
+	b = AppendStringField(b, m.Runc, 2)
+	return b
 }
 
 func (m *ProxyStatus) encodeUnchecked() []byte {
@@ -537,7 +538,7 @@ func mergeNetPolicyRule(b []byte, m *NetPolicyRule) (*NetPolicyRule, error) {
 
 func (m NetPolicyPeer) IsZero() bool {
 	return m.SpaceID == 0 &&
-		m.DeploymentID == 0 &&
+		m.DeploymentID == 0 && m.InstanceID == 0 && m.Ordinal == 0 &&
 		len(m.unknownFields) == 0
 }
 
@@ -545,6 +546,8 @@ func (m *NetPolicyPeer) encodeUnchecked() []byte {
 	var b []byte
 	b = AppendUint64Field(b, m.SpaceID, 1)
 	b = AppendUint64Field(b, m.DeploymentID, 2)
+	b = AppendUint64Field(b, m.InstanceID, 3)
+	b = AppendUint32Field(b, m.Ordinal, 4)
 	return append(b, m.unknownFields...)
 }
 
@@ -566,6 +569,10 @@ func mergeNetPolicyPeer(b []byte, m *NetPolicyPeer) (*NetPolicyPeer, error) {
 			b, m.SpaceID, err = ConsumeVarUint64(b, typ)
 		case 2:
 			b, m.DeploymentID, err = ConsumeVarUint64(b, typ)
+		case 3:
+			b, m.InstanceID, err = ConsumeVarUint64(b, typ)
+		case 4:
+			b, m.Ordinal, err = ConsumeVarUint32(b, typ)
 		default:
 			b, err = SkipFieldValue(b, num, typ)
 			if err == nil {
@@ -599,7 +606,7 @@ func (m *ProjectionPeer) encodeUnchecked() []byte {
 	var b []byte
 	b = AppendUint64Field(b, m.NodeID, 1)
 	b = AppendStringField(b, m.UnderlayAddress, 2)
-	b = AppendStringField(b, m.WgPublicKey, 3)
+	b = AppendBytesField(b, m.WgPublicKey[:], 3)
 	b = AppendUint32Field(b, m.WgListenPort, 4)
 	for _, item := range m.IngressPublish {
 		b = AppendTag(b, 5, BytesType)
@@ -632,7 +639,12 @@ func mergeProjectionPeer(b []byte, m *ProjectionPeer) (*ProjectionPeer, error) {
 		case 2:
 			b, m.UnderlayAddress, err = ConsumeString(b, typ)
 		case 3:
-			b, m.WgPublicKey, err = ConsumeString(b, typ)
+			var key []byte
+			b, key, err = ConsumeBytes(b, typ)
+			if err == nil && len(key) != len(m.WgPublicKey) {
+				err = errParse
+			}
+			copy(m.WgPublicKey[:], key)
 		case 4:
 			b, m.WgListenPort, err = ConsumeVarUint32(b, typ)
 		case 5:
@@ -1523,7 +1535,7 @@ func (m *AppliedProfile) encodeUnchecked() []byte {
 
 func (m InstanceSession) IsZero() bool {
 	return m.ID == 0 &&
-		m.ServiceAccountID == 0 &&
+		m.ServiceAccount == (ServiceAccountRef{}) &&
 		m.InstanceID == 0 &&
 		m.NodeID == 0 &&
 		len(m.SecretHash) == 0 && len(m.SigningPublicKey) == 0 &&
@@ -1610,6 +1622,14 @@ func (m *InstanceSessionGranted) encodeUnchecked() []byte {
 	b = AppendStringField(b, m.ApiOrigin, 3)
 	b = AppendStringField(b, m.ApiCaPem, 4)
 	b = AppendBytesField(b, m.Tenant, 5)
+	// ServiceAccountRef.account selects SpaceServiceAccount.id at 1 or
+	// ClusterServiceAccount.id at 2.
+	arm := Number(1)
+	if m.ServiceAccount.Kind == "cluster" {
+		arm = 2
+	}
+	ref := AppendBytesField(nil, AppendUint64Field(nil, m.ServiceAccount.ID, arm), 1)
+	b = AppendBytesField(b, ref, 6)
 	return append(b, m.unknownFields...)
 }
 

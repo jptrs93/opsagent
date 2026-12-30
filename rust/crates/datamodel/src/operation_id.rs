@@ -17,7 +17,6 @@ pub mod client {
     pub const ROOT_ADMINS: u32 = 0x0001_000f;
     pub const CREATE_ROOT_ADMIN: u32 = 0x0001_0010;
     pub const RECOVER_ROOT_ADMIN: u32 = 0x0001_0011;
-    pub const ROTATE_ROOT_KEY: u32 = 0x0001_0012;
     pub const LINK_INFO: u32 = 0x0001_0013;
     pub const ACCEPT_INVITE: u32 = 0x0001_0014;
     pub const REDEEM_RECOVERY: u32 = 0x0001_0015;
@@ -45,21 +44,18 @@ pub mod client {
     pub const REVEAL_SECRET: u32 = 0x0001_002c;
     pub const CHECK_CERTIFICATE: u32 = 0x0001_002d;
     pub const UNLOCK_SECRETS: u32 = 0x0001_002e;
-    pub const CLUSTER_CA_FINGERPRINT: u32 = 0x0001_002f;
     pub const ENROLLMENT_REQUEST: u32 = 0x0001_0030;
     pub const ENROLLMENT_STATUS: u32 = 0x0001_0031;
     pub const DEPLOYMENT_MOVE: u32 = 0x0001_0032;
     pub const PLAIN_VALUE_MOVE: u32 = 0x0001_0033;
     pub const ASSET_MOVE: u32 = 0x0001_0034;
     pub const SECRET_VALUE: u32 = 0x0001_0035;
-    pub const SECRET_PLACEMENT: u32 = 0x0001_0036;
     pub const SECRET_MOVE: u32 = 0x0001_0037;
     pub const VIEWED_UPDATES: u32 = 0x0001_0038;
     pub const USER_APPROVAL: u32 = 0x0001_0039;
     pub const CUSTODIAL_KEY: u32 = 0x0001_003a;
-    pub const PREPARE_REVEAL: u32 = 0x0001_003b;
     pub const ENABLE_WRITES: u32 = 0x0001_003c;
-    pub const REVOKE_SIGNING_SESSION: u32 = 0x0001_003d;
+    pub const REVOKE_USER_SIGNING_KEY: u32 = 0x0001_003d;
     pub const REVOKE_USER_KEY: u32 = 0x0001_003e;
     pub const REGISTER_USER_KEY: u32 = 0x0001_003f;
     pub const ADMIT_ADMIN: u32 = 0x0001_0040;
@@ -67,12 +63,24 @@ pub mod client {
     pub const CREATE_SIGNED_LINK: u32 = 0x0001_0042;
     pub const SUBMIT_SIGNED_LINK: u32 = 0x0001_0043;
     pub const REGISTER_LINK_KEY: u32 = 0x0001_0044;
+    pub const APPROVE_AGENT_KEY: u32 = 0x0001_0045;
+    pub const REVOKE_AGENT_SIGNING_KEY: u32 = 0x0001_0046;
+    pub const REVOKE_LINK: u32 = 0x0001_0047;
+    pub const KEY_LOGIN: u32 = 0x0001_0048;
+    pub const ROOT_RECOVERY: u32 = 0x0001_0049;
+    pub const ROTATE_CUSTODIAL_KEYS: u32 = 0x0001_004c;
+    pub const RESTORE_CUSTODY: u32 = 0x0001_004f;
+    pub const SUBMIT_CONTROL: u32 = 0x0001_0050;
+    pub const ROTATE_GUARD_KEY: u32 = 0x0001_0051;
+    pub const RECOVERY_COPIES: u32 = 0x0001_0052;
+    pub const REWRAP_RECOVERY: u32 = 0x0001_0053;
+    pub const RETIRE_RECOVERY_COPIES: u32 = 0x0001_0054;
+    pub const CONTROL_STATUS: u32 = 0x0001_0055;
+    pub const READ_CONTROL: u32 = 0x0001_0056;
 }
 pub mod cluster {
-    pub const GITHUB_CREDENTIALS: u32 = 0x0002_0001;
     pub const ASSET: u32 = 0x0002_0002;
     pub const RUNTIME_INPUTS: u32 = 0x0002_0003;
-    pub const RENEW_CERTIFICATE: u32 = 0x0002_0004;
     pub const CHUNKS_SYNC: u32 = 0x0002_0005;
     pub const CHUNKS_UPLOAD_WORK: u32 = 0x0002_0006;
     pub const CHUNKS_UPLOADED: u32 = 0x0002_0007;
@@ -93,6 +101,12 @@ pub mod cluster {
     pub const CONTRIBUTE: u32 = 0x0002_0018;
     pub const INGRESS_KEY: u32 = 0x0002_0019;
     pub const ACQUIRE_PRIMARY_MATERIAL: u32 = 0x0002_001a;
+    pub const REWRAP_CUSTODY: u32 = 0x0002_001b;
+    pub const REPORT_INVENTORY: u32 = 0x0002_001c;
+    pub const SUBSCRIBE: u32 = 0x0002_001d;
+    pub const PUBLISH_CONNECTIVITY: u32 = 0x0002_001e;
+    pub const DISTRIBUTE: u32 = 0x0002_001f;
+    pub const SOURCE_CREDENTIAL: u32 = 0x0002_0020;
 }
 pub const SYSTEM: u32 = 0x0003_0000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -107,7 +121,6 @@ pub enum SystemOperation {
     ConsumeAgentInvite = 7,
     EndSessions = 8,
     BootstrapCluster = 9,
-    RenewPrimaryCertificate = 10,
     ReconcileChunks = 11,
     ArchiveChunks = 12,
     RegisterAssetContent = 13,
@@ -118,7 +131,11 @@ pub enum SystemOperation {
     Prune = 18,
     SetManagedRetention = 19,
     ApplyControl = 20,
-    AdoptNodeKey = 21,
+    RevokePasskeys = 22,
+    ApproveAgentSession = 23,
+    ActivateAgentSession = 24,
+    EstablishGuardKey = 25,
+    RewrapGuardKey = 26,
 }
 pub mod system {
     pub const BOOTSTRAP_ACCESS: u32 = 0x0003_0001;
@@ -130,7 +147,6 @@ pub mod system {
     pub const CONSUME_AGENT_INVITE: u32 = 0x0003_0007;
     pub const END_SESSIONS: u32 = 0x0003_0008;
     pub const BOOTSTRAP_CLUSTER: u32 = 0x0003_0009;
-    pub const RENEW_PRIMARY_CERTIFICATE: u32 = 0x0003_000a;
     pub const RECONCILE_CHUNKS: u32 = 0x0003_000b;
     pub const ARCHIVE_CHUNKS: u32 = 0x0003_000c;
     pub const REGISTER_ASSET_CONTENT: u32 = 0x0003_000d;
@@ -141,9 +157,16 @@ pub mod system {
     pub const PRUNE: u32 = 0x0003_0012;
     pub const SET_MANAGED_RETENTION: u32 = 0x0003_0013;
     pub const APPLY_CONTROL: u32 = 0x0003_0014;
-    pub const ADOPT_NODE_KEY: u32 = 0x0003_0015;
+    pub const REVOKE_PASSKEYS: u32 = 0x0003_0016;
+    pub const APPROVE_AGENT_SESSION: u32 = 0x0003_0017;
+    pub const ACTIVATE_AGENT_SESSION: u32 = 0x0003_0018;
+    pub const ESTABLISH_GUARD_KEY: u32 = 0x0003_0019;
+    pub const REWRAP_GUARD_KEY: u32 = 0x0003_001a;
 }
 pub const INTERNAL: u32 = 0x0004_0000;
+pub mod control {
+    pub const ENTITY_WRITES: u32 = 0x0005_0001;
+}
 /// The operation as the data model names it, for a log line.
 pub fn name(id: u32) -> Option<&'static str> {
     match id {
@@ -164,7 +187,6 @@ pub fn name(id: u32) -> Option<&'static str> {
         0x0001_000f => Some("Client.RootAdmins"),
         0x0001_0010 => Some("Client.CreateRootAdmin"),
         0x0001_0011 => Some("Client.RecoverRootAdmin"),
-        0x0001_0012 => Some("Client.RotateRootKey"),
         0x0001_0013 => Some("Client.LinkInfo"),
         0x0001_0014 => Some("Client.AcceptInvite"),
         0x0001_0015 => Some("Client.RedeemRecovery"),
@@ -192,21 +214,18 @@ pub fn name(id: u32) -> Option<&'static str> {
         0x0001_002c => Some("Client.RevealSecret"),
         0x0001_002d => Some("Client.CheckCertificate"),
         0x0001_002e => Some("Client.UnlockSecrets"),
-        0x0001_002f => Some("Client.ClusterCaFingerprint"),
         0x0001_0030 => Some("Client.EnrollmentRequest"),
         0x0001_0031 => Some("Client.EnrollmentStatus"),
         0x0001_0032 => Some("Client.DeploymentMove"),
         0x0001_0033 => Some("Client.PlainValueMove"),
         0x0001_0034 => Some("Client.AssetMove"),
         0x0001_0035 => Some("Client.SecretValue"),
-        0x0001_0036 => Some("Client.SecretPlacement"),
         0x0001_0037 => Some("Client.SecretMove"),
         0x0001_0038 => Some("Client.ViewedUpdates"),
         0x0001_0039 => Some("Client.UserApproval"),
         0x0001_003a => Some("Client.CustodialKey"),
-        0x0001_003b => Some("Client.PrepareReveal"),
         0x0001_003c => Some("Client.EnableWrites"),
-        0x0001_003d => Some("Client.RevokeSigningSession"),
+        0x0001_003d => Some("Client.RevokeUserSigningKey"),
         0x0001_003e => Some("Client.RevokeUserKey"),
         0x0001_003f => Some("Client.RegisterUserKey"),
         0x0001_0040 => Some("Client.AdmitAdmin"),
@@ -214,10 +233,22 @@ pub fn name(id: u32) -> Option<&'static str> {
         0x0001_0042 => Some("Client.CreateSignedLink"),
         0x0001_0043 => Some("Client.SubmitSignedLink"),
         0x0001_0044 => Some("Client.RegisterLinkKey"),
-        0x0002_0001 => Some("Cluster.GithubCredentials"),
+        0x0001_0045 => Some("Client.ApproveAgentKey"),
+        0x0001_0046 => Some("Client.RevokeAgentSigningKey"),
+        0x0001_0047 => Some("Client.RevokeLink"),
+        0x0001_0048 => Some("Client.KeyLogin"),
+        0x0001_0049 => Some("Client.RootRecovery"),
+        0x0001_004c => Some("Client.RotateCustodialKeys"),
+        0x0001_004f => Some("Client.RestoreCustody"),
+        0x0001_0050 => Some("Client.SubmitControl"),
+        0x0001_0051 => Some("Client.RotateGuardKey"),
+        0x0001_0052 => Some("Client.RecoveryCopies"),
+        0x0001_0053 => Some("Client.RewrapRecovery"),
+        0x0001_0054 => Some("Client.RetireRecoveryCopies"),
+        0x0001_0055 => Some("Client.ControlStatus"),
+        0x0001_0056 => Some("Client.ReadControl"),
         0x0002_0002 => Some("Cluster.Asset"),
         0x0002_0003 => Some("Cluster.RuntimeInputs"),
-        0x0002_0004 => Some("Cluster.RenewCertificate"),
         0x0002_0005 => Some("Cluster.ChunksSync"),
         0x0002_0006 => Some("Cluster.ChunksUploadWork"),
         0x0002_0007 => Some("Cluster.ChunksUploaded"),
@@ -238,6 +269,12 @@ pub fn name(id: u32) -> Option<&'static str> {
         0x0002_0018 => Some("Cluster.Contribute"),
         0x0002_0019 => Some("Cluster.IngressKey"),
         0x0002_001a => Some("Cluster.AcquirePrimaryMaterial"),
+        0x0002_001b => Some("Cluster.RewrapCustody"),
+        0x0002_001c => Some("Cluster.ReportInventory"),
+        0x0002_001d => Some("Cluster.Subscribe"),
+        0x0002_001e => Some("Cluster.PublishConnectivity"),
+        0x0002_001f => Some("Cluster.Distribute"),
+        0x0002_0020 => Some("Cluster.SourceCredential"),
         0x0003_0001 => Some("System.BootstrapAccess"),
         0x0003_0002 => Some("System.ScheduleInstances"),
         0x0003_0003 => Some("System.ObserveNode"),
@@ -247,7 +284,6 @@ pub fn name(id: u32) -> Option<&'static str> {
         0x0003_0007 => Some("System.ConsumeAgentInvite"),
         0x0003_0008 => Some("System.EndSessions"),
         0x0003_0009 => Some("System.BootstrapCluster"),
-        0x0003_000a => Some("System.RenewPrimaryCertificate"),
         0x0003_000b => Some("System.ReconcileChunks"),
         0x0003_000c => Some("System.ArchiveChunks"),
         0x0003_000d => Some("System.RegisterAssetContent"),
@@ -258,7 +294,12 @@ pub fn name(id: u32) -> Option<&'static str> {
         0x0003_0012 => Some("System.Prune"),
         0x0003_0013 => Some("System.SetManagedRetention"),
         0x0003_0014 => Some("System.ApplyControl"),
-        0x0003_0015 => Some("System.AdoptNodeKey"),
+        0x0003_0016 => Some("System.RevokePasskeys"),
+        0x0003_0017 => Some("System.ApproveAgentSession"),
+        0x0003_0018 => Some("System.ActivateAgentSession"),
+        0x0003_0019 => Some("System.EstablishGuardKey"),
+        0x0003_001a => Some("System.RewrapGuardKey"),
+        0x0005_0001 => Some("Control.EntityWrites"),
         _ => None,
     }
 }

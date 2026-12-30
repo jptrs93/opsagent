@@ -1,7 +1,13 @@
 //! Control the remote worker through the native Rust client.
+#[path = "../support/loadgen.rs"]
+mod loadgen;
+#[expect(dead_code, reason = "the remote test does not exercise secret writes")]
+#[path = "../support/operator.rs"]
+mod operator;
 use client::{payload as p, websocket};
 use datamodel::{
     entities::{core::*, reported::RunningStatus},
+    operation_id::client::ENTITY_WRITES,
     operations::{EntityType, Mutation},
     wire::{CoreStateLeafValue as Leaf, ReportedStateLeafValue as Report},
 };
@@ -16,6 +22,7 @@ use tokio_rustls::rustls::{
     pki_types::{CertificateDer, pem::PemObject},
 };
 use tokio_tungstenite::{Connector, client_async_tls_with_config};
+use zeroize::Zeroizing;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -46,8 +53,15 @@ async fn test() -> Result {
     .await?;
     let (client, driver) = websocket::attach(socket);
     tokio::spawn(driver);
-    let password = env::var("OPD_REMOTE_SECRET")?;
-    let name = "Remote administrator".to_owned();
+    // Reuse the disposable test key across the separate remote commands.
+    let secret = Zeroizing::new(env::var("OPD_REMOTE_SECRET")?);
+    let entropy = Zeroizing::new(hex::decode(secret.as_bytes())?);
+    let phrase = Zeroizing::new(
+        bip39::Mnemonic::from_entropy(&entropy)
+            .map_err(|_| "invalid test key")?
+            .to_string(),
+    );
+    let name = "Remote administrator";
     let command = env::args().nth(1).unwrap();
     let now = || {
         SystemTime::now()
@@ -56,33 +70,27 @@ async fn test() -> Result {
             .as_millis() as i64
     };
     if command == "invite" {
-        let mut root = String::new();
+        let mut root = Zeroizing::new(String::new());
         std::io::stdin().read_line(&mut root)?;
-        let login = client
-            .create_root_admin(p::NewAdmin {
-                proof: p::RootProof {
-                    root_key: root.trim().into(),
-                },
-                name,
-                password: Some(password),
-            })
-            .await?;
-        let key = env::var("OPD_REMOTE_INVITE")?;
+        operator::admit(&client, name, &phrase, root.trim()).await?;
+    }
+    let client = operator::Operator::login(client, name, &phrase).await?;
+    if command == "invite" {
+        client.appoint_space_admin(SpaceNumber(1), now()).await?;
         let invite = NodeInvite::from(datamodel::entities::core::LogicalNodeInvite {
             id: 0,
             label: Some(Label("remote".into())),
-            link_key: key.clone(),
             uses: 0,
             max_uses: Some(PositiveU32(1)),
             expires_at: None,
-            revoked_at: None,
+            status: datamodel::entities::core::NodeInviteStatus::Active,
         });
         let receipt = client
-            .entity_writes(
-                login
-                    .session
-                    .write(now(), [Mutation::Create(invite.into())]),
-            )
+            .entity_writes(client.session.write(
+                ENTITY_WRITES,
+                now(),
+                [Mutation::Create(invite.into())],
+            ))
             .await?;
         let id = receipt
             .core
@@ -94,16 +102,13 @@ async fn test() -> Result {
                 _ => None,
             })
             .ok_or("missing invite")?;
-        let ca = hex::encode(client.cluster_ca_fingerprint().await?);
-        println!("https://127.0.0.1:18008/node-invite/n_{id}.{key}?ca=sha256:{ca}");
+        println!(
+            "https://127.0.0.1:18008/node-invite/#{}",
+            client.node_invite(id).await?
+        );
+        println!("{}", hex::encode(client.session.cluster));
         return Ok(());
     }
-    let login = client
-        .password_login(p::PasswordCredentials {
-            username: name,
-            password,
-        })
-        .await?;
     let mut live = client.follow_state().await?;
     assert!(
         !live.viewer.placement_nodes(1).any(|id| id == 1),
@@ -127,7 +132,8 @@ async fn test() -> Result {
         let mut stopped = stopped.value.clone().ok_or("missing remote deployment")?;
         stopped.unredacted.scheduling.running = false;
         client
-            .entity_writes(login.session.write(
+            .entity_writes(client.session.write(
+                ENTITY_WRITES,
                 now(),
                 [Mutation::Update {
                     entity: stopped.into(),
@@ -136,7 +142,8 @@ async fn test() -> Result {
             ))
             .await?;
         client
-            .entity_writes(login.session.write(
+            .entity_writes(client.session.write(
+                ENTITY_WRITES,
                 now(),
                 [
                     Mutation::Delete {
@@ -169,7 +176,8 @@ async fn test() -> Result {
         requested.unredacted.operator.enrolled_time = Some(now());
         requested.unredacted.status = NodeLifecycleStatus::MemberActive;
         client
-            .entity_writes(login.session.write(
+            .entity_writes(client.session.write(
+                ENTITY_WRITES,
                 now(),
                 [Mutation::Update {
                     entity: requested.into(),
@@ -185,12 +193,14 @@ async fn test() -> Result {
         assert!(live.advance().await?);
     }
     if command == "approve" {
+        let workload =
+            loadgen::deployment(&client, 2, now(), &std::env::var("OPD_LOADGEN_SHA256")?).await?;
         client
-            .entity_writes(
-                login
-                    .session
-                    .write(now(), [Mutation::Create(workload().into())]),
-            )
+            .entity_writes(client.session.write(
+                ENTITY_WRITES,
+                now(),
+                [Mutation::Create(workload.into())],
+            ))
             .await?;
     }
     loop {
@@ -236,60 +246,4 @@ async fn test() -> Result {
         }
     }
     Ok(())
-}
-fn workload() -> Deployment {
-    Deployment::from(datamodel::entities::core::LogicalDeployment {
-        id: 0,
-        name: DeploymentName("loadgen".into()),
-        space_id: SpaceNumber(1),
-        volume_id: None,
-        scheduling: Scheduling {
-            running: true,
-            placement: SchedulingPlacement::DedicatedNodesScheduling(DedicatedNodesScheduling {
-                nodes: vec![2],
-            }),
-            restart_generation: 0,
-        },
-        spec: DeploymentSpec::ContainerSpec(ContainerSpec {
-            uses_host_mounts: false,
-            service_account: None,
-            networking: NetworkingConfig {
-                mode: NetworkingMode::Host,
-                port_forwarding: vec![],
-            },
-            upgrade_strategy: ContainerSpecUpgradeStrategy::Recreate(Recreate {}),
-            container: Container {
-                source: ContainerSource::RemoteImage(RemoteImage {
-                    image: NonEmptyString("127.0.0.1:5000/loadgen".into()),
-                    version: Some(NonEmptyString("1".into())),
-                }),
-                runtime: ContainerRuntime {
-                    user: None,
-                    env_vars: [("LOADGEN_PORT", "18080"), ("LOADGEN_CPU_PERCENT", "5")]
-                        .into_iter()
-                        .map(|(key, value)| {
-                            (
-                                EnvKey(key.into()),
-                                ContainerRuntimeEnvVars::LiteralEnv(LiteralEnv {
-                                    value: value.into(),
-                                }),
-                            )
-                        })
-                        .collect(),
-                    override_command: vec![],
-                    override_working_dir: None,
-                    default_volume: ContainerRuntimeDefaultVolume::AtPath(AtPath {
-                        container_path: ContainerPath("/data".into()),
-                    }),
-                    cross_deployment_mounts: vec![],
-                    host_mounts: vec![],
-                    asset_mounts: vec![],
-                    dev_shm_size_bytes: None,
-                    file_descriptor_limit: None,
-                    resources: None,
-                },
-            },
-        }),
-        dependencies: Default::default(),
-    })
 }

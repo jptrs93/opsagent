@@ -33,7 +33,6 @@ pub(crate) struct Item {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct Seen {
     pub(crate) status: i32,
-    pub(crate) password: Option<String>,
     pub(crate) uses: u32,
     pub(crate) pin: Option<(u64, u32)>,
 }
@@ -43,7 +42,6 @@ impl Seen {
         match value {
             Some(Value::User(u)) => Self {
                 status: u.status,
-                password: u.password_hash.clone(),
                 ..Self::default()
             },
             Some(Value::NodeInvite(i)) => Self {
@@ -100,16 +98,18 @@ impl Write<'_> {
             author,
             session: None,
             author_time: self.header.author_time,
+            nonce: None,
             operation_id,
         }
     }
 
     fn root(&self, operation_id: u32) -> EventHeader {
         EventHeader {
-            author_kind: AuthorKind::RootKey,
+            author_kind: AuthorKind::Root,
             author: 0,
             session: None,
             author_time: self.header.author_time,
+            nonce: None,
             operation_id,
         }
     }
@@ -121,6 +121,7 @@ impl Write<'_> {
             author: user,
             session: self.header.session.clone().filter(|_| own),
             author_time: self.header.author_time,
+            nonce: None,
             operation_id,
         }
     }
@@ -139,6 +140,15 @@ impl Write<'_> {
         let by_node = self.header.author_kind == AuthorKind::Node;
         if entity_type == t(T::Instance) {
             return self.primary(system::SCHEDULE_INSTANCES);
+        }
+        // A user and its initial credentials belong to the same ceremony,
+        // even where the source stated an ordinary write group.
+        if entity_type == t(T::User) && kind == Create {
+            return if self.header.author_kind == AuthorKind::UserInvite {
+                self.stated(client::ACCEPT_INVITE)
+            } else {
+                self.root(system::BOOTSTRAP_ACCESS)
+            };
         }
         if entity_type == t(T::UserKey) {
             let operation = if kind == Create {
@@ -175,7 +185,8 @@ impl Write<'_> {
                     self.primary(cluster::ACME_ATTEMPT_CERTIFICATE)
                 }
                 Create if by_node => self.primary(system::BOOTSTRAP_CLUSTER),
-                Update if by_node => self.primary(system::RENEW_PRIMARY_CERTIFICATE),
+                // The legacy renewal operation exists only in pre-30 histories.
+                Update if by_node => self.primary(0x0003_000a),
                 Create | Update => self.stated(client::SECRET_VALUE),
                 _ => self.stated(client::ENTITY_WRITES),
             };
@@ -188,15 +199,8 @@ impl Write<'_> {
             });
         }
         if entity_type == t(T::User) {
-            return match (kind, before) {
-                (Create, _) if self.header.author_kind == AuthorKind::UserInvite => {
-                    self.stated(client::ACCEPT_INVITE)
-                }
-                (Create, _) => self.root(system::BOOTSTRAP_ACCESS),
-                (_, Some(b)) if b.status != now.status => self.stated(client::USER_APPROVAL),
-                (_, Some(b)) if b.password != now.password => {
-                    self.user(client::CHANGE_PASSWORD, id)
-                }
+            return match before {
+                Some(b) if b.status != now.status => self.stated(client::USER_APPROVAL),
                 _ if self.header.author_kind == AuthorKind::User && self.header.author == id => {
                     self.stated(client::RENAME_ACCOUNT)
                 }
@@ -206,14 +210,15 @@ impl Write<'_> {
         if entity_type == t(T::SystemConfig) && kind == Create {
             return self.root(system::PROVISION_SETTINGS);
         }
-        if entity_type == t(T::AuthzGrant) && kind == Create && by_node {
+        if entity_type == t(T::ClusterGrant) && kind == Create && by_node {
             return self.root(system::BOOTSTRAP_ACCESS);
         }
         if [
             t(T::Space),
-            t(T::AuthzGrantTemplate),
+            t(T::ClusterGrantTemplate),
+            t(T::SpaceGrantTemplate),
             t(T::NodeAccessPolicy),
-            t(T::SpaceDomainPolicy),
+            t(T::DomainAllocation),
         ]
         .contains(&entity_type)
             && kind == Create
@@ -279,6 +284,7 @@ pub(crate) fn reported(
         author: primary,
         session: None,
         author_time: header.author_time,
+        nonce: None,
         operation_id,
     };
     match entity_type {
@@ -330,6 +336,9 @@ pub(crate) fn write(mut items: Vec<Item>) -> Vec<WriteEvent> {
         return stated;
     }
     for item in &mut items {
+        if item.header.operation_id == client::ACCEPT_INVITE && item.joined {
+            continue;
+        }
         item.header = item.plain.clone();
         item.joined = false;
     }
@@ -341,14 +350,22 @@ pub(crate) fn write(mut items: Vec<Item>) -> Vec<WriteEvent> {
 pub(crate) fn events(items: Vec<Item>) -> Vec<WriteEvent> {
     let mut events: Vec<WriteEvent> = vec![];
     let mut held = HashSet::new();
+    let mut creates_space = false;
     for item in items {
         let key = (
             item.mutation.header.entity_type,
             item.mutation.header.entity_id,
         );
+        // The importer inserts the custody exchange after the write that
+        // creates a space. Its first secret needs the established key.
+        let needs_key = creates_space && key.0 == t(T::Secret);
+        let new_space = key.0 == t(T::Space) && item.mutation.header.kind == MutationKind::Create;
         match events.last_mut() {
-            Some(last) if joins(last, &held, &item) => last.mutations.push(item.mutation),
+            Some(last) if !needs_key && joins(last, &held, &item) => {
+                last.mutations.push(item.mutation)
+            }
             _ => {
+                creates_space = false;
                 held.clear();
                 events.push(WriteEvent {
                     header: item.header,
@@ -357,6 +374,7 @@ pub(crate) fn events(items: Vec<Item>) -> Vec<WriteEvent> {
                 });
             }
         }
+        creates_space |= new_space;
         held.insert(key);
     }
     events
@@ -367,19 +385,28 @@ pub(crate) fn events(items: Vec<Item>) -> Vec<WriteEvent> {
 /// for.
 pub(crate) fn import(items: Vec<Item>) -> Vec<Item> {
     const PHASES: [&[T]; 8] = [
-        &[T::ControlRecord],
+        &[T::ControlWrite],
         &[T::NodeProfile],
         &[
             T::Node,
             T::Space,
-            T::AuthzGrantTemplate,
+            T::ClusterGrantTemplate,
+            T::SpaceGrantTemplate,
             T::NodeAccessPolicy,
-            T::SpaceDomainPolicy,
+            T::DomainAllocation,
         ],
         &[T::User],
         &[T::UserKey],
-        &[T::VaultDirectory, T::AssetDirectory, T::ServiceAccount],
-        &[T::AssetContent, T::Asset, T::PlainValue, T::Secret],
+        &[T::VaultDirectory, T::AssetDirectory, T::SpaceServiceAccount],
+        &[
+            T::AssetContent,
+            T::Asset,
+            T::AssetPlacement,
+            T::PlainValue,
+            T::PlainValuePlacement,
+            T::Secret,
+            T::SecretPlacement,
+        ],
         &[T::SystemConfig],
     ];
     let mut phases: Vec<Vec<Item>> = (0..=PHASES.len() + 1).map(|_| vec![]).collect();

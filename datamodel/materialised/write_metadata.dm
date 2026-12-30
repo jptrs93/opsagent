@@ -1,10 +1,10 @@
-import "entities/reported"
 import "block"
 import "entities/core"
+import "entities/reported"
 
 /// State trees retain acceptance and authorship. Proofs stay in the log.
 type WriteMetadata {
-    /// Block position, stream position and leader acceptance time.
+    /// Block position, global write position and leader acceptance time.
     acceptance@1: type Acceptance {
         block_seq@1: u64
         write_seq@2: u64

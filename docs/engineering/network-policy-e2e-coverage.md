@@ -16,7 +16,7 @@ Pieces:
 | `cases/network-policy.js` | group A — same-node semantics. |
 | `cases/network-policy-cross-node.js` | group B — cross-node and the primary. |
 | `cases/network-policy-interactions.js` | group D — ingress, port forwarding, rollover, space move, established connections. |
-| `cases/access-enforcement.js` | [outdated policy permissions scenario](#authorization). |
+| `cases/access-enforcement.js` | [destination space permissions](#authorization). |
 | `test-orchestrator/netpolicycheck.go` | group C — kernel-level checks, run on the second worker after the flows. |
 
 ## Why the oracle is staged
@@ -147,18 +147,17 @@ names the clone, not that nothing drops.
 ## Authorization
 
 The [VM case](../../testing-vms-rust/e2e/cases/access-enforcement.js)
-`access-restricted-network-policy-hidden` follows the
-[policy access law](../../datamodel/entities/core/network_policy.dm). A
-space administrator holds no network policy permission, so a rule that
-names its space stays hidden from it.
+`access-restricted-network-policy-destination` creates policies in both
+directions between two spaces. An administrator of one space can see
+and delete the inbound policy. The outbound policy belongs to the other
+space and stays hidden. See the
+[policy access law](../../datamodel/entities/core/network_policy.dm).
 
 The [Rust permission test](../../rust/crates/engine/src/integration/permissions.rs)
-`network_policies_are_held_for_the_cluster_with_view_and_manage` checks
-creation and editing with separate grants. The VM suite has no case for a
-user with view alone, manage alone or both, and none for a grant revoked
-while the page is open. Compare the [viewer](../../rust/crates/projection/src/viewer.rs)
-and the [write checks](../../rust/crates/engine/src/permissions/writes.rs)
-when adding them.
+`network_policies_are_held_for_the_destination_space_with_view_and_manage`
+checks creation and editing with separate grants. The VM suite still
+needs cases for view alone, manage alone and revocation while a page is
+open.
 
 ## Not covered
 

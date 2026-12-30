@@ -1,7 +1,12 @@
-use datamodel::block::AuthorKind;
+use datamodel::{
+    Record,
+    block::{AuthorKind, MutationKind},
+    entities::core::NodeInviteKey,
+    operation_id::client,
+};
 
 use crate::bodies::{
-    self, DeploymentMetricsChunk, LogChunk, MetricsChunk, NodeInvite, NodeMetricsChunk, Put, Secret,
+    self, DeploymentMetricsChunk, LogChunk, MetricsChunk, NodeInvite, NodeMetricsChunk, Put,
 };
 use crate::names;
 use crate::sim::{DAY, Event, HOUR, SECOND, Sim};
@@ -15,7 +20,6 @@ impl Sim<'_> {
         let invite = NodeInvite {
             id,
             name: format!("node invite {id}"),
-            link_key: names::base64url(&mut self.rngs.bodies, 32),
             created_by: self.world.people[0].user.id,
             created_at: self.now,
             expires_at: self.now + DAY,
@@ -24,6 +28,19 @@ impl Sim<'_> {
         };
         write.create(&invite);
         self.submit(write);
+        let key = NodeInviteKey {
+            id: self.world.id(EntityType::NodeInviteKey),
+            invite_id: id,
+            issuer_signing_key_id: invite.created_by,
+            public_key: self.rngs.bodies.bytes(32).try_into().unwrap(),
+        };
+        let copy = self.as_user(0).operation(client::REGISTER_LINK_KEY).change(
+            EntityType::NodeInviteKey,
+            MutationKind::Create,
+            key.id,
+            key.encoded(),
+        );
+        self.submit(copy);
         self.world.node_invites.insert(id, invite);
         let delay = Self::seconds(&mut self.rngs.nodes, 20.0 * 60.0);
         self.at(delay, Event::Enrol(id));
@@ -54,23 +71,6 @@ impl Sim<'_> {
         invite.status = bodies::INVITE_USED;
         invite.node_id = Some(id);
         write.update(invite);
-        self.submit(write);
-        let mut write = Self::internal();
-        for part in ["key", "certificate"] {
-            let rng = &mut self.rngs.bodies;
-            let size = if part == "key" { 160 } else { 720 };
-            write.create(&Secret {
-                id: self.world.id(EntityType::Secret),
-                name: format!("node-{id}-tls-{part}"),
-                space_id: 0,
-                value_version: 1,
-                ciphertext: rng.bytes(size),
-                nonce: rng.bytes(12),
-                keyslot_id: 1,
-                updated_at: self.now,
-                updated_by: 0,
-            });
-        }
         self.submit(write);
         self.connect(id);
     }

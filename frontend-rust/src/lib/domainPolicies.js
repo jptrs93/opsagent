@@ -1,57 +1,4 @@
-// Pure helpers for space domain policies: the rule's effect and its two
-// selector positions, the summary text, domain parsing, the editor draft and
-// its request payloads, and the decision the server makes for a hostname.
-import {allSpaces, exactSpaces, readSpaceSelector} from "./authz.js";
-
-
-const SYSTEM_SPACE_ID = 0;
 const WILDCARD = "*.";
-
-const ALLOW = 1;
-const DENY = 2;
-
-export const allowEffect = () => ALLOW;
-export const denyEffect = () => DENY;
-export const isDeny = (rule) => rule?.effect === DENY;
-
-export const exactDomains = (values) => ({value: {exactDomains: {domains: [...values]}}});
-export const allDomainsExcluding = (values = []) => ({value: {allDomains: {excluding: [...values]}}});
-
-// readDomains reads the domains position the way readSpaceSelector reads the
-// authz ones: mode "all", "allExcept" (values are the exclusions), "list"
-// or "none".
-export function readDomains(sel) {
-    const excluding = sel?.value?.allDomains?.excluding;
-    if (excluding) return {mode: excluding.length ? "allExcept" : "all", values: [...excluding]};
-    const exact = sel?.value?.exactDomains?.domains || [];
-    return {mode: exact.length ? "list" : "none", values: [...exact]};
-}
-
-export const readSpaces = (sel) => readSpaceSelector(sel);
-
-// The spaces a policy can name: every space but _system.
-export const userSpaces = (spaces) => (spaces || []).filter((s) => Number(s.id) !== SYSTEM_SPACE_ID);
-
-// --- summaries ----------------------------------------------------------------
-
-export function describeSpaces(sel, spaceNames) {
-    const view = readSpaces(sel);
-    const names = view.values.map((id) => spaceNames?.get?.(Number(id)) ?? `space #${id}`).join(", ");
-    if (view.mode === "all") return "all spaces";
-    return view.mode === "list" ? names : "no spaces";
-}
-
-export function describeDomains(sel) {
-    const view = readDomains(sel);
-    if (view.mode === "all") return "all domains";
-    if (view.mode === "allExcept") return `all domains except ${view.values.join(", ")}`;
-    return view.mode === "list" ? view.values.join(", ") : "no domains";
-}
-
-export const ruleSentence = (rule, spaceNames) =>
-    `${describeSpaces(rule?.selector?.spaces, spaceNames)} ${isDeny(rule) ? "may not publish" : "may publish"} ${describeDomains(rule?.selector?.domains)}`;
-
-// --- domains --------------------------------------------------------------------
 
 const LABEL = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 
@@ -77,7 +24,7 @@ export function parseDomains(text) {
         if (domain === null) invalid.push(token);
         else if (!domains.includes(domain)) domains.push(domain);
     }
-    return {domains, invalid};
+    return {domains: domains.sort(), invalid};
 }
 
 // --- decision -------------------------------------------------------------------
@@ -86,91 +33,21 @@ export function parseDomains(text) {
 export const patternCovers = (pattern, hostname) =>
     pattern.startsWith(WILDCARD) ? hostname.endsWith(pattern.slice(1)) : pattern === hostname;
 
-const selects = (view, listed) => view.mode === "list" ? listed : view.mode !== "none" && !listed;
+// Two suffix wildcards overlap if either covers the other's suffix.
+export const overlaps = (left, right) =>
+    left === right || patternCovers(left, right) || patternCovers(right, left);
 
-export function ruleCovers(rule, spaceId, hostname) {
-    const spaces = readSpaces(rule?.selector?.spaces);
-    const domains = readDomains(rule?.selector?.domains);
-    return selects(spaces, spaces.values.map(Number).includes(Number(spaceId)))
-        && selects(domains, domains.values.some((pattern) => patternCovers(pattern, hostname)));
-}
-
-// decide mirrors backend/lib/domainpolicy: an enabled deny that covers the
-// space and hostname refuses it and is named in `policy`; otherwise some
-// enabled allow has to cover it.
-export function decide(policies, spaceId, hostname) {
-    let allowed = false;
-    for (const policy of policies || []) {
-        if (policy.disabled || !ruleCovers(policy.rule, spaceId, hostname)) continue;
-        if (isDeny(policy.rule)) return {allowed: false, policy: policy.name};
-        allowed = true;
+export function allocationProblem(spaceId, parsed, allocations) {
+    if (!spaceId) return "Choose a space.";
+    if (parsed.invalid.length) return `Invalid domain pattern “${parsed.invalid[0]}”.`;
+    if (!parsed.domains.length) return "Enter at least one hostname or wildcard.";
+    for (const allocation of allocations || []) {
+        if (Number(allocation.spaceId) === spaceId) continue;
+        for (const held of allocation.domains) {
+            if (parsed.domains.some(domain => overlaps(held, domain))) {
+                return `The pattern ${held} already belongs to space #${allocation.spaceId}.`;
+            }
+        }
     }
-    return {allowed, policy: ""};
+    return "";
 }
-
-// openToEverySpace is the condition of the tab's notice: an enabled allow
-// covers every space and every domain while more than one space could use it.
-export function openToEverySpace(policies, spaces) {
-    const open = (policies || []).some((policy) => !policy.disabled && !isDeny(policy.rule)
-        && readSpaces(policy.rule?.selector?.spaces).mode === "all"
-        && readDomains(policy.rule?.selector?.domains).mode === "all");
-    return open && userSpaces(spaces).length > 1;
-}
-
-// --- editor draft -----------------------------------------------------------------
-
-export const MODE_ALL = "all";
-export const MODE_EXACT = "exact";
-export const MODE_EXCEPT = "except";
-
-// A draft is the editor's form as plain values. A new one is the common
-// addition to a cluster that still has its allow-everything default: a deny
-// for some domains, in every space.
-export const newDraft = () => ({
-    name: "", deny: true, enabled: true,
-    spacesMode: MODE_ALL, spaceIds: [],
-    domainsMode: MODE_EXACT, domainsText: "",
-});
-
-const draftMode = (view) => view.mode === "all" || view.mode === "allExcept" ? MODE_EXCEPT : MODE_EXACT;
-
-export function draftFromPolicy(policy) {
-    const spaces = readSpaces(policy.rule?.selector?.spaces);
-    const domains = readDomains(policy.rule?.selector?.domains);
-    return {
-        name: policy.name, deny: isDeny(policy.rule), enabled: !policy.disabled,
-        spacesMode: spaces.mode === "all" ? MODE_ALL : MODE_EXACT,
-        spaceIds: spaces.values.map(Number),
-        domainsMode: draftMode(domains), domainsText: domains.values.join("\n"),
-    };
-}
-
-// draftProblems lists, in form order, what stops a draft from being saved.
-export function draftProblems(draft) {
-    const problems = [];
-    if (!draft.name.trim()) problems.push("Name the policy.");
-    if (draft.spacesMode === MODE_EXACT && !draft.spaceIds.length) problems.push("Pick at least one space.");
-    const {domains, invalid} = parseDomains(draft.domainsText);
-    if (invalid.length) problems.push(`Not a hostname or a "*." wildcard of one: ${invalid.join(", ")}`);
-    else if (draft.domainsMode === MODE_EXACT && !domains.length) problems.push("List at least one domain.");
-    return problems;
-}
-
-// A write states a list in canonical form: sorted, without duplicates.
-const canonicalIds = (ids) => [...new Set(ids.map(Number))].sort((a, b) => a - b);
-
-export function draftRule(draft) {
-    const domains = [...parseDomains(draft.domainsText).domains].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
-    const spaceIds = canonicalIds(draft.spaceIds);
-    return {
-        effect: draft.deny ? denyEffect() : allowEffect(),
-        selector: {
-            spaces: draft.spacesMode === MODE_EXACT ? exactSpaces(spaceIds) : allSpaces(),
-            domains: draft.domainsMode === MODE_EXACT ? exactDomains(domains) : allDomainsExcluding(domains),
-        },
-    };
-}
-
-// draftPolicy is the fields of a policy a draft states, in the form a write
-// states them.
-export const draftPolicy = (draft) => ({name: draft.name.trim(), disabled: !draft.enabled, rule: draftRule(draft)});

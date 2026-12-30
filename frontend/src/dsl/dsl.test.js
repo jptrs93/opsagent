@@ -186,7 +186,7 @@ test("the deployment type definition compiles into a nested schema", () => {
     assert.deepEqual(schema.types.get("Deployment.DeploymentSpec.NetworkingConfig.Ingress.HttpsConfig.HttpBackendProtocol").cases, ["Http1", "H2c"]);
 });
 
-test("the type parser accepts the e2edesign forms and refuses tags, laws, and metadata", () => {
+test("the type parser accepts the Bunait DSL forms and refuses tags, laws, and metadata", () => {
     const ok = parseTypeDefinitions(`
         id Token = string
         enum Mode { A; B, C }

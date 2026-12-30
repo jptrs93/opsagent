@@ -1,5 +1,15 @@
 # Preparing a Go cluster for the storage migration
 
+**Status.** The preparation founds a cluster of the Rust format of
+v0.0.667 and earlier, which this document calls the new format: a
+genesis control statement, a root key with recovery slots and a master.
+The [migration tool](go-primary-migration.md) of a released bundle
+reads it. The conversion to the
+[control model](../future-work/control-and-custody.md) is **planned**
+and not built. The tool of a build of `main` stops with `the conversion
+of an earlier cluster to the control model is not built yet` where it
+would found the cluster.
+
 A Go cluster moves to the Rust implementation in two steps. The
 preparation release, Go v0.0.657, collects the key material the new
 storage format is founded on while the cluster runs. The
@@ -38,9 +48,9 @@ is the root key of the cluster after the migration.
 ## What the root step fixes
 
 The recovery slots of the new format are sealed under a key derived from
-the root code and bound to the tenant identifier. The tenant identifier is
-the digest of the genesis control statement, which names the signing key
-of the leader. The slots therefore need the root code, the new master and
+the root code and bound to the tenant identifier, which is the cluster
+ID of that format. The tenant identifier is the digest of the genesis
+control statement, which names the signing key of the leader. The slots therefore need the root code, the new master and
 the whole statement at one moment, and the root code is present only
 while an admin rotates or types it.
 
@@ -54,12 +64,12 @@ fixes the genesis control statement. It stores one JSON record:
 | `root_signing_public_key` | The founder key of the control statement. |
 | `leader_node_id`, `leader_signing_public_key` | The primary and the signing key derived from the identity of the master. |
 | `tenant_id` | The digest of the statement. |
-| `recovery_slots` | The primary master slot and the keeper slot, sealed for the root holder. |
-| `sealed_master` | The master (key, keeper, machine, identity) sealed under the current master key of the Go cluster with the associated data `opendeploy-migration:master`. |
+| `recovery_slots` | The primary master slot and the guard slot, sealed for the root holder. |
+| `sealed_master` | The master (primary key, guard key, machine key, identity) sealed under the current master key of the Go cluster with the associated data `opendeploy-migration:master`. |
 
-The statement has sequence 1, one leader, no standby, and
-`write_trust = TrustedPrimary`. The migration founds the cluster on this
-statement exactly. Any other statement gives another tenant identifier,
+The statement has sequence 1, one leader, no standby, and the write
+trust of a trusted leader, which that format names `TrustedPrimary`. The
+migration founds the cluster on this statement exactly. Any other statement gives another tenant identifier,
 and the slots do not open under it.
 
 The sealed master opens wherever the Go secrets open: on the primary with
@@ -68,21 +78,22 @@ value of the root is stored.
 
 ## Derivations
 
-Each derivation matches the Rust code byte for byte.
+Each derivation matches the Rust code of v0.0.667 byte for byte.
 [`founding_test.go`](../../backend/lib/founding/founding_test.go) and the
-test `founding_material_of_the_go_preparation_opens` in
-[`vault/tests.rs`](../../rust/crates/auth/src/vault/tests.rs) pin the same
-constants, and the Rust test opens slots the Go code sealed.
+Rust test `founding_material_of_the_go_preparation_opens` of that
+release pin the same constants, and the Rust test opens slots the Go
+code sealed. The Rust names below are of that release. A build of `main`
+has no root key and none of these functions.
 
 `derive(secret, info)` is HKDF-SHA256 with the salt `OpenDeploy/vault/v1`
 and 32 bytes of output.
 
-| Value | Derivation | Rust |
+| Value | Derivation | Rust, v0.0.667 |
 | --- | --- | --- |
 | Root secret | Argon2id over the code without dashes and spaces in upper case, 16-byte salt, 3 passes, 64 MiB, 4 lanes, 32 bytes | `admin_key::root_secret` |
 | Root signing key | Ed25519 from the seed `derive(root secret, "administrative signature")` | `vault::recovery::derive_root` |
 | Root recovery key | HPKE DHKEM(X25519) key pair from `derive(root secret, "OpenDeploy/custodial-recovery/v1")` | `vault::recovery::derive_root` |
-| Root commitment | SHA-256 of `OpenDeploy/initial-root/v1` and the encoded `RootKey` | `RootKey::initial_commitment` |
+| Root commitment | SHA-256 of `OpenDeploy/initial-root/v1` and the initial `RootKey` fields 1, 2, 3, 4 and 6 | `RootKey::initial_commitment` |
 | Founder key | Ed25519 from the seed `derive(code text, "control founder")` | `vault::founder` |
 | Node and leader signing key | Ed25519 from the seed `derive(seed, "node signature")` | `vault::node_public_key` |
 | Tenant identifier | SHA-256 of `OpenDeploy/control/v1` and the encoded `ControlStatement` | `ControlStatement::digest` |
@@ -91,10 +102,10 @@ and 32 bytes of output.
 The slot context is `OpenDeploy/slot/v1`, the tenant identifier, one byte
 that is 1 for a root, the root id as 8 bytes, the purpose as 4 bytes and
 the key version as 4 bytes, all big-endian. The primary master slot holds
-the key and the identity. The keeper slot holds the keeper.
+the key and the identity. The guard slot holds the guard key.
 
-> **Pitfall.** Rust derives the founder key from the text of the code as
-> typed, not from its normalised form. Go puts the code into the printed
+> **Pitfall.** The Rust primary of that format derives the founder key
+> from the text of the code as typed, not from its normalised form. Go puts the code into the printed
 > form first: upper case, groups of five, dashes. A code typed in another
 > form into the Rust primary gives another founder key.
 
@@ -102,9 +113,13 @@ the key and the identity. The keeper slot holds the keeper.
 
 A worker makes 32 random bytes at start and stores them in
 `member/signing.key` under its data directory, mode 0600 in a directory
-of mode 0700. The Rust worker reads the same file, so the node keeps its
-key across the switch. `Node.signing_public_key` is immutable in the new
-format, which is why the key is made before the migration and not by it.
+of mode 0700. The Rust worker of v0.0.667 and earlier reads the same
+file, so the node keeps its key across the switch.
+`Node.signing_public_key` is immutable in the new format, which is why
+the key is made before the migration and not by it. A node of a build of
+`main` derives its signing key from one seed, and the
+[conversion of the keys of a Go worker](go-worker-migration.md) is not
+written.
 
 The worker states the public key in `ClusterHello.signing_public_key`.
 An earlier worker states none, and an earlier primary ignores the field.
@@ -152,7 +167,8 @@ two tables of the store itself.
 ## What the migration tool does with it
 
 The [migration tool](go-primary-migration.md#what-it-reads-and-writes)
-reads the two tables from the store of the stopped Go primary.
+of a released bundle, v0.0.667 or earlier, reads the two tables from the
+store of the stopped Go primary.
 
 - It refuses a store that holds no founding record or lacks the signing
   key of a node, and writes nothing.
@@ -163,6 +179,13 @@ reads the two tables from the store of the stopped Go primary.
 - It opens the sealed master with the master key of the Go primary, which
   the machine key opens, and seals every secret again
   [under the keys of the new format](go-primary-migration.md#the-keys).
+
+The tool of a build of `main` reads the same tables and stops before it
+founds the cluster. For the control model the conversion builds a
+founding decision in place of the statement and the `RootKey`, and
+gives a new answer for the cluster ID: the stored `tenant_id` and the
+recovery slots bound to it belong to the earlier form. See
+[what the conversion has to do](../../rust/crates/history-rewrite/README.md).
 
 ## Tests
 

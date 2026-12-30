@@ -9,12 +9,14 @@
 mod access;
 mod arrange;
 mod check;
+mod companions;
 mod convert;
 mod deployment;
 mod entities;
 mod founding;
 mod history;
 mod keys;
+mod legacy;
 pub mod schema;
 mod settings;
 pub mod source;
@@ -22,7 +24,7 @@ mod users;
 
 pub use check::{Opened, check, check_secrets};
 pub use convert::{Founding, Report, Shared, convert};
-pub use founding::{prepared, root};
+pub use founding::prepared;
 pub use keys::Keys;
 pub use settings::Copied;
 

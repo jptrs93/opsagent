@@ -139,7 +139,10 @@ impl Store {
             }
         };
         match req {
-            ReverseRequest::Contribute(..) | ReverseRequest::Transfer(..) => {
+            ReverseRequest::Contribute(..)
+            | ReverseRequest::Transfer(..)
+            | ReverseRequest::Rewrap(..)
+            | ReverseRequest::Rewrapped(..) => {
                 unreachable!("handled by the worker custodian")
             }
             ReverseRequest::Logs(q, r) => {

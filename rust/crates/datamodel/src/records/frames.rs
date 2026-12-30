@@ -110,7 +110,9 @@ mod nodes {
     }
     keyed!(Assignment, instance_id, instance: 2, config: 3);
     keyed!(Peer, node_id, peer_node: 2);
-    keyed!(Placement, instance_id, hosting_node_id: 2, ordinal: 3);
+    record!(PermittedDestination, space_id: 1, deployment_id: 2, ports: 3);
+    keyed!(AssignedSource, instance_id, definition: 2, version: 3, available: 4, current_credential: 5);
+    keyed!(Placement, instance_id, hosting_node_id: 2, ordinal: 3, deployment_version: 4, state: 5, destinations: 6);
     keyed!(DnsService, deployment_id, name: 2, ordinals: 3);
     keyed!(PolicyRule, policy_id, rule: 2);
 }

@@ -22,10 +22,12 @@ test("the state of a profile on a node follows the status the node states of its
     assert.equal(profileState({profileId: 0}, profiles).state, "none");
     assert.deepEqual(profileState({...node, settled: false}, profiles), {state: "applying", text: "ops v2, applying"});
     assert.deepEqual(profileState(node, profiles), {state: "applied", text: "ops v2"});
-    assert.deepEqual(profileState({...node, sshFailure: "no Include"}, profiles), {state: "failed", text: "ops v2: SSH: no Include"});
-    assert.deepEqual(profileState({...node, sshFailure: "no Include", sudoFailure: "visudo refuses the file"}, profiles),
-        {state: "failed", text: "ops v2: SSH: no Include; sudo: visudo refuses the file"});
-    assert.deepEqual(profileState({profileId: 0, settled: true, sshFailure: "sshd -t failed"}, profiles), {state: "failed", text: "removing the profile: SSH: sshd -t failed"});
+    assert.deepEqual(profileState({...node, sshFailure: 3}, profiles),
+        {state: "failed", text: "ops v2: SSH: /etc/ssh/sshd_config has no Include of /etc/ssh/sshd_config.d."});
+    assert.deepEqual(profileState({...node, sshFailure: 3, sudoFailure: 5}, profiles),
+        {state: "failed", text: "ops v2: SSH: /etc/ssh/sshd_config has no Include of /etc/ssh/sshd_config.d. sudo: visudo refuses the file of the profile."});
+    assert.deepEqual(profileState({profileId: 0, settled: true, sshFailure: 1}, profiles),
+        {state: "failed", text: "removing the profile: SSH: The SSH section of the profile failed. The agent log of this node has the error."});
     assert.deepEqual(profileState({...node, missingAccounts: ["deploy"]}, profiles), {state: "missing", text: "ops v2: the machine has no account deploy"});
     assert.deepEqual(profileState(node, []), {state: "applied", text: "profile #3 v2"});
     assert.deepEqual(profileState({...node, profileVersion: 1}, profiles), {state: "applied", text: "ops v1"}, "the node names the version it references");

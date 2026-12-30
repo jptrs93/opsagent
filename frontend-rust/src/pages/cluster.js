@@ -16,9 +16,9 @@ import {tabButton, tabPanel, tabStrip} from "../components/tabs.js";
 import {deploymentsS, deploymentsStreamS, enrollmentsS, machinesS, nodeAccessPoliciesS, nodeInvitesS, nodeProfilesS, systemConfigS, spacesS, plainValueRefsS} from "../state/deployments.js";
 import {profileState} from "../lib/nodeProfiles.js";
 import {nodeProfileEditor, nodeProfilesPage} from "./nodeProfiles.js";
-import {nvidiaLine, proxyLine, releaseLine} from "../lib/nodeSoftware.js";
+import {nvidiaLine, proxyLine, releaseLine, runtimeLine} from "../lib/nodeSoftware.js";
+import {reconcileFailureText} from "../lib/reconcileFailure.js";
 import {reservationLines, reservedOn} from "../lib/nodeCapacity.js";
-import {loginS} from "../state/login.js";
 import {accountS} from "../state/account.js";
 import {allowedSpaceNames, runsEverySpace} from "../lib/nodeSpaces.js";
 import {dataDiskUsage, extraDiskUsages, latestByNode, usageTone} from "../lib/nodeMetrics.js";
@@ -63,9 +63,8 @@ const spacesSummary = (machine) => {
     return names.length === 0 ? "-" : `${names.length} spaces`;
 };
 
-const runtimeSummary = (versions) => (versions || "").replace(", ", " · ") || "-";
-const agentFailureLine = (machine) => machine.agentFailure != null ? `Failed to install ${machine.agentWanted}: ${machine.agentFailure}` : "";
-const proxyFailureLine = (machine) => machine.proxyFailure != null ? `Proxy: ${machine.proxyFailure}` : "";
+const agentFailureLine = (machine) => machine.agentFailure != null ? `Failed to install ${machine.agentWanted}: ${reconcileFailureText("release", machine.agentFailure)}` : "";
+const proxyFailureLine = (machine) => machine.proxyFailure != null ? `Proxy: ${reconcileFailureText("proxy", machine.proxyFailure)}` : "";
 
 const hostAddressesSummary = (machine) =>
     span({title: (machine.hostAddresses || []).join("\n") || "No host addresses reported"}, listSummary(machine.hostAddresses, "addresses"));
@@ -98,8 +97,8 @@ const drainingTag = () => span(
     {class: "flex-none rounded bg-amber-500/15 px-1 py-px text-[10px] font-medium uppercase tracking-wide text-amber-300 graphite:bg-[#d8b36a]/10 graphite:text-[#d8b36a]", "data-testid": "node-draining-badge"},
     "draining");
 
-const roleTag = (machine) => machine.isPrimary || machine.isStandby
-    ? span({class: "flex-none rounded bg-blue-500/15 px-1 py-px text-[10px] font-medium uppercase tracking-wide text-blue-300 graphite:bg-white/[0.06] graphite:text-gray-400"}, machine.isPrimary ? "primary" : "standby")
+const roleTag = (machine) => machine.isLeader || machine.isStandby
+    ? span({class: "flex-none rounded bg-blue-500/15 px-1 py-px text-[10px] font-medium uppercase tracking-wide text-blue-300 graphite:bg-white/[0.06] graphite:text-gray-400"}, machine.isLeader ? "leader" : "standby")
     : "";
 
 // --- page ---------------------------------------------------------------------
@@ -134,10 +133,10 @@ export function clusterPage() {
 
     const sortedNodes = () => {
         const q = search.val.trim().toLowerCase();
-        const matches = (m) => !q || [m.name, m.identifier, ...(m.addresses || []), ...(m.hostAddresses || []), nodeState(m)]
+        const matches = (m) => !q || [m.name, m.fingerprint, ...(m.addresses || []), ...(m.hostAddresses || []), nodeState(m)]
             .some((v) => String(v || "").toLowerCase().includes(q));
         const live = liveNodes().filter(matches).sort((a, b) => {
-            if (a.isPrimary !== b.isPrimary) return a.isPrimary ? -1 : 1;
+            if (a.isLeader !== b.isLeader) return a.isLeader ? -1 : 1;
             return a.name.localeCompare(b.name);
         });
         const evicted = showEvicted.val ? evictedNodes().filter(matches).sort((a, b) => b.eventTime - a.eventTime) : [];
@@ -220,7 +219,7 @@ export function clusterPage() {
         }
         return span({
             class: "text-gray-500", "data-testid": "node-disk", "data-state": "empty",
-            title: metrics.error || (machine.connected || machine.isPrimary ? "No disk usage reported yet" : "The node is not connected"),
+            title: metrics.error || (machine.connected || machine.isLeader ? "No disk usage reported yet" : "The node is not connected"),
         }, "-");
     };
 
@@ -237,7 +236,7 @@ export function clusterPage() {
                     selected() ? "bg-white/5" : "classic:hover:bg-white/3"} ${muted ? "text-gray-500" : ""}`,
                 tabindex: 0,
                 "aria-selected": () => String(selected()),
-                "data-testid": `machine-row-${machine.identifier}`,
+                "data-testid": `machine-row-${machine.fingerprint}`,
                 onclick: () => { selectedId.val = selected() ? null : machine.id; },
                 onkeydown: (e) => {
                     if (e.key === "Enter" || e.key === " ") { e.preventDefault(); selectedId.val = machine.id; }
@@ -245,7 +244,7 @@ export function clusterPage() {
             },
             td({class: () => `truncate py-1 pl-3 pr-3 ${selected() ? "shadow-[inset_2px_0_0_var(--color-brand)]" : ""}`},
                 div({class: "flex min-w-0 items-center gap-1.5"},
-                    span({class: `truncate font-mono ${muted ? "text-gray-500" : "text-gray-100"}`, title: machine.identifier, "data-testid": "node-name"}, machine.name || machine.identifier),
+                    span({class: `truncate font-mono ${muted ? "text-gray-500" : "text-gray-100"}`, title: machine.fingerprint, "data-testid": "node-name"}, machine.name || `Node ${machine.id}`),
                     roleTag(machine))),
             cell("", div({class: "flex min-w-0 items-center gap-1.5"}, statusDot(machine), compactStatus(machine))),
             cell("font-mono text-gray-300", span({title: (machine.addresses || []).join("\n")}, listSummary(machine.addresses, "addresses"))),
@@ -253,10 +252,10 @@ export function clusterPage() {
             cell("text-gray-300", span({title: allowedSpaceNames(machine, spacesS.val).join(", ")}, machine.evicted ? "-" : spacesSummary(machine))),
             versionCell("Agent", releaseLine(machine), agentFailureLine(machine), "node-version"),
             versionCell("Proxy", proxyLine(machine), proxyFailureLine(machine), "node-proxy-version"),
-            cell("font-mono text-gray-400", span({title: machine.runtimeVersions || "", "data-testid": "node-runtime-versions"}, runtimeSummary(machine.runtimeVersions))),
+            cell("font-mono text-gray-400", span({title: runtimeLine(machine.runtimeVersions), "data-testid": "node-runtime-versions"}, runtimeLine(machine.runtimeVersions) || "-")),
             cell("text-gray-300", () => diskCell(machine)),
             cell("text-gray-400 tabular-nums", span({title: machine.evicted ? absoluteTime(machine.eventTime) : absoluteTime(machine.connectedAt)},
-                machine.isPrimary ? "-" : machine.evicted ? `evicted ${relativeTime(machine.eventTime)}` : machine.connected ? relativeTime(machine.connectedAt) : "-")),
+                machine.isLeader ? "-" : machine.evicted ? `evicted ${relativeTime(machine.eventTime)}` : machine.connected ? relativeTime(machine.connectedAt) : "-")),
         );
     };
 
@@ -284,6 +283,14 @@ export function clusterPage() {
     const monoList = (items, empty) => (items || []).length
         ? div({class: "flex flex-col gap-0.5"}, ...items.map((item) => monoValue(item)))
         : span({class: "text-gray-500"}, empty);
+
+    const keyRows = (machine) => [
+        kvRow("Signing key", div({"data-testid": "node-inspector-signing-key"}, monoValue(machine.fingerprint))),
+        kvRow("Signing key in hex", div({"data-testid": "node-inspector-signing-key-hex"}, monoValue(machine.signingKey))),
+        kvRow("Principal", span({class: machine.principalId ? "font-mono" : "text-gray-500", "data-testid": "node-inspector-principal"},
+            machine.principalId ? String(machine.principalId) : "none")),
+        kvRow("TLS key", monoValue(machine.tlsKey)),
+    ];
 
     const nameEditor = (machine) => {
         const originalName = van.state(machine.name || "");
@@ -315,9 +322,9 @@ export function clusterPage() {
                 onSave: rename,
                 onDiscard: () => { name.val = originalName.val; },
                 inputClass: "w-full min-w-0 bg-transparent px-1.5 py-0.5 -mx-1.5 rounded border border-transparent hover:border-gray-700 focus:border-brand focus:outline-none font-mono text-sm font-medium text-white",
-                ariaLabel: `Node name for ${machine.identifier}`,
-                saveAriaLabel: `Save node name ${machine.identifier}`,
-                discardAriaLabel: `Discard node name change for ${machine.identifier}`,
+                ariaLabel: `Node name for ${machine.fingerprint}`,
+                saveAriaLabel: `Save node name ${machine.fingerprint}`,
+                discardAriaLabel: `Discard node name change for ${machine.fingerprint}`,
             }),
             () => error.val ? p({class: "text-xs text-red-400"}, error.val) : "");
     };
@@ -352,7 +359,7 @@ export function clusterPage() {
         const data = dataDiskUsage(sample);
         if (!data) {
             return span({class: "text-gray-500", "data-testid": "node-inspector-disk-empty"},
-                metrics.status === "loading" ? "Loading…" : metrics.error || (machine.connected || machine.isPrimary ? "Not reported yet" : "Not connected"));
+                metrics.status === "loading" ? "Loading…" : metrics.error || (machine.connected || machine.isLeader ? "Not reported yet" : "Not connected"));
         }
         return div({class: "flex flex-col gap-1.5"},
             usageLine(span({class: "text-gray-400"}, "Data filesystem"), data, "node-inspector-disk-data"),
@@ -415,7 +422,7 @@ export function clusterPage() {
                 button({
                     type: "button", disabled: busy,
                     class: "cluster-btn",
-                    "data-testid": `node-drain-${machine.identifier}`,
+                    "data-testid": `node-drain-${machine.fingerprint}`,
                     title: machine.draining ? "Allow new deployments on this node again" : "Stop placing new deployments on this node",
                     onclick: toggleDrain,
                 }, machine.draining ? "Undrain" : "Drain"),
@@ -423,7 +430,7 @@ export function clusterPage() {
                 button({
                     type: "button", disabled: busy,
                     class: "cluster-btn cluster-btn-danger",
-                    "data-testid": `node-evict-${machine.identifier}`,
+                    "data-testid": `node-evict-${machine.fingerprint}`,
                     title: "Permanently remove this node from the cluster",
                     onclick: openEvict,
                 }, "Evict")),
@@ -464,27 +471,27 @@ export function clusterPage() {
     const inspectorBody = (machine) => {
         const header = div({class: "flex flex-col gap-1 border-b border-gray-800 px-3 pb-2.5 pt-3 pr-8 slate:border-line graphite:border-line"},
             machine.evicted
-                ? span({class: "font-mono text-sm font-medium text-gray-400"}, machine.name || machine.identifier)
+                ? span({class: "font-mono text-sm font-medium text-gray-400"}, machine.name || `Node ${machine.id}`)
                 : nameEditor(machine),
             div({class: "flex items-center gap-1.5 text-xs"},
                 statusDot(machine), statusText(machine),
                 machine.draining ? drainingTag() : "",
                 roleTag(machine),
-                machine.isPrimary ? "" : span({class: "text-gray-500"}, "secondary")));
+                machine.isLeader ? "" : span({class: "text-gray-500"}, "secondary")));
 
         if (machine.evicted) {
             return [header,
                 div({class: "app-scroll flex-1 min-h-0 overflow-y-auto py-1"},
-                    kvRow("Identifier", monoValue(machine.identifier)),
+                    ...keyRows(machine),
                     kvRow("Evicted", span({title: absoluteTime(machine.eventTime)}, formatDateTime(asDate(machine.eventTime), "-"))),
-                    p({class: "px-3 py-2 text-xs text-gray-500"}, "This node has been removed from the cluster and wiped. Its identifier stays listed so it cannot be re-enrolled by mistake."))];
+                    p({class: "px-3 py-2 text-xs text-gray-500"}, "This node has been removed from the cluster and wiped. Its keys stay listed so it cannot be enrolled again by mistake."))];
         }
 
         return [header,
             div({class: "app-scroll flex-1 min-h-0 overflow-y-auto py-1"},
-                kvRow("Identifier", monoValue(machine.identifier)),
-                kvRow("Connected since", machine.isPrimary
-                    ? span({class: "text-gray-500"}, "always (primary)")
+                ...keyRows(machine),
+                kvRow("Connected since", machine.isLeader
+                    ? span({class: "text-gray-500"}, "always (leader)")
                     : machine.connected
                         ? span({title: absoluteTime(machine.connectedAt)}, `${formatDateTime(asDate(machine.connectedAt), "-")} · ${relativeTime(machine.connectedAt)}`)
                         : span({class: "cluster-tone", "data-tone": "error"}, machine.connectedAt ? `last seen ${relativeTime(machine.connectedAt)}` : "never connected")),
@@ -505,19 +512,18 @@ export function clusterPage() {
                     : span({class: "text-gray-500", "data-testid": "node-inspector-reserved"}, "Not reported")),
                 kvRow("Agent", span({class: "font-mono", "data-testid": "node-inspector-agent"}, releaseLine(machine)),
                     machine.agentFailure != null
-                        ? p({class: "pt-1 text-[11px] text-red-400", "data-testid": "node-inspector-agent-failure"},
-                            `Failed to install ${machine.agentWanted}: ${machine.agentFailure}`)
+                        ? p({class: "pt-1 text-[11px] text-red-400", "data-testid": "node-inspector-agent-failure"}, agentFailureLine(machine))
                         : ""),
                 kvRow("Proxy", span({class: "font-mono", "data-testid": "node-inspector-proxy"}, proxyLine(machine)),
                     machine.proxyFailure != null
-                        ? p({class: "pt-1 text-[11px] text-red-400", "data-testid": "node-inspector-proxy-failure"}, machine.proxyFailure)
+                        ? p({class: "pt-1 text-[11px] text-red-400", "data-testid": "node-inspector-proxy-failure"}, reconcileFailureText("proxy", machine.proxyFailure))
                         : ""),
                 kvRow("Profile", profileField(machine)),
-                kvRow("Runtime", machine.runtimeVersions
-                    ? span({class: "font-mono"}, machine.runtimeVersions)
+                kvRow("Runtime", runtimeLine(machine.runtimeVersions)
+                    ? span({class: "font-mono"}, runtimeLine(machine.runtimeVersions))
                     : span({class: "text-gray-500"}, machine.containers ? "Not reported" : "Runs no containers"),
                     machine.dependenciesFailure != null
-                        ? p({class: "pt-1 text-[11px] text-red-400", "data-testid": "node-inspector-dependencies-failure"}, machine.dependenciesFailure)
+                        ? p({class: "pt-1 text-[11px] text-red-400", "data-testid": "node-inspector-dependencies-failure"}, reconcileFailureText("dependencies", machine.dependenciesFailure))
                         : ""),
                 nvidiaLine(machine.nvidiaDriverVersion, machine.nvidiaToolkitVersion)
                     ? kvRow("NVIDIA", span({class: "font-mono", "data-testid": "node-inspector-nvidia"}, nvidiaLine(machine.nvidiaDriverVersion, machine.nvidiaToolkitVersion)))
@@ -525,7 +531,7 @@ export function clusterPage() {
                 kvRow("Disk usage", div({"data-testid": "node-inspector-disk"}, () => diskField(machine)),
                     p({class: "pt-1 text-[11px] text-gray-500"}, "The filesystem that holds the OpenDeploy data, then any other filesystem an OpenDeploy directory sits on.")),
                 kvRow("Spaces", spacesField(machine))),
-            machine.isPrimary || machine.isStandby ? "" : actionsRow(machine)];
+            machine.isLeader || machine.isStandby ? "" : actionsRow(machine)];
     };
 
     const startInspectorResize = (e) => {
@@ -620,7 +626,7 @@ export function clusterPage() {
         const reject = () => {
             overlay.val = confirmOverlay({
                 title: `Reject request #${req.id}`,
-                body: `Reject the request of the machine ${req.requestingMachineId}? The machine stops asking, and a later request with the same key is refused. The invite keeps the request counted.`,
+                body: `Reject the request of the machine ${req.fingerprint}? The machine stops asking, and a later request with the same key is refused. The invite keeps the request counted.`,
                 confirmLabel: "Reject",
                 testid: "enrollment-reject-overlay",
                 onConfirm: async () => {
@@ -635,7 +641,7 @@ export function clusterPage() {
             {class: "access-tr access-tr-pending", "data-testid": `enrollment-request-${req.id}`},
             tdCell("whitespace-nowrap",
                 span({class: "text-gray-300"}, `#${req.id}`),
-                span({class: "ml-2 inline-block max-w-[11rem] truncate align-bottom font-mono text-gray-500", title: req.requestingMachineId}, req.requestingMachineId)),
+                span({class: "ml-2 font-mono text-gray-300", "data-testid": `enrollment-fingerprint-${req.id}`}, req.fingerprint)),
             tdCell("whitespace-nowrap font-mono text-gray-500", span({title: [req.underlayAddress, ...req.hostAddresses].filter(Boolean).join(", ")},
                 req.requestingIpAddress || req.underlayAddress || "unknown")),
             tdCell("whitespace-nowrap font-mono text-gray-400", req.agentVersion || span({class: "text-gray-600"}, "—")),
@@ -645,24 +651,29 @@ export function clusterPage() {
             tdCell("w-px",
                 rowActions(
                     () => rowError.val ? span({class: "whitespace-nowrap text-[11px] text-red-400"}, rowError.val) : "",
-                    span({class: "whitespace-nowrap text-[11px] text-gray-500"}, "Accept as"),
-                    input({
-                        "data-testid": "enrollment-node-name-input",
-                        class: "access-row-input w-36",
-                        value: nodeName,
-                        "aria-label": `Name for enrollment request ${req.id}`,
-                        oninput: (e) => { nodeName.val = e.target.value; enrollmentNameDrafts.set(req.id, e.target.value); },
-                        onkeydown: (e) => { if (e.key === "Enter") accept(); },
-                    }),
-                    rowAction({
-                        label: () => accepting.val ? "Accepting..." : "Accept",
-                        name: `Accept request ${req.id}`,
-                        title: "Accept this request and make the machine a member under this name",
-                        tone: "access-action-primary",
-                        disabled: () => accepting.val,
-                        testid: "enrollment-accept-button",
-                        onclick: accept,
-                    }),
+                    ...(req.signed ? [
+                        span({class: "whitespace-nowrap text-[11px] text-gray-500"}, "Accept as"),
+                        input({
+                            "data-testid": "enrollment-node-name-input",
+                            class: "access-row-input w-36",
+                            value: nodeName,
+                            "aria-label": `Name for enrollment request ${req.id}`,
+                            oninput: (e) => { nodeName.val = e.target.value; enrollmentNameDrafts.set(req.id, e.target.value); },
+                            onkeydown: (e) => { if (e.key === "Enter") accept(); },
+                        }),
+                        rowAction({
+                            label: () => accepting.val ? "Accepting..." : "Accept",
+                            name: `Accept request ${req.id}`,
+                            title: "Accept this request and make the machine a member under this name",
+                            tone: "access-action-primary",
+                            disabled: () => accepting.val,
+                            testid: "enrollment-accept-button",
+                            onclick: accept,
+                        }),
+                    ] : [
+                        span({class: "whitespace-nowrap text-[11px] text-red-400", "data-testid": "enrollment-unsigned",
+                            title: "The request of this node is not signed by its own key. Reject it."}, "Not signed by its own key"),
+                    ]),
                     rowAction({
                         label: "Reject",
                         name: `Reject request ${req.id}`,
@@ -705,14 +716,14 @@ export function clusterPage() {
             statusCell(status, span({"data-testid": `node-invite-status-${invite.id}`}, status.label)),
             tdCell("w-px",
                 status.open ? rowActions(
-                    loginS.val?.signedWrites ? rowAction({
+                    rowAction({
                         label: "New link",
                         name: `Make another link for ${name}`,
                         testid: `node-invite-new-link-${invite.id}`,
                         onclick: () => {
                             overlay.val = nodeInviteOverlay({existing: invite, clusterAddr: clusterDialAddress(), version: primaryAgentVersion(), onClose: closeOverlay});
                         },
-                    }) : "",
+                    }),
                     rowAction({
                         label: "Revoke",
                         name: `Revoke the node invite ${name}`,
@@ -775,7 +786,7 @@ export function clusterPage() {
     const enrollmentsPanel = div(
         {class: "flex h-full min-h-0 flex-col", "data-testid": "enrollments-tab-panel"},
         sectionHead("Pending requests",
-            "Compare the request identifier with the worker identity printed on the machine before accepting. Approval makes the machine a member and lets it fetch its certificate."),
+            "Accept a request only if its fingerprint matches the worker identity the machine printed. Accepting makes the machine a member and lets it fetch its certificate."),
         () => {
             const pending = pendingEnrollments();
             return div(
@@ -836,7 +847,7 @@ export function clusterPage() {
 // --- what the install command of a node invite is built from ----------------------
 
 function primaryAgentVersion() {
-    const primary = machinesS.val.find((machine) => machine.isPrimary);
+    const primary = machinesS.val.find((machine) => machine.isLeader);
     return (!primary?.held && primary?.agentWanted) || primary?.agentVersion || "";
 }
 

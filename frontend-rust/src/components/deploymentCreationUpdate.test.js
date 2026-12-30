@@ -443,22 +443,22 @@ test("form: a rollover without a timeout sends an empty readiness signal", () =>
 
 test("the service account a deployment runs as is kept, changed and removed by the form", () => {
     const deployment = nixDeployment();
-    deployment.deployment.spec.serviceAccount = 4;
+    deployment.deployment.spec.serviceAccount = {account: {value: {spaceServiceAccountId: 4}}};
     const model = new DeploymentCreationUpdate({mode: "update", deploymentRow: nixRow(), deployment, validateSource: fakeValidate().validateSource});
-    assert.equal(model.form.serviceAccountId.val, 4);
-    assert.equal(model.toDocument().spec.serviceAccount, 4);
+    assert.equal(model.form.serviceAccountKey.val, "space/4");
+    assert.deepEqual(model.toDocument().spec.serviceAccount, deployment.deployment.spec.serviceAccount);
     assert.equal(model.toUpdatePayload(), null, "a form that changes nothing sends nothing");
 
-    model.form.serviceAccountId.val = 5;
-    assert.equal(model.toUpdatePayload().update.spec.spec.serviceAccount, 5);
+    model.form.serviceAccountKey.val = "cluster/4";
+    assert.deepEqual(model.toUpdatePayload().update.spec.spec.serviceAccount, {account: {value: {clusterServiceAccountId: 4}}});
 
-    model.form.serviceAccountId.val = 0;
+    model.form.serviceAccountKey.val = "";
     assert.equal("serviceAccount" in model.toUpdatePayload().update.spec.spec, false);
 
     const document = model.toDocument();
-    document.spec.serviceAccount = 6;
+    document.spec.serviceAccount = {account: {value: {clusterServiceAccountId: 6}}};
     model.replaceDocument(document);
-    assert.equal(model.form.serviceAccountId.val, 6);
+    assert.equal(model.form.serviceAccountKey.val, "cluster/6");
 });
 
 test("the resources a deployment states are kept, changed and removed by the form", () => {
@@ -527,4 +527,33 @@ test("form: resources are checked by the value laws and against the capacity the
     assert.equal(reason({cpuCount: 4, memoryBytes: 16 * GiB, devices: [{kind: 1, id: "GPU-a"}]}), "");
     form.containerUpgradeStrategy.val = "2";
     assert.match(reason(), /needs the Re-create upgrade strategy/);
+});
+
+test("a pinned private input can be supplied without registry discovery and changing the tag clears its evidence", async () => {
+    const fake = fakeValidate({imageError: "private"});
+    const model = new DeploymentCreationUpdate({mode: "create", validateSource: fake.validateSource});
+    const form = model.form;
+    form.sourceId.val = 8;
+    form.sourceVersion.val = 3;
+    form.sourceType.val = SOURCE_CONTAINER_IMAGE;
+    form.containerImage.val = "ghcr.io/example/project";
+    await settle();
+    model.selectVersion("v1");
+    assert.match(model.sourceInvalidReason(), /digest/);
+    form.artifactSha256.val = "ab".repeat(32);
+    form.inputSignature.val = "cd".repeat(64);
+    assert.equal(model.sourceInvalidReason(), "");
+    assert.equal(model.runningInvalidReason(), "");
+    assert.equal(fake.requests.length, 0);
+    const spec = model.toDocument().spec;
+    assert.deepEqual(spec.sourceRef, {sourceId: 8, version: 3});
+    assert.deepEqual(spec.artifactSha256, new Uint8Array(32).fill(0xab));
+    assert.deepEqual(spec.inputSignature, new Uint8Array(64).fill(0xcd));
+    model.selectVersion("v2");
+    assert.equal(form.inputSignature.val, "");
+    assert.equal(form.artifactSha256.val, "");
+    model.selectVersion("sha256:" + "aa".repeat(32));
+    assert.equal(model.sourceInvalidReason(), "");
+    form.artifactSha256.val = "bb".repeat(32);
+    assert.match(model.sourceInvalidReason(), /must match/);
 });

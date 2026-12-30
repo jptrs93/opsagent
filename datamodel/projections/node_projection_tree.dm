@@ -4,14 +4,18 @@ import "entities/core"
 /// takes, and nothing of the rest.
 ///
 /// - The tree is a mechanism for distributing state to a node that sees a
-/// part. The node that distributes builds it from core state: the primary,
+/// part. The node that distributes builds it from core state: the leader,
 /// or a distributor. It is a local concern of that node, which can rebuild
 /// it and keep a copy on disk.
 /// - The tree has no hashes and no root, and it is not under the seal of a
-/// block. Projection and Redacted workers receive the derived leaves.
-/// An Entities worker builds its own leaves from core history and full
-/// records at the same head. It still trusts the authorship of inputs.
-/// Control records travel in core or alongside the projection.
+/// block. Only Projection workers receive the derived leaves.
+/// An Entities worker derives leaves locally from Core and scoped full
+/// records at the same head under the selected verification policy.
+/// The control sequence travels in core or alongside the projection.
+/// - Select remote leaves from both ends of each effective path using
+/// the pinned instance declaration and live inbound permissions. Include
+/// standby and draining placements while needed. A shared peer cannot
+/// widen the allowed paths of another instance on the same host.
 /// - The paths a node takes are held by the node that distributes. They are
 /// not in the tree.
 /// - The definition states the nesting and where a leaf is. A field marked
@@ -31,7 +35,7 @@ import "entities/core"
 /// [6, 2, 3]            rules, by_dest, space 3
 type PeerNode {
     underlay_address@1: ?oneof { core.IPv4Address@1 | core.IPv6Address@2 }
-    wg_public_key@2: string
+    wg_public_key@2: [32]u8
     wg_listen_port@3: core.Port
 }
 
@@ -92,6 +96,16 @@ type NodeProjectionTree@M {
             ingress@1: core.Ingress
             version@2: u32
         }
+        /// Supply the pinned source and current availability for each
+        /// assignment. Omit current_credential when unavailable or anonymous.
+        /// The credential itself travels only by release.
+        inputs@8: []leaf type AssignedSource {
+            instance_id@1: core.Instance.id
+            definition@2: core.Source
+            version@3: core.PositiveU32
+            available@4: bool
+            current_credential@5: ?core.SecretRef
+        }
     }
     peers@3: type Peers {
         by_space@1: []type SpacePeers@C11 {
@@ -112,6 +126,16 @@ type NodeProjectionTree@M {
                 instance_id@1: core.Instance.id
                 hosting_node_id@2: core.Node.id
                 ordinal@3: u32
+                deployment_version@4: core.PositiveU32
+                state@5: core.Instance.InstanceTarget
+                /// An authorised subset of destinations for this source
+                /// instance. A remote placement discloses only paths
+                /// relevant to the receiving worker.
+                destinations@6: []type PermittedDestination {
+                    space_id@1: core.Space.id
+                    deployment_id@2: core.Deployment.id
+                    ports@3: []core.NetworkPolicy.NetPortMatch
+                }
             }
             serving@3: []type ServingOrdinal {
                 ordinal@1: leaf u32
